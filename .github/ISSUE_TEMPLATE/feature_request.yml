@@ -1,5 +1,5 @@
 name: Feature Request
-description: Suggest an improvement, database driver, or workflow feature for DBSutra
+description: Suggest an improvement, database driver, or workflow feature for Kosh
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
@@ -7,7 +7,7 @@ body:
     id: summary
     attributes:
       label: Feature Description
-      placeholder: Describe what you would like DBSutra to support.
+      placeholder: Describe what you would like Kosh to support.
     validations:
       required: true
   - type: textarea

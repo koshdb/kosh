@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Kosh
+GenericName=Database IDE
+Comment=High-performance native multi-database client built with Rust and GPUI
+Exec=kosh %U
+Icon=cd.cc.kosh.Kosh
+Terminal=false
+Type=Application
+Categories=Development;Database;IDE;
+Keywords=sql;postgres;mysql;sqlite;mongodb;redis;valkey;duckdb;clickhouse;
+MimeType=application/sql;text/x-sql;application/x-sqlite3;application/vnd.sqlite3;x-scheme-handler/postgres;x-scheme-handler/mysql;x-scheme-handler/valkey;x-scheme-handler/redis;
+StartupNotify=true
+StartupWMClass=cd.cc.kosh.Kosh

@@ -3,6 +3,6 @@ contact_links:
   - name: Security Vulnerability Report
     url: mailto:dropmail.amit@gmail.com
     about: Please report security issues privately via email instead of a public issue.
-  - name: DBSutra Website & Downloads
-    url: https://dbsutra.cc.cd
+  - name: Kosh Website & Downloads
+    url: https://kosh.cc.cd
     about: View supported engines, benchmarks, and release downloads.

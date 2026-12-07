@@ -54,27 +54,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
-          DBSUTRA_VERSION: ${{ needs.meta.outputs.version }}
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           chmod +x packaging/macos/build_universal_dmg.sh
           ./packaging/macos/build_universal_dmg.sh universal
 
-          # Package full DBSutra.app as universal tarball
-          tar -C dist/macos -czf "dist/macos/DBSutra-${DBSUTRA_VERSION}-macos-universal.tar.gz" DBSutra.app
+          # Package full Kosh.app as universal tarball
+          tar -C dist/macos -czf "dist/macos/Kosh-${KOSH_VERSION}-macos-universal.tar.gz" Kosh.app
 
           # Package standalone Apple Silicon & Intel tarballs
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
             STAGE="dist/macos/stage-$t"
             mkdir -p "$STAGE"
-            cp "target/$t/release/dbsutra" "$STAGE/dbsutra"
-            chmod +x "$STAGE/dbsutra"
+            cp "target/$t/release/kosh" "$STAGE/kosh"
+            chmod +x "$STAGE/kosh"
             cp README.md LICENSE "$STAGE/"
-            tar -C "$STAGE" -czf "dist/macos/DBSutra-${DBSUTRA_VERSION}-${t}.tar.gz" dbsutra README.md LICENSE
+            tar -C "$STAGE" -czf "dist/macos/Kosh-${KOSH_VERSION}-${t}.tar.gz" kosh README.md LICENSE
             rm -rf "$STAGE"
           done
       - uses: actions/upload-artifact@v7
         with:
-          name: dbsutra-macos-universal
+          name: kosh-macos-universal
           path: |
             dist/macos/*.dmg
             dist/macos/*.pkg
@@ -101,13 +101,15 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p dbsutra-app
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p kosh-app
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
       - name: Build Windows MSI, NSIS Setup, and Portable Zip
         shell: pwsh
         env:
-          DBSUTRA_VERSION: ${{ needs.meta.outputs.version }}
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          $ver = $env:DBSUTRA_VERSION
+          $ver = $env:KOSH_VERSION
           $fileArch = "${{ matrix.file_arch }}"
           $targetDir = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
@@ -115,7 +117,7 @@ jobs:
           # 1. WiX MSI Installer
           $targetAbs = (Resolve-Path $targetDir).Path
           dotnet tool install --global wix --version 5.0.2
-          wix build packaging/windows/wix/main.wxs -d TargetDir="$targetAbs" -arch ${{ matrix.arch }} -o "dist/windows/DBSutra-$ver-$fileArch.msi"
+          wix build packaging/windows/wix/main.wxs -d TargetDir="$targetAbs" -arch ${{ matrix.arch }} -o "dist/windows/Kosh-$ver-$fileArch.msi"
           if ($LASTEXITCODE -ne 0) {
             throw "WiX MSI build failed with exit code $LASTEXITCODE"
           }
@@ -123,10 +125,10 @@ jobs:
           # 2. Portable Archive (.zip)
           $zipStage = "dist/windows/portable-$fileArch"
           New-Item -ItemType Directory -Force -Path $zipStage | Out-Null
-          Copy-Item "$targetDir/dbsutra.exe" "$zipStage/dbsutra.exe"
+          Copy-Item "$targetDir/kosh.exe" "$zipStage/kosh.exe"
           Copy-Item "README.md" "$zipStage/README.md"
           Copy-Item "LICENSE" "$zipStage/LICENSE"
-          Compress-Archive -Path "$zipStage/*" -DestinationPath "dist/windows/DBSutra-$ver-$fileArch-windows.zip" -Force
+          Compress-Archive -Path "$zipStage/*" -DestinationPath "dist/windows/Kosh-$ver-$fileArch-windows.zip" -Force
           Remove-Item -Recurse -Force $zipStage
 
           # 3. NSIS Installer (.exe) on x64
@@ -136,8 +138,8 @@ jobs:
             if (-not (Test-Path $makensis)) {
               throw "NSIS makensis.exe was not found at $makensis"
             }
-            $exeAbs = (Resolve-Path "$targetDir\dbsutra.exe").Path
-            $outAbs = Join-Path $PWD "dist\windows\DBSutra-$ver-$fileArch-setup.exe"
+            $exeAbs = (Resolve-Path "$targetDir\kosh.exe").Path
+            $outAbs = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch-setup.exe"
             & $makensis "/DTARGET_EXE=$exeAbs" "/DOUT_FILE=$outAbs" "/DVERSION=$ver" packaging\windows\nsis\installer.nsi
             if ($LASTEXITCODE -ne 0) {
               throw "NSIS installer build failed with exit code $LASTEXITCODE"
@@ -145,7 +147,7 @@ jobs:
           }
       - uses: actions/upload-artifact@v7
         with:
-          name: dbsutra-windows-${{ matrix.file_arch }}
+          name: kosh-windows-${{ matrix.file_arch }}
           path: |
             dist/windows/*.msi
             dist/windows/*.zip
@@ -174,22 +176,24 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils
-      - run: cargo build --release --locked -p dbsutra-app
+      - run: cargo build --release --locked -p kosh-app
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
       - run: cargo install cargo-deb cargo-generate-rpm --locked
       - name: Package .deb, .rpm, .AppImage, and .tar.gz
         env:
-          DBSUTRA_VERSION: ${{ needs.meta.outputs.version }}
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
           APPIMAGE_ARCH: ${{ matrix.file_arch }}
         run: |
           mkdir -p dist/linux
-          DEB_VER="${DBSUTRA_VERSION//-/\~}"
-          cargo deb -p dbsutra-app --no-build --deb-version "$DEB_VER"
+          DEB_VER="${KOSH_VERSION//-/\~}"
+          cargo deb -p kosh-app --no-build --deb-version "$DEB_VER"
           DEB_SRC="$(ls target/debian/*.deb | head -n 1)"
-          cp "$DEB_SRC" "dist/linux/DBSutra-${DBSUTRA_VERSION}-${{ matrix.deb_arch }}.deb"
+          cp "$DEB_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.deb_arch }}.deb"
 
-          cargo generate-rpm -p crates/dbsutra-app
+          cargo generate-rpm -p crates/kosh-app
           RPM_SRC="$(ls target/generate-rpm/*.rpm | head -n 1)"
-          cp "$RPM_SRC" "dist/linux/DBSutra-${DBSUTRA_VERSION}-${{ matrix.file_arch }}.rpm"
+          cp "$RPM_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
 
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.file_arch }}.AppImage" -o /tmp/appimagetool
           chmod +x /tmp/appimagetool
@@ -201,14 +205,14 @@ jobs:
           # Standalone binary tarball
           STAGE="dist/linux/stage-${{ matrix.file_arch }}"
           mkdir -p "$STAGE"
-          cp target/release/dbsutra "$STAGE/dbsutra"
-          chmod +x "$STAGE/dbsutra"
+          cp target/release/kosh "$STAGE/kosh"
+          chmod +x "$STAGE/kosh"
           cp README.md LICENSE "$STAGE/"
-          tar -C "$STAGE" -czf "dist/linux/DBSutra-${DBSUTRA_VERSION}-${{ matrix.target }}.tar.gz" dbsutra README.md LICENSE
+          tar -C "$STAGE" -czf "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.target }}.tar.gz" kosh README.md LICENSE
           rm -rf "$STAGE"
       - uses: actions/upload-artifact@v7
         with:
-          name: dbsutra-linux-${{ matrix.file_arch }}
+          name: kosh-linux-${{ matrix.file_arch }}
           path: |
             dist/linux/*.deb
             dist/linux/*.rpm
@@ -228,27 +232,32 @@ jobs:
           path: downloaded-artifacts
       - name: Stage release assets, source bundles, and SHA256SUMS.txt
         env:
-          DBSUTRA_TAG: ${{ needs.meta.outputs.tag }}
-          DBSUTRA_VERSION: ${{ needs.meta.outputs.version }}
+          KOSH_TAG: ${{ needs.meta.outputs.tag }}
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           mkdir -p release-assets
           find downloaded-artifacts -type f -exec mv -t release-assets {} +
-          git archive --format=tar.gz --prefix="DBSutra-${DBSUTRA_VERSION}/" HEAD -o "release-assets/DBSutra-${DBSUTRA_VERSION}-source.tar.gz"
-          git archive --format=zip --prefix="DBSutra-${DBSUTRA_VERSION}/" HEAD -o "release-assets/DBSutra-${DBSUTRA_VERSION}-source.zip"
+          git archive --format=tar.gz --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.tar.gz"
+          git archive --format=zip --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.zip"
           (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
-          name: "DBSutra ${{ needs.meta.outputs.tag }}"
+          name: "Kosh ${{ needs.meta.outputs.tag }}"
           prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
           draft: false
           generate_release_notes: true
           body: |
-            ## DBSutra ${{ needs.meta.outputs.tag }}
+            ## Kosh ${{ needs.meta.outputs.tag }}
 
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
+
+            ### Highlights
+            - **Built-in Auto-Updater & Release Notes**: Streamed in-app updates from `koshdb/kosh` with SHA-256 verification and automatic What's New dialog after upgrade.
+            - **Hardened Drivers & Zero-Crash Stability**: Fixed PostgreSQL `rustls` crypto provider panic, bounded MySQL/Mongo pools, session statement/execution timeouts, and graceful panic/signal diagnostics.
+            - **Zed Fonts & HiDPI/Low-DPI Scaling**: Bundled `IBM Plex Sans` + `Lilex` fonts with crisp pixel-snapping and `Cmd/Ctrl + =/-/0` UI zoom.
 
             ### Downloads
             | Platform | Architecture | Packages |

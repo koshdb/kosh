@@ -1,6 +1,6 @@
 [package]
-name = "dbsutra-ui"
-description = "Customized GPUI component kit vendored from longbridge/gpui-kit and tailored for DBSutra Database IDE."
+name = "kosh-ui"
+description = "Customized GPUI component kit vendored from longbridge/gpui-kit and tailored for Kosh Database IDE."
 license.workspace = true
 edition.workspace = true
 version.workspace = true

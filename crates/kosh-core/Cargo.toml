@@ -1,0 +1,17 @@
+[package]
+name = "kosh-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+compact_str.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+sqlparser.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true

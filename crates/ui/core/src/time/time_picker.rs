@@ -1,4 +1,4 @@
-//! Pure-Rust GPUI TimePicker component adapted from `Augani/adabraka-ui` (MIT) and tailored for DBSutra UI.
+//! Pure-Rust GPUI TimePicker component adapted from `Augani/adabraka-ui` (MIT) and tailored for Kosh UI.
 
 use chrono::Timelike;
 use gpui::{

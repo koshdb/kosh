@@ -1,6 +1,6 @@
 [package]
-name = "dbsutra-ui-assets"
-description = "Bundled SVG icon assets for DBSutra UI (customized from longbridge/gpui-kit)."
+name = "kosh-ui-assets"
+description = "Bundled SVG icon assets for Kosh UI (customized from longbridge/gpui-kit)."
 license.workspace = true
 edition.workspace = true
 version.workspace = true

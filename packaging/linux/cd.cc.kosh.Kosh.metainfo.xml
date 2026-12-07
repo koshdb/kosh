@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>cd.cc.kosh.Kosh</id>
+  <name>Kosh</name>
+  <summary>Native GPU-accelerated multi-database IDE</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <url type="homepage">https://kosh.cc.cd</url>
+  <launchable type="desktop-id">cd.cc.kosh.Kosh.desktop</launchable>
+  <provides>
+    <binary>kosh</binary>
+  </provides>
+  <description>
+    <p>
+      Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI.
+      It supports PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey,
+      ClickHouse, and SQL Server, plus community extensions in native Lua and out-of-process driver plugins.
+    </p>
+  </description>
+  <releases>
+    <release version="0.1.0" date="2026-12-05" />
+  </releases>
+</component>

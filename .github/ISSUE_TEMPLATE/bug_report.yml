@@ -1,15 +1,15 @@
 name: Bug Report
-description: Report a crash, rendering glitch, or driver bug in DBSutra
+description: Report a crash, rendering glitch, or driver bug in Kosh
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: Thank you for reporting an issue in DBSutra! Please share details to help reproduce it quickly.
+      value: Thank you for reporting an issue in Kosh! Please share details to help reproduce it quickly.
   - type: input
     id: version
     attributes:
-      label: DBSutra Version
+      label: Kosh Version
       placeholder: e.g. v0.1.0-beta.1
     validations:
       required: true

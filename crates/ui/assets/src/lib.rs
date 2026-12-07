@@ -3,11 +3,11 @@ use gpui::{AssetSource, Result, SharedString};
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
 
-/// Embed application icon assets for DBSutra UI (customized from `longbridge/gpui-kit`, Apache-2.0).
+/// Embed application icon assets for Kosh UI (customized from `longbridge/gpui-kit`, Apache-2.0).
 ///
 /// ```
 /// use gpui::*;
-/// use dbsutra_ui_assets::Assets;
+/// use kosh_ui_assets::Assets;
 ///
 /// let app = Application::new().with_assets(Assets);
 /// ```
@@ -17,8 +17,9 @@ use std::borrow::Cow;
 #[include = "fonts/**/*.ttf"]
 pub struct Assets;
 
-/// Curated UTF-8 monospace fonts bundled in the binary (normal non-bloated editions).
+/// Curated UTF-8 monospace fonts bundled in the binary (Zed's Lilex first + normal non-bloated editions).
 pub const BUNDLED_MONO_FONTS: &[&str] = &[
+    "Lilex",
     "JetBrains Mono",
     "Fira Code",
     "Fira Mono",
@@ -28,12 +29,12 @@ pub const BUNDLED_MONO_FONTS: &[&str] = &[
     "Space Mono",
 ];
 
-/// Curated UI sans-serif & native interface fonts supported in DBSutra.
-pub const BUNDLED_UI_FONTS: &[&str] = &[".SystemUIFont", "Inter", "IBM Plex Sans", "Ubuntu"];
+/// Curated UI sans-serif & native interface fonts supported in Kosh (Zed's IBM Plex Sans first).
+pub const BUNDLED_UI_FONTS: &[&str] = &["IBM Plex Sans", "Inter", ".SystemUIFont", "Ubuntu"];
 
 impl Assets {
     /// Return raw bytes of all bundled cross-platform UTF-8 TTF fonts
-    /// so DBSutra renders identically across macOS, Windows, and Linux without relying
+    /// so Kosh renders identically across macOS, Windows, and Linux without relying
     /// on system-installed fonts.
     pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
         Self::iter()

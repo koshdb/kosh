@@ -256,7 +256,7 @@ impl Root {
         let root = window
             .root::<Root>()
             .flatten()
-            .expect("BUG: window first layer should be a dbsutra_ui::Root.");
+            .expect("BUG: window first layer should be a kosh_ui::Root.");
 
         root.update(cx, |root, cx| f(root, window, cx))
     }

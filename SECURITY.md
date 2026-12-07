@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-DBSutra connects directly to developer and production databases, handles TLS certificates, and executes SQL queries locally. Security issues are taken seriously.
+Kosh connects directly to developer and production databases, handles TLS certificates, and executes SQL queries locally. Security issues are taken seriously.
 
 If you discover a security vulnerability, **please do not open a public GitHub issue**. Instead, email **dropmail.amit@gmail.com** with:
 

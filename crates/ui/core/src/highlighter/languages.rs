@@ -2,7 +2,7 @@ use gpui::SharedString;
 
 use crate::highlighter::LanguageConfig;
 
-/// Focused syntax highlighting languages for DBSutra Database IDE.
+/// Focused syntax highlighting languages for Kosh Database IDE.
 /// Stripped of non-database language parsers to minimize native binary size, memory usage, and compile times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, enum_iterator::Sequence)]
 pub enum Language {

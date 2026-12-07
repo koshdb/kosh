@@ -1,6 +1,6 @@
-# Contributing to DBSutra
+# Contributing to Kosh
 
-Thank you for your interest in contributing to **DBSutra**! Community bug reports, pull requests, driver adapters, theme packs, and documentation improvements are welcome.
+Thank you for your interest in contributing to **Kosh**! Community bug reports, pull requests, driver adapters, theme packs, and documentation improvements are welcome.
 
 ## Development Prerequisites
 
@@ -19,17 +19,17 @@ cargo test --workspace
 cargo check --workspace --all-targets
 
 # Launch the desktop application
-cargo run -p dbsutra-app
+cargo run -p kosh-app
 ```
 
 ## Workspace Layout
 
-- `crates/dbsutra-core`: Core value types, virtual grid model, selection ranges, staged SQL mutation engine, DDL builder, and SQL intelligence.
-- `crates/dbsutra-drivers`: Native async database drivers (`rustls` TLS) and connection manager.
-- `crates/dbsutra-driver-sdk`: JSON-RPC 2.0 out-of-process external driver SDK.
-- `crates/dbsutra-extensions`: Rhai extension sandbox, keymaps, theme specs, and user preferences.
-- `crates/ui`: Customized GPUI widget library (`dbsutra-ui`) and bundled SVG/font assets (`dbsutra-ui-assets`).
-- `crates/dbsutra-app`: Desktop application entrypoint, dockable panels, data grid, structured viewer, and modals.
+- `crates/kosh-core`: Core value types, virtual grid model, selection ranges, staged SQL mutation engine, DDL builder, and SQL intelligence.
+- `crates/kosh-drivers`: Native async database drivers (`rustls` TLS) and connection manager.
+- `crates/kosh-driver-sdk`: JSON-RPC 2.0 out-of-process external driver SDK.
+- `crates/kosh-extensions`: Rhai extension sandbox, keymaps, theme specs, and user preferences.
+- `crates/ui`: Customized GPUI widget library (`kosh-ui`) and bundled SVG/font assets (`kosh-ui-assets`).
+- `crates/kosh-app`: Desktop application entrypoint, dockable panels, data grid, structured viewer, and modals.
 
 ## Pull Request Checklist
 

@@ -790,9 +790,10 @@ impl TabPanel {
         let is_panel_focused = self.is_panel_focused(window, cx);
         let show_focus = cx.theme().show_focus_indicator;
 
-        if visible_panels.len() == 1 && panel_style == PanelStyle::default() {
-            let panel = visible_panels.get(0).unwrap();
-
+        if visible_panels.len() == 1
+            && panel_style == PanelStyle::default()
+            && let Some(panel) = visible_panels.first()
+        {
             if !panel.visible(cx) {
                 return div().into_any_element();
             }
@@ -802,9 +803,9 @@ impl TabPanel {
 
             return h_flex()
                 .justify_between()
-                .text_size(rems(0.80))
+                .text_size(rems(0.88))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .line_height(rems(1.0))
+                .line_height(rems(1.1))
                 .h(px(32.))
                 .py_1()
                 .pl_3()

@@ -1,15 +1,15 @@
-name = "DBSutra"
-version = "0.1.0"
-identifier = "dev.dbsutra.DBSutra"
+name = "Kosh"
+version = "0.2.0"
+identifier = "cd.cc.kosh.Kosh"
 publisher = "Amit Anand"
-homepage = "https://dbsutra.cc.cd"
+homepage = "https://kosh.cc.cd"
 description = "Native GPU-accelerated multi-database IDE built with Rust and GPUI"
 authors = ["Amit Anand"]
 copyright = "Copyright (c) 2026 Amit Anand"
 licenseFile = "LICENSE"
 outDir = "dist"
-target = "dbsutra"
-icons = ["packaging/assets/dbsutra.svg"]
+target = "kosh"
+icons = ["packaging/assets/kosh.svg"]
 
 formats = ["dmg", "app", "msi", "nsis", "deb", "appimage"]
 
@@ -24,4 +24,4 @@ nsis = { template = "packaging/windows/nsis/installer.nsi" }
 [deb]
 section = "database"
 depends = ["libfontconfig1", "libxkbcommon0", "libwayland-client0", "libvulkan1"]
-desktopTemplate = "packaging/linux/dev.dbsutra.DBSutra.desktop"
+desktopTemplate = "packaging/linux/cd.cc.kosh.Kosh.desktop"

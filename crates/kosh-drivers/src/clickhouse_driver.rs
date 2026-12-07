@@ -1,0 +1,368 @@
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use clickhouse::{Client, Row};
+use compact_str::ToCompactString;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
+use kosh_core::{
+    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
+    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode, Value,
+};
+
+use crate::driver::{
+    DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider,
+    query_timeout_for,
+};
+
+pub struct ClickHouseSession {
+    client: Client,
+    engine: EngineKind,
+    database: String,
+    read_only: bool,
+    query_timeout: Duration,
+}
+
+#[derive(Debug, Row, Deserialize)]
+struct ChTableRow {
+    database: String,
+    name: String,
+    engine: String,
+    total_rows: Option<u64>,
+}
+
+#[derive(Debug, Row, Deserialize)]
+struct ChColumnRow {
+    database: String,
+    table: String,
+    name: String,
+    #[serde(rename = "type")]
+    col_type: String,
+    is_in_primary_key: u8,
+}
+
+impl ClickHouseSession {
+    pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
+        ensure_tls_crypto_provider();
+        let conn_timeout = connect_timeout_for(profile);
+        let query_timeout = query_timeout_for(profile);
+        let url = if let Some(uri) = &profile.uri
+            && !uri.is_empty()
+        {
+            uri.clone()
+        } else {
+            let scheme = if matches!(profile.tls_mode, TlsMode::Require | TlsMode::VerifyFull) {
+                "https"
+            } else {
+                "http"
+            };
+            format!("{scheme}://{}:{}", profile.host, profile.effective_port())
+        };
+
+        let mut client = Client::default()
+            .with_url(url)
+            .with_setting("max_execution_time", query_timeout.as_secs().to_string());
+        if !profile.username.is_empty() {
+            client = client.with_user(&profile.username);
+        }
+        if !profile.password.is_empty() {
+            client = client.with_password(&profile.password);
+        }
+        if !profile.database.is_empty() {
+            client = client.with_database(&profile.database);
+        }
+
+        let _version: String = tokio::time::timeout(
+            conn_timeout,
+            client.query("SELECT version()").fetch_one(),
+        )
+        .await
+        .context("ClickHouse connection timed out")?
+        .context("Failed connecting to ClickHouse HTTP interface")?;
+
+        Ok(Self {
+            client,
+            engine: EngineKind::ClickHouse,
+            database: profile.database.clone(),
+            read_only: profile.read_only,
+            query_timeout,
+        })
+    }
+}
+
+#[async_trait]
+impl DatabaseSession for ClickHouseSession {
+    fn engine(&self) -> &EngineKind {
+        &self.engine
+    }
+
+    async fn ping(&self) -> Result<()> {
+        let _: u8 = self.client.query("SELECT 1").fetch_one().await?;
+        Ok(())
+    }
+
+    async fn introspect_catalog(&self) -> Result<CatalogSnapshot> {
+        let version: String = self
+            .client
+            .query("SELECT version()")
+            .fetch_one()
+            .await
+            .unwrap_or_else(|_| "ClickHouse".to_string());
+
+        let tables: Vec<ChTableRow> = self
+            .client
+            .query(
+                "SELECT database, name, engine, total_rows
+                 FROM system.tables
+                 WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')
+                 ORDER BY database, name",
+            )
+            .fetch_all()
+            .await
+            .unwrap_or_default();
+
+        let cols: Vec<ChColumnRow> = self
+            .client
+            .query(
+                "SELECT database, table, name, type, is_in_primary_key
+                 FROM system.columns
+                 WHERE database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')
+                 ORDER BY database, table, position",
+            )
+            .fetch_all()
+            .await
+            .unwrap_or_default();
+
+        let mut cols_map: BTreeMap<(String, String), Vec<ColumnInfo>> = BTreeMap::new();
+        for c in cols {
+            cols_map
+                .entry((c.database, c.table))
+                .or_default()
+                .push(ColumnInfo {
+                    name: c.name,
+                    data_type: c.col_type,
+                    nullable: false,
+                    default_value: None,
+                    is_primary_key: c.is_in_primary_key != 0,
+                    is_unique: false,
+                    auto_increment: false,
+                    comment: None,
+                });
+        }
+
+        let mut dbs: BTreeMap<String, SchemaInfo> = BTreeMap::new();
+        for t in tables {
+            let entry = dbs.entry(t.database.clone()).or_insert_with(|| SchemaInfo {
+                name: t.database.clone(),
+                ..Default::default()
+            });
+            let is_view = t.engine.to_ascii_lowercase().contains("view");
+            let info = TableInfo {
+                schema: Some(t.database.clone()),
+                name: t.name.clone(),
+                kind: if is_view {
+                    TableKind::View
+                } else {
+                    TableKind::Table
+                },
+                row_count_estimate: t.total_rows,
+                columns: cols_map.remove(&(t.database, t.name)).unwrap_or_default(),
+                indexes: Vec::new(),
+                foreign_keys: Vec::new(),
+                triggers: Vec::new(),
+                ddl: None,
+            };
+            if is_view {
+                entry.views.push(info);
+            } else {
+                entry.tables.push(info);
+            }
+        }
+
+        Ok(CatalogSnapshot {
+            server_version: version,
+            server_product: "ClickHouse".to_string(),
+            databases: dbs
+                .into_iter()
+                .map(|(name, schema)| DatabaseInfo {
+                    name,
+                    schemas: vec![schema],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult> {
+        let started = Instant::now();
+        let trimmed = query.trim().trim_end_matches(';');
+        if self.read_only
+            && !matches!(
+                trimmed
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_uppercase()
+                    .as_str(),
+                "SELECT" | "WITH" | "SHOW" | "DESCRIBE" | "EXPLAIN"
+            )
+        {
+            anyhow::bail!("Connection is in Read-Only mode.");
+        }
+
+        let head = trimmed
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !matches!(
+            head.as_str(),
+            "SELECT" | "WITH" | "SHOW" | "DESCRIBE" | "EXPLAIN"
+        ) {
+            self.client.query(trimmed).execute().await?;
+            return Ok(QueryResult::command_ok(
+                0,
+                started.elapsed().as_secs_f64() * 1000.0,
+                "ClickHouse statement executed",
+            ));
+        }
+
+        let mut reader = self
+            .client
+            .query(trimmed)
+            .fetch_bytes("JSONCompact")?;
+        let mut buf = Vec::new();
+        tokio::time::timeout(self.query_timeout, reader.read_to_end(&mut buf))
+            .await
+            .context("ClickHouse response body read timed out")??;
+
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&buf).context("Failed parsing ClickHouse JSONCompact response")?;
+
+        let meta = parsed
+            .get("meta")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let columns: Vec<ColumnMeta> = meta
+            .iter()
+            .map(|m| {
+                ColumnMeta::simple(
+                    m.get("name").and_then(|v| v.as_str()).unwrap_or("col"),
+                    m.get("type").and_then(|v| v.as_str()).unwrap_or("String"),
+                )
+            })
+            .collect();
+
+        let data = parsed
+            .get("data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let has_more = data.len() > max_rows;
+        let mut grid = GridData::with_capacity(columns.len(), data.len().min(max_rows));
+        for row_val in data.into_iter().take(max_rows) {
+            if let Some(arr) = row_val.as_array() {
+                let vals = arr.iter().map(json_to_value).collect();
+                grid.push_row(vals);
+            }
+        }
+
+        Ok(QueryResult {
+            columns,
+            grid,
+            affected_rows: None,
+            execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
+            total_estimated_rows: None,
+            page_offset: 0,
+            has_more,
+            source_table: None,
+            warnings: Vec::new(),
+            messages: Vec::new(),
+            explain_plan: None,
+        })
+    }
+
+    async fn fetch_table_page(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
+        let db = schema.unwrap_or(&self.database);
+        let target = self.engine.quote_table_ref(Some(db), table);
+        let sql = format!("SELECT * FROM {target} LIMIT {limit} OFFSET {offset}");
+        let mut res = self.execute(&sql, limit).await?;
+        res.page_offset = offset;
+        res.source_table = Some(TableRef::new(Some(db.to_string()), table));
+        Ok(res)
+    }
+
+    async fn explain(&self, query: &str) -> Result<String> {
+        let clean = crate::driver::extract_first_statement(query);
+        if clean.is_empty() {
+            anyhow::bail!("Enter a SQL statement before running Explain.");
+        }
+        let already_explain = clean
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("explain"));
+        let sql = if already_explain {
+            clean
+        } else {
+            format!("EXPLAIN {clean}")
+        };
+        let res = self.execute(&sql, 200).await?;
+        Ok(res.to_markdown())
+    }
+
+    async fn get_object_ddl(
+        &self,
+        _kind: ObjectKind,
+        schema: Option<&str>,
+        name: &str,
+    ) -> Result<String> {
+        let target = self.engine.quote_table_ref(schema, name);
+        let ddl: String = self
+            .client
+            .query(&format!("SHOW CREATE TABLE {target}"))
+            .fetch_one()
+            .await?;
+        Ok(ddl)
+    }
+
+    async fn execute_batch_statements(&self, statements: &[String]) -> Result<u64> {
+        if self.read_only {
+            anyhow::bail!("Connection is in Read-Only mode.");
+        }
+        for s in statements {
+            self.client.query(s).execute().await?;
+        }
+        Ok(statements.len() as u64)
+    }
+
+    async fn close(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+fn json_to_value(v: &serde_json::Value) -> Value {
+    match v {
+        serde_json::Value::Null => Value::Null,
+        serde_json::Value::Bool(b) => Value::Bool(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Value::I64(i)
+            } else if let Some(f) = n.as_f64() {
+                Value::F64(f)
+            } else {
+                Value::Decimal(n.to_string().to_compact_string())
+            }
+        }
+        serde_json::Value::String(s) => Value::Text(s.to_compact_string()),
+        other => Value::Json(std::sync::Arc::from(other.to_string())),
+    }
+}

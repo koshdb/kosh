@@ -426,15 +426,18 @@ impl DockItem {
             Self::Split { view, items, .. } => {
                 let mut live_tabs = Vec::new();
                 DockArea::collect_stack_tab_panels(view, cx, &mut live_tabs);
-                let adding_explorer = panel.panel_name(cx) == "DBSutraExplorerPanel";
+                let adding_explorer = panel.panel_name(cx) == "KoshExplorerPanel"
+                    || panel.panel_name(cx) == "DBSutraExplorerPanel";
                 let preferred_tp = if adding_explorer {
                     live_tabs
                         .iter()
                         .find(|tp| {
-                            tp.read(cx)
-                                .panels
-                                .iter()
-                                .any(|p| p.panel_name(cx) == "DBSutraExplorerPanel")
+                            tp.read(cx).panels.iter().any(|p| {
+                                matches!(
+                                    p.panel_name(cx).as_ref(),
+                                    "KoshExplorerPanel" | "DBSutraExplorerPanel"
+                                )
+                            })
                         })
                         .or_else(|| live_tabs.first())
                 } else {
@@ -443,9 +446,12 @@ impl DockItem {
                         .find(|tp| {
                             let panels = &tp.read(cx).panels;
                             !panels.is_empty()
-                                && !panels
-                                    .iter()
-                                    .all(|p| p.panel_name(cx) == "DBSutraExplorerPanel")
+                                && !panels.iter().all(|p| {
+                                    matches!(
+                                        p.panel_name(cx).as_ref(),
+                                        "KoshExplorerPanel" | "DBSutraExplorerPanel"
+                                    )
+                                })
                         })
                         .or_else(|| live_tabs.first())
                 };
@@ -627,7 +633,7 @@ impl DockArea {
         self.bounds
     }
 
-    /// Track the currently focused `TabPanel` so DBSutra can draw a customizable focus indicator.
+    /// Track the currently focused `TabPanel` so Kosh can draw a customizable focus indicator.
     pub fn set_focused_tab_panel(&mut self, panel_id: Option<EntityId>, cx: &mut Context<Self>) {
         if self.focused_tab_panel != panel_id {
             self.focused_tab_panel = panel_id;
@@ -1306,14 +1312,19 @@ impl DockArea {
             return;
         }
 
-        if target_name != "DBSutraExplorerPanel"
-            && let Some(fallback_tp) = tab_panels.iter().find(|tp| {
-                let panels = &tp.read(cx).panels;
-                !panels.is_empty()
-                    && !panels
-                        .iter()
-                        .all(|p| p.panel_name(cx) == "DBSutraExplorerPanel")
-            })
+        if !matches!(
+            target_name.as_ref(),
+            "KoshExplorerPanel" | "DBSutraExplorerPanel"
+        ) && let Some(fallback_tp) = tab_panels.iter().find(|tp| {
+            let panels = &tp.read(cx).panels;
+            !panels.is_empty()
+                && !panels.iter().all(|p| {
+                    matches!(
+                        p.panel_name(cx).as_ref(),
+                        "KoshExplorerPanel" | "DBSutraExplorerPanel"
+                    )
+                })
+        })
         {
             fallback_tp.update(cx, |tp, cx| tp.add_panel(panel, window, cx));
             self.focused_tab_panel = Some(fallback_tp.entity_id());

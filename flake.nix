@@ -1,5 +1,5 @@
 {
-  description = "DBSutra — Native GPU-accelerated multi-database IDE built with Rust and GPUI";
+  description = "Kosh — Native GPU-accelerated multi-database IDE built with Rust and GPUI";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -24,11 +24,11 @@
       in
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "dbsutra";
-          version = "0.1.0";
+          pname = "kosh";
+          version = "0.2.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [ "-p" "dbsutra-app" ];
+          cargoBuildFlags = [ "-p" "kosh-app" ];
 
           nativeBuildInputs = with pkgs; [
             cmake
@@ -50,18 +50,18 @@
           ]);
 
           postInstall = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
-            wrapProgram $out/bin/dbsutra \
+            wrapProgram $out/bin/kosh \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath linuxRuntimeLibs}"
-            install -Dm644 packaging/linux/dev.dbsutra.DBSutra.desktop $out/share/applications/dev.dbsutra.DBSutra.desktop
-            install -Dm644 packaging/linux/dev.dbsutra.DBSutra.metainfo.xml $out/share/metainfo/dev.dbsutra.DBSutra.metainfo.xml
-            install -Dm644 packaging/assets/dbsutra.svg $out/share/icons/hicolor/scalable/apps/dev.dbsutra.DBSutra.svg
+            install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop $out/share/applications/cd.cc.kosh.Kosh.desktop
+            install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml $out/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml
+            install -Dm644 packaging/assets/kosh.svg $out/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg
           '';
 
           meta = with pkgs.lib; {
             description = "Native GPU-accelerated multi-database IDE built with Rust and GPUI";
-            homepage = "https://dbsutra.cc.cd";
+            homepage = "https://kosh.cc.cd";
             license = licenses.asl20;
-            mainProgram = "dbsutra";
+            mainProgram = "kosh";
           };
         };
 

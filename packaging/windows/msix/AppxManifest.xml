@@ -5,12 +5,12 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap">
   <Identity
-    Name="dev.dbsutra.DBSutra"
+    Name="cd.cc.kosh.Kosh"
     Publisher="CN=Amit Anand"
-    Version="0.1.0.0"
+    Version="0.2.0.0"
     ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>DBSutra</DisplayName>
+    <DisplayName>Kosh</DisplayName>
     <PublisherDisplayName>Amit Anand</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -21,9 +21,9 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="DBSutra" Executable="dbsutra.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="Kosh" Executable="kosh.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="DBSutra"
+        DisplayName="Kosh"
         Description="Native GPU-accelerated multi-database IDE"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"

@@ -1,15 +1,15 @@
-name: dbsutra
+name: kosh
 base: core24
-version: '0.1.0'
+version: '0.2.0'
 summary: Native GPU-accelerated multi-database IDE
 description: |
-  DBSutra is a native, memory-efficient multi-database client built with Rust and GPUI.
+  Kosh is a native, memory-efficient multi-database client built with Rust and GPUI.
 grade: stable
 confinement: strict
 
 apps:
-  dbsutra:
-    command: bin/dbsutra
+  kosh:
+    command: bin/kosh
     extensions: [gnome]
     plugs:
       - network
@@ -21,7 +21,7 @@ apps:
       - password-manager-service
 
 parts:
-  dbsutra:
+  kosh:
     plugin: rust
     source: .
     rust-features: []

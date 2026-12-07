@@ -1,30 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="DBSutra"
+  <Package Name="Kosh"
            Manufacturer="Amit Anand"
-           Version="0.1.0.0"
+           Version="0.2.0.0"
            UpgradeCode="7F8B8C90-4A3F-4E9B-8C21-3C8A9D7B01E2"
            Scope="perMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of DBSutra is already installed." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Kosh is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Feature Id="ProductFeature" Title="DBSutra Database IDE" Level="1">
+    <Feature Id="ProductFeature" Title="Kosh Database IDE" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
       <ComponentRef Id="StartMenuShortcuts" />
       <ComponentRef Id="FileAssociations" />
     </Feature>
 
     <StandardDirectory Id="ProgramFiles6432Folder">
-      <Directory Id="INSTALLFOLDER" Name="DBSutra" />
+      <Directory Id="INSTALLFOLDER" Name="Kosh" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="ApplicationProgramsFolder" Name="DBSutra" />
+      <Directory Id="ApplicationProgramsFolder" Name="Kosh" />
     </StandardDirectory>
 
     <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
-      <Component Id="DBSutraExecutable" Guid="*">
-        <File Id="DBSutraExe" Source="$(var.TargetDir)\dbsutra.exe" KeyPath="yes" />
+      <Component Id="KoshExecutable" Guid="*">
+        <File Id="KoshExe" Source="$(var.TargetDir)\kosh.exe" KeyPath="yes" />
         <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Permanent="no" Part="last" Action="set" System="yes" />
       </Component>
     </ComponentGroup>
@@ -32,28 +32,28 @@
     <DirectoryRef Id="ApplicationProgramsFolder">
       <Component Id="StartMenuShortcuts" Guid="A93F2B74-9C4D-4A89-A091-8A4C9F5B1201">
         <Shortcut Id="ApplicationStartMenuShortcut"
-                  Name="DBSutra"
+                  Name="Kosh"
                   Description="High-performance native multi-database IDE"
-                  Target="[INSTALLFOLDER]dbsutra.exe"
+                  Target="[INSTALLFOLDER]kosh.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
-        <RegistryValue Root="HKCU" Key="Software\DBSutra\DBSutra" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Kosh\Kosh" Name="installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
 
     <DirectoryRef Id="INSTALLFOLDER">
       <Component Id="FileAssociations" Guid="2F7E9B4C-7E12-40B2-99B1-B2A3C4D5E6F7">
-        <ProgId Id="DBSutra.SQL" Description="SQL Script">
+        <ProgId Id="Kosh.SQL" Description="SQL Script">
           <Extension Id="sql" ContentType="application/sql">
-            <Verb Id="open" Command="Open with DBSutra" TargetFile="DBSutraExe" Argument='"%1"' />
+            <Verb Id="open" Command="Open with Kosh" TargetFile="KoshExe" Argument='"%1"' />
           </Extension>
         </ProgId>
-        <ProgId Id="DBSutra.SQLite" Description="SQLite Database">
+        <ProgId Id="Kosh.SQLite" Description="SQLite Database">
           <Extension Id="sqlite" ContentType="application/vnd.sqlite3">
-            <Verb Id="open" Command="Open with DBSutra" TargetFile="DBSutraExe" Argument='"%1"' />
+            <Verb Id="open" Command="Open with Kosh" TargetFile="KoshExe" Argument='"%1"' />
           </Extension>
         </ProgId>
-        <RegistryValue Root="HKCU" Key="Software\DBSutra\DBSutra" Name="associations" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Kosh\Kosh" Name="associations" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </DirectoryRef>
   </Package>

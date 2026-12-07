@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>DBSutra</string>
+    <string>Kosh</string>
     <key>CFBundleExecutable</key>
-    <string>dbsutra</string>
+    <string>kosh</string>
     <key>CFBundleIconFile</key>
-    <string>DBSutra.icns</string>
+    <string>Kosh.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.dbsutra.DBSutra</string>
+    <string>cd.cc.kosh.Kosh</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>DBSutra</string>
+    <string>Kosh</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

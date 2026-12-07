@@ -1,0 +1,18 @@
+PackageIdentifier: cd.cc.kosh.Kosh
+PackageVersion: 0.2.0-beta.1
+PackageLocale: en-US
+Publisher: Amit Anand
+PackageName: Kosh
+PackageUrl: https://kosh.cc.cd
+License: Apache-2.0
+ShortDescription: Native GPU-accelerated multi-database IDE built with Rust and GPUI.
+InstallerType: wix
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.2.0-beta.1/Kosh-0.2.0-beta.1-x86_64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+  - Architecture: arm64
+    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.2.0-beta.1/Kosh-0.2.0-beta.1-aarch64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: singleton
+ManifestVersion: 1.6.0

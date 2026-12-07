@@ -7,10 +7,10 @@ check:
 	cargo check --workspace --tests --examples
 
 run:
-	cargo run -p dbsutra-app
+	cargo run -p kosh-app
 
 build-release:
-	cargo build --release -p dbsutra-app
+	cargo build --release -p kosh-app
 
 bundle-macos-native:
 	./packaging/macos/build_universal_dmg.sh native

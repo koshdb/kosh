@@ -2,7 +2,7 @@
 
 ## Our Pledge
 
-We pledge to make participation in the **DBSutra** community a harassment-free experience for everyone, regardless of background or identity, and commit to maintaining a respectful, welcoming environment for all participants.
+We pledge to make participation in the **Kosh** community a harassment-free experience for everyone, regardless of background or identity, and commit to maintaining a respectful, welcoming environment for all participants.
 
 ## Expected Behavior
 

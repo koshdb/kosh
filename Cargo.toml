@@ -3,21 +3,21 @@ resolver = "2"
 members = [
     "crates/ui/assets",
     "crates/ui/core",
-    "crates/dbsutra-core",
-    "crates/dbsutra-driver-sdk",
-    "crates/dbsutra-drivers",
-    "crates/dbsutra-extensions",
-    "crates/dbsutra-app",
+    "crates/kosh-core",
+    "crates/kosh-driver-sdk",
+    "crates/kosh-drivers",
+    "crates/kosh-extensions",
+    "crates/kosh-app",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Amit Anand"]
-repository = "https://github.com/DBSutra/DBSutra"
-homepage = "https://dbsutra.cc.cd"
-description = "DBSutra — High-performance native cross-platform database IDE built with Rust and GPUI"
+repository = "https://github.com/koshdb/kosh"
+homepage = "https://kosh.cc.cd"
+description = "Kosh — High-performance native cross-platform database IDE built with Rust and GPUI"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -27,6 +27,7 @@ bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 compact_str = { version = "0.9", features = ["serde"] }
 directories = "6"
+flate2 = "1.1"
 futures = "0.3"
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 gpui-macros = "0.2.2"
@@ -34,19 +35,23 @@ hex = "0.4"
 lsp-types = { version = "0.97", features = ["proposed"] }
 notify = "7.0.0"
 parking_lot = "0.12"
+reqwest = { version = "0.12.15-zed", package = "zed-reqwest", default-features = false, features = ["rustls-tls-webpki-roots", "stream", "json"] }
 rhai = { version = "1.27", features = ["sync", "serde"] }
 ropey = { version = "=2.0.0-beta.1", features = ["metric_lines_lf", "metric_utf16"] }
 rust-i18n = "3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1"
+semver = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_repr = "0.1"
+sha2 = "0.10"
 smallvec = "1"
 smol = "2"
 sqlparser = "0.64"
 sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
 sysinfo = "0.38"
+tar = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
@@ -56,8 +61,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-dbsutra-ui = { path = "crates/ui/core" }
-dbsutra-ui-assets = { path = "crates/ui/assets" }
+kosh-ui = { path = "crates/ui/core" }
+kosh-ui-assets = { path = "crates/ui/assets" }
 webpki-roots = "1"
 
 # Database drivers (all using rustls/bundled native code so cross-platform builds need no external OpenSSL)
@@ -76,7 +81,7 @@ tokio-postgres-rustls = { version = "0.14", features = ["ring", "webpki-roots"] 
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+strip = "debuginfo"
 panic = "abort"
 
 [profile.dev.package."*"]
