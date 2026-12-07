@@ -61,6 +61,7 @@ assets = [
     ["../../packaging/linux/cd.cc.kosh.Kosh.desktop", "usr/share/applications/cd.cc.kosh.Kosh.desktop", "644"],
     ["../../packaging/linux/cd.cc.kosh.Kosh.metainfo.xml", "usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml", "644"],
     ["../../packaging/assets/kosh.svg", "usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg", "644"],
+    ["../../packaging/assets/kosh-256.png", "usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -69,4 +70,5 @@ assets = [
     { source = "../../packaging/linux/cd.cc.kosh.Kosh.desktop", dest = "/usr/share/applications/cd.cc.kosh.Kosh.desktop", mode = "644" },
     { source = "../../packaging/linux/cd.cc.kosh.Kosh.metainfo.xml", dest = "/usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml", mode = "644" },
     { source = "../../packaging/assets/kosh.svg", dest = "/usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg", mode = "644" },
+    { source = "../../packaging/assets/kosh-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png", mode = "644" },
 ]

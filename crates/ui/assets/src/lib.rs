@@ -15,6 +15,7 @@ use std::borrow::Cow;
 #[folder = "assets"]
 #[include = "icons/**/*.svg"]
 #[include = "fonts/**/*.ttf"]
+#[include = "kosh-app-icon.png"]
 pub struct Assets;
 
 /// Curated UTF-8 monospace fonts bundled in the binary (Zed's Lilex first + normal non-bloated editions).

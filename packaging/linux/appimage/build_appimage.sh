@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/linux"
 APPDIR="$DIST_DIR/Kosh.AppDir"
 ARCH="${APPIMAGE_ARCH:-$(uname -m)}"
-VERSION="${KOSH_VERSION:-0.2.0-beta.1}"
+VERSION="${KOSH_VERSION:-0.2.0-beta.2}"
 BIN_PATH="${KOSH_BIN_PATH:-$ROOT_DIR/target/release/kosh}"
 
 if [[ ! -x "$BIN_PATH" ]]; then
@@ -14,7 +14,7 @@ if [[ ! -x "$BIN_PATH" ]]; then
 fi
 
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
 cp "$BIN_PATH" "$APPDIR/usr/bin/kosh"
 chmod +x "$APPDIR/usr/bin/kosh"
@@ -22,7 +22,9 @@ cp "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.desktop" "$APPDIR/cd.cc.kosh.Kosh.
 cp "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.desktop" "$APPDIR/usr/share/applications/cd.cc.kosh.Kosh.desktop"
 cp "$ROOT_DIR/packaging/assets/kosh.svg" "$APPDIR/cd.cc.kosh.Kosh.svg"
 cp "$ROOT_DIR/packaging/assets/kosh.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg"
-ln -sf cd.cc.kosh.Kosh.svg "$APPDIR/.DirIcon"
+cp "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/cd.cc.kosh.Kosh.png"
+cp "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png"
+ln -sf cd.cc.kosh.Kosh.png "$APPDIR/.DirIcon"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env sh

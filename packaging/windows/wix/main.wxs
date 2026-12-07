@@ -7,6 +7,8 @@
            Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Kosh is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="KoshIcon" SourceFile="..\..\assets\kosh.ico" />
+    <Property Id="ARPPRODUCTICON" Value="KoshIcon" />
 
     <Feature Id="ProductFeature" Title="Kosh Database IDE" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
@@ -34,6 +36,7 @@
         <Shortcut Id="ApplicationStartMenuShortcut"
                   Name="Kosh"
                   Description="High-performance native multi-database IDE"
+                  Icon="KoshIcon"
                   Target="[INSTALLFOLDER]kosh.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />

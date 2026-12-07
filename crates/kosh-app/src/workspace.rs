@@ -3,7 +3,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollHandle, ScrollWheelEvent,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored,
-    deferred, div, prelude::FluentBuilder as _, px, rems,
+    deferred, div, img, prelude::FluentBuilder as _, px, rems,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,14 @@ use crate::theme_bridge::{
     style_for_category, style_for_category_mut, sync_window_backdrop,
 };
 use crate::updater::{AutoUpdater, PostUpdateNotes, ReleaseInfo, UpdateStatus};
+
+/// Render the embedded metallic Kosh application icon badge inside native modals.
+fn kosh_app_icon_badge(size_px: f32) -> impl IntoElement {
+    img("kosh-app-icon.png")
+        .size(px(size_px))
+        .rounded(px(size_px * 0.22))
+        .flex_shrink_0()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct HistoryEntry {
@@ -4274,9 +4282,14 @@ impl Render for KoshWorkspace {
                 TitleBar::new().child({
                     #[allow(unused_mut)]
                     let mut left_group = h_flex()
-                        .gap_2()
+                        .gap_1p5()
                         .flex_shrink_0()
                         .items_center()
+                        .child(
+                            Icon::new(IconName::Kosh)
+                                .size(px(15.0))
+                                .text_color(theme.accent),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -10379,11 +10392,17 @@ impl KoshWorkspace {
                         .justify_between()
                         .items_center()
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(theme.text_primary)
-                                .child(format!("Kosh Auto-Update · Current v{cur_ver}")),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(kosh_app_icon_badge(28.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(theme.text_primary)
+                                        .child(format!("Kosh Auto-Update · Current v{cur_ver}")),
+                                ),
                         )
                         .child(
                             Button::new("close-upd-modal")
@@ -10537,22 +10556,28 @@ impl KoshWorkspace {
                         .justify_between()
                         .items_center()
                         .child(
-                            v_flex()
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(kosh_app_icon_badge(32.0))
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(theme.text_primary)
-                                        .child(format!("What's New in Kosh v{}", notes.version)),
-                                )
-                                .when_some(notes.previous_version, |col, prev| {
-                                    col.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.success)
-                                            .child(format!("Updated cleanly from v{prev} -> v{}", notes.version)),
-                                    )
-                                }),
+                                    v_flex()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(theme.text_primary)
+                                                .child(format!("What's New in Kosh v{}", notes.version)),
+                                        )
+                                        .when_some(notes.previous_version, |col, prev| {
+                                            col.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.success)
+                                                    .child(format!("Updated cleanly from v{prev} -> v{}", notes.version)),
+                                            )
+                                        }),
+                                ),
                         )
                         .child(
                             Button::new("close-rn-modal")
@@ -10628,11 +10653,17 @@ impl KoshWorkspace {
                         .justify_between()
                         .items_center()
                         .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(theme.danger)
-                                .child("Kosh Crash & Fault Diagnostics"),
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(kosh_app_icon_badge(28.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(theme.danger)
+                                        .child("Kosh Crash & Fault Diagnostics"),
+                                ),
                         )
                         .child(
                             Button::new("close-crash-modal")

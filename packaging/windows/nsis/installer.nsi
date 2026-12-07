@@ -10,6 +10,9 @@
 !ifndef VERSION
   !define VERSION "0.2.0"
 !endif
+!ifndef ICO_FILE
+  !define ICO_FILE "..\..\assets\kosh.ico"
+!endif
 
 Name "Kosh"
 OutFile "${OUT_FILE}"
@@ -18,6 +21,8 @@ InstallDir "$LOCALAPPDATA\Programs\Kosh"
 InstallDirRegKey HKCU "Software\Kosh" "InstallDir"
 RequestExecutionLevel user
 
+!define MUI_ICON "${ICO_FILE}"
+!define MUI_UNICON "${ICO_FILE}"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -41,8 +46,8 @@ Section "Kosh Core" SecCore
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\Kosh"
-  CreateShortcut "$SMPROGRAMS\Kosh\Kosh.lnk" "$INSTDIR\kosh.exe"
-  CreateShortcut "$DESKTOP\Kosh.lnk" "$INSTDIR\kosh.exe"
+  CreateShortcut "$SMPROGRAMS\Kosh\Kosh.lnk" "$INSTDIR\kosh.exe" "" "$INSTDIR\kosh.exe" 0
+  CreateShortcut "$DESKTOP\Kosh.lnk" "$INSTDIR\kosh.exe" "" "$INSTDIR\kosh.exe" 0
 SectionEnd
 
 Section "Uninstall"

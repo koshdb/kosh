@@ -6,6 +6,8 @@ target/
 # Release & packaging staging artifacts
 dist/
 packaging/assets/*.png
+!packaging/assets/kosh-1024.png
+!packaging/assets/kosh-256.png
 
 # Local test databases & configs
 *.db

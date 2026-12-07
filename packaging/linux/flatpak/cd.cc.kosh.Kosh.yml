@@ -27,6 +27,7 @@ modules:
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop /app/share/applications/cd.cc.kosh.Kosh.desktop
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml /app/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml
       - install -Dm644 packaging/assets/kosh.svg /app/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg
+      - install -Dm644 packaging/assets/kosh-256.png /app/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png
     sources:
       - type: dir
         path: ../../..

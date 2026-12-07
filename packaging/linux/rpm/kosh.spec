@@ -27,9 +27,11 @@ install -Dm755 target/release/kosh %{buildroot}%{_bindir}/kosh
 install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop %{buildroot}%{_datadir}/applications/cd.cc.kosh.Kosh.desktop
 install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml %{buildroot}%{_datadir}/metainfo/cd.cc.kosh.Kosh.metainfo.xml
 install -Dm644 packaging/assets/kosh.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg
+install -Dm644 packaging/assets/kosh-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png
 
 %files
 %{_bindir}/kosh
 %{_datadir}/applications/cd.cc.kosh.Kosh.desktop
 %{_datadir}/metainfo/cd.cc.kosh.Kosh.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg
+%{_datadir}/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png

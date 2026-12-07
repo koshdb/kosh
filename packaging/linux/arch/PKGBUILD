@@ -40,4 +40,5 @@ package() {
   install -Dm644 "packaging/linux/cd.cc.kosh.Kosh.desktop" "$pkgdir/usr/share/applications/cd.cc.kosh.Kosh.desktop"
   install -Dm644 "packaging/linux/cd.cc.kosh.Kosh.metainfo.xml" "$pkgdir/usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml"
   install -Dm644 "packaging/assets/kosh.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg"
+  install -Dm644 "packaging/assets/kosh-256.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png"
 }
