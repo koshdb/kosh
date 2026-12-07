@@ -8,7 +8,7 @@ use gpui::{
 };
 use lsp_types::{CompletionItem, CompletionTextEdit};
 
-const MAX_MENU_WIDTH: Pixels = px(320.);
+const MAX_MENU_WIDTH: Pixels = px(380.);
 const MAX_MENU_HEIGHT: Pixels = px(240.);
 const POPOVER_GAP: Pixels = px(4.);
 
@@ -86,44 +86,102 @@ impl RenderOnce for CompletionMenuItem {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
-        let matched_len = item
-            .filter_text
-            .as_ref()
-            .map(|s| s.len())
-            .unwrap_or(self.highlight_prefix.len());
-
-        let highlights = vec![(
-            0..matched_len,
-            HighlightStyle {
-                color: Some(cx.theme().blue),
-                ..Default::default()
-            },
-        )];
+        let prefix = self.highlight_prefix.as_ref();
+        let highlights = if !prefix.is_empty() {
+            find_case_insensitive_span(&item.label, prefix)
+                .map(|span| {
+                    vec![(
+                        span,
+                        HighlightStyle {
+                            color: Some(if self.selected {
+                                cx.theme().accent_foreground
+                            } else {
+                                cx.theme().accent
+                            }),
+                            font_weight: Some(gpui::FontWeight::BOLD),
+                            ..Default::default()
+                        },
+                    )]
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         h_flex()
             .id(self.ix)
+            .w_full()
             .gap_2()
-            .p_1()
+            .px_2()
+            .py_1()
+            .justify_between()
             .text_xs()
-            .line_height(relative(1.))
+            .line_height(relative(1.1))
             .rounded(cx.theme().radius_sm())
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
-            .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
+            .hover(|this| this.bg(cx.theme().accent.opacity(0.18)))
             .when(self.selected, |this| {
                 this.bg(cx.theme().accent)
                     .text_color(cx.theme().accent_foreground)
             })
-            .child(div().child(StyledText::new(item.label.clone()).with_highlights(highlights)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
+            )
             .when(item.detail.is_some(), |this| {
                 this.child(
                     Label::new(item.detail.as_deref().unwrap_or("").to_string())
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(if self.selected {
+                            cx.theme().accent_foreground.opacity(0.85)
+                        } else {
+                            cx.theme().muted_foreground
+                        })
                         .when(deprecated, |this| this.line_through())
                         .italic(),
                 )
             })
             .children(self.children)
     }
+}
+
+fn find_case_insensitive_span(haystack: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_lower = needle.to_lowercase();
+    for (idx, _) in haystack.char_indices() {
+        let rest = &haystack[idx..];
+        let mut h_chars = rest.char_indices();
+        let mut n_chars = needle_lower.chars();
+        let mut matched_end = None;
+        loop {
+            match n_chars.next() {
+                None => break,
+                Some(nc) => match h_chars.next() {
+                    Some((rel_end, hc)) => {
+                        let mut hc_lower = hc.to_lowercase();
+                        if hc_lower.next() == Some(nc) && hc_lower.next().is_none() {
+                            matched_end = Some(idx + rel_end + hc.len_utf8());
+                        } else {
+                            matched_end = None;
+                            break;
+                        }
+                    }
+                    None => {
+                        matched_end = None;
+                        break;
+                    }
+                },
+            }
+        }
+        if let Some(end) = matched_end {
+            return Some(idx..end);
+        }
+    }
+    None
 }
 
 impl EventEmitter<DismissEvent> for ContextMenuDelegate {}
@@ -283,7 +341,9 @@ impl CompletionMenu {
         }
 
         cx.propagate();
-        if action.partial_eq(&input::Enter { secondary: false }) {
+        if action.partial_eq(&input::Enter { secondary: false })
+            || action.partial_eq(&input::IndentInline)
+        {
             self.on_action_enter(window, cx);
         } else if action.partial_eq(&input::Escape) {
             self.on_action_escape(window, cx);
@@ -329,6 +389,12 @@ impl CompletionMenu {
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.trigger_start_offset = None;
+        if let Some(mut region) = cx.try_global::<crate::dock::FocusedPanelRegion>().copied()
+            && region.overlay_bounds.is_some()
+        {
+            region.overlay_bounds = None;
+            cx.set_global(region);
+        }
         cx.notify();
     }
 
@@ -411,10 +477,11 @@ impl Render for CompletionMenu {
             .selected_item()
             .and_then(|item| item.documentation.clone());
 
-        let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - pos.x);
+        let max_width = MAX_MENU_WIDTH.min((window.bounds().size.width - pos.x - px(12.)).max(px(220.)));
+        let menu_width = px(300.).min(max_width).max(px(220.));
         let abs_pos = self.editor.read(cx).input_bounds.origin + pos;
         let vertical_layout =
-            abs_pos.x + MAX_MENU_WIDTH + POPOVER_GAP + MAX_MENU_WIDTH + POPOVER_GAP
+            abs_pos.x + menu_width + POPOVER_GAP + MAX_MENU_WIDTH + POPOVER_GAP
                 > window.bounds().size.width;
 
         deferred(
@@ -429,12 +496,20 @@ impl Render for CompletionMenu {
                 .when(vertical_layout, |this| this.flex_col())
                 .child(
                     editor_popover("completion-menu", cx)
+                        .w(menu_width)
                         .max_w(max_width)
-                        .min_w(px(120.))
                         .child(List::new(&self.list).max_h(MAX_MENU_HEIGHT))
                         .child(
                             canvas(
-                                move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds),
+                                move |bounds, _, cx| {
+                                    let mut region = cx
+                                        .try_global::<crate::dock::FocusedPanelRegion>()
+                                        .copied()
+                                        .unwrap_or_default();
+                                    region.overlay_bounds = Some(bounds);
+                                    cx.set_global(region);
+                                    view.update(cx, |r, _| r.bounds = bounds);
+                                },
                                 |_, _, _, _| {},
                             )
                             .absolute()
@@ -452,8 +527,8 @@ impl Render for CompletionMenu {
 
                     this.child(
                         div().child(
-                            editor_popover("completion-menu", cx)
-                                .w(MAX_MENU_WIDTH)
+                            editor_popover("completion-menu-doc", cx)
+                                .w(MAX_MENU_WIDTH.min(px(300.)))
                                 .px_2()
                                 .child(render_markdown("doc", doc, window, cx)),
                         ),

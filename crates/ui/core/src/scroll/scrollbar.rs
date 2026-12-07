@@ -829,6 +829,18 @@ impl Element for Scrollbar {
 
                         move |event: &ScrollWheelEvent, phase, _, cx| {
                             if phase.bubble() && hitbox_bounds.contains(&event.position) {
+                                if let Some(ov) = cx
+                                    .try_global::<crate::dock::FocusedPanelRegion>()
+                                    .and_then(|r| r.overlay_bounds)
+                                {
+                                    let inside_overlay = hitbox_bounds.left() >= ov.left() - px(2.)
+                                        && hitbox_bounds.right() <= ov.right() + px(2.)
+                                        && hitbox_bounds.top() >= ov.top() - px(2.)
+                                        && hitbox_bounds.bottom() <= ov.bottom() + px(2.);
+                                    if !inside_overlay {
+                                        return;
+                                    }
+                                }
                                 if scroll_handle.offset() != state.get().last_scroll_offset {
                                     state.set(state.get().with_last_scroll(
                                         scroll_handle.offset(),

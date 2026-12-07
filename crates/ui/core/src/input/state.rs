@@ -1226,10 +1226,28 @@ impl InputState {
             return;
         }
 
-        // Double click to select word
-        if event.button == MouseButton::Left && event.click_count == 2 {
-            self.select_word(offset, window, cx);
-            return;
+        // Double / Triple+ click to select word / line / all
+        if event.button == MouseButton::Left {
+            if event.click_count >= 3 {
+                if self.mode.is_single_line() || self.masked || event.click_count >= 4 {
+                    self.select_all(&SelectAll, window, cx);
+                    self.selecting = false;
+                    self.selected_word_range = Some(self.selected_range);
+                } else {
+                    self.select_line(offset, window, cx);
+                }
+                return;
+            }
+            if event.click_count == 2 {
+                if self.masked {
+                    self.select_all(&SelectAll, window, cx);
+                    self.selecting = false;
+                    self.selected_word_range = Some(self.selected_range);
+                } else {
+                    self.select_word(offset, window, cx);
+                }
+                return;
+            }
         }
 
         // Show Mouse context menu

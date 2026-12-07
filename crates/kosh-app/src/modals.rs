@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use gpui::{
     AppContext, Entity, FocusHandle, Focusable as _, InteractiveElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
     rems,
 };
+use uuid::Uuid;
 use kosh_ui::{
     Icon, h_flex, input::InputState, v_flex,
 };
@@ -93,6 +95,12 @@ impl ThemeCreatorState {
 }
 
 pub struct ConnectionModalState {
+    pub editing_profile_id: Option<Uuid>,
+    pub preserved_uri_raw: Option<String>,
+    pub preserved_uri_display: Option<String>,
+    pub preserved_folder: Option<String>,
+    pub preserved_hidden: bool,
+    pub preserved_options: BTreeMap<String, String>,
     pub engine: EngineKind,
     pub environment: EnvironmentTag,
     pub tls_mode: TlsMode,
@@ -117,6 +125,12 @@ pub struct ConnectionModalState {
 impl ConnectionModalState {
     pub fn new(window: &mut Window, cx: &mut gpui::App) -> Self {
         Self {
+            editing_profile_id: None,
+            preserved_uri_raw: None,
+            preserved_uri_display: None,
+            preserved_folder: None,
+            preserved_hidden: false,
+            preserved_options: BTreeMap::new(),
             engine: EngineKind::PostgreSql,
             environment: EnvironmentTag::Development,
             tls_mode: TlsMode::Prefer,
@@ -139,6 +153,65 @@ impl ConnectionModalState {
             }),
             file_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("/path/to/database.sqlite or :memory:")
+            }),
+            engine_focus: cx.focus_handle(),
+            env_focus: cx.focus_handle(),
+            tls_focus: cx.focus_handle(),
+            ro_focus: cx.focus_handle(),
+            save_focus: cx.focus_handle(),
+            status: None,
+        }
+    }
+
+    pub fn from_profile(
+        profile: &ConnectionProfile,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Self {
+        let uri_raw = profile.uri.clone();
+        let uri_display = uri_raw
+            .as_deref()
+            .map(crate::vault::scrub_uri_credentials);
+        let uri_str = uri_display.clone().unwrap_or_default();
+        let name_str = profile.name.clone();
+        let host_str = profile.host.clone();
+        let port_str = profile.port.map(|p| p.to_string()).unwrap_or_default();
+        let db_str = profile.database.clone();
+        let user_str = profile.username.clone();
+        let pass_str = profile.password.clone();
+        let file_str = profile.file_path.clone().unwrap_or_default();
+
+        Self {
+            editing_profile_id: Some(profile.id),
+            preserved_uri_raw: uri_raw,
+            preserved_uri_display: uri_display,
+            preserved_folder: profile.folder.clone(),
+            preserved_hidden: profile.hidden,
+            preserved_options: profile.options.clone(),
+            engine: profile.engine.clone(),
+            environment: profile.environment,
+            tls_mode: profile.tls_mode,
+            read_only: profile.read_only,
+            uri_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Paste URI: postgres://user:pass@host:5432/db or mongodb+srv://...")
+                    .default_value(uri_str)
+            }),
+            name_input: cx.new(|cx| InputState::new(window, cx).default_value(name_str)),
+            host_input: cx.new(|cx| InputState::new(window, cx).default_value(host_str)),
+            port_input: cx.new(|cx| InputState::new(window, cx).default_value(port_str)),
+            db_input: cx.new(|cx| InputState::new(window, cx).default_value(db_str)),
+            user_input: cx.new(|cx| InputState::new(window, cx).default_value(user_str)),
+            pass_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("Password / auth token")
+                    .default_value(pass_str)
+            }),
+            file_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("/path/to/database.sqlite or :memory:")
+                    .default_value(file_str)
             }),
             engine_focus: cx.focus_handle(),
             env_focus: cx.focus_handle(),
@@ -226,6 +299,8 @@ impl ConnectionModalState {
         let uri = self.uri_input.read(cx).value().to_string();
         match EngineKind::parse_connection_uri(&uri) {
             Ok(profile) => {
+                self.preserved_uri_raw = Some(uri);
+                self.preserved_uri_display = None;
                 self.engine = profile.engine;
                 self.tls_mode = profile.tls_mode;
                 self.name_input.update(cx, |s, cx| s.set_value(profile.name, window, cx));
@@ -252,6 +327,12 @@ impl ConnectionModalState {
             self.name_input.read(cx).value().to_string(),
             self.engine.clone(),
         );
+        if let Some(id) = self.editing_profile_id {
+            p.id = id;
+        }
+        p.folder = self.preserved_folder.clone();
+        p.hidden = self.preserved_hidden;
+        p.options = self.preserved_options.clone();
         p.host = self.host_input.read(cx).value().to_string();
         p.port = self.port_input.read(cx).value().trim().parse::<u16>().ok();
         p.database = self.db_input.read(cx).value().to_string();
@@ -262,14 +343,39 @@ impl ConnectionModalState {
             p.file_path = Some(fp);
         }
         let uri_raw = self.uri_input.read(cx).value().to_string();
-        if !uri_raw.trim().is_empty() {
+        let uri_trimmed = uri_raw.trim();
+        if let (Some(preserved), Some(display)) =
+            (self.preserved_uri_raw.as_ref(), self.preserved_uri_display.as_ref())
+            && uri_trimmed == display.trim()
+        {
+            p.uri = Some(sync_password_into_uri(preserved, &p.username, &p.password));
+        } else if !uri_trimmed.is_empty() {
             p.uri = Some(uri_raw);
+        } else if let Some(preserved) = self.preserved_uri_raw.as_ref()
+            && self.preserved_uri_display.is_none()
+        {
+            p.uri = Some(preserved.clone());
         }
         p.tls_mode = self.tls_mode;
         p.environment = self.environment;
         p.read_only = self.read_only;
         p
     }
+}
+
+fn sync_password_into_uri(uri: &str, username: &str, password: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(uri.trim()) {
+        if !username.is_empty() {
+            let _ = parsed.set_username(username);
+        }
+        if !password.is_empty() {
+            let _ = parsed.set_password(Some(password));
+        } else {
+            let _ = parsed.set_password(None);
+        }
+        return parsed.to_string();
+    }
+    uri.to_string()
 }
 
 pub struct TableDesignerModalState {
@@ -399,6 +505,7 @@ pub fn modal_backdrop(child: impl gpui::IntoElement) -> impl gpui::IntoElement {
         .occlude()
         .absolute()
         .inset_0()
+        .p_3()
         .flex()
         .items_center()
         .justify_center()
@@ -406,9 +513,10 @@ pub fn modal_backdrop(child: impl gpui::IntoElement) -> impl gpui::IntoElement {
             h: 0.0,
             s: 0.0,
             l: 0.0,
-            a: 0.32,
+            a: 0.44,
         })
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(child)
 }
 
@@ -421,9 +529,12 @@ struct ModalCard {
 }
 
 impl gpui::RenderOnce for ModalCard {
-    fn render(self, _: &mut Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
         use kosh_ui::ActiveTheme as _;
         let radius = crate::theme_bridge::r_lg(cx);
+        let vp = window.viewport_size();
+        let card_w = px(self.width).min((vp.width - px(24.0)).max(px(280.0)));
+        let card_max_h = px(680.0).min((vp.height - px(28.0)).max(px(240.0)));
         v_flex()
             .id("kosh-modal-card")
             .tab_group()
@@ -431,8 +542,9 @@ impl gpui::RenderOnce for ModalCard {
             .font_family(cx.theme().font_family.clone())
             .text_size(cx.theme().font_size)
             .text_color(cx.theme().foreground)
-            .w(px(self.width))
-            .max_h(px(640.0))
+            .w(card_w)
+            .max_h(card_max_h)
+            .overflow_hidden()
             .p_4()
             .gap_3()
             .rounded(radius)

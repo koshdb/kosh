@@ -85,6 +85,9 @@ pub struct ResolvedKoshTheme {
     pub bg_surface: Hsla,
     pub bg_elevated: Hsla,
     pub bg_header: Hsla,
+    pub bg_modal: Hsla,
+    pub bg_popover: Hsla,
+    pub bg_sticky: Hsla,
     #[allow(dead_code)]
     pub bg_row_alt: Hsla,
     pub border: Hsla,
@@ -198,6 +201,9 @@ impl ResolvedKoshTheme {
             bg_surface: with_opacity(hex_hsla(&spec.bg_surface), surface_alpha),
             bg_elevated: with_opacity(hex_hsla(&spec.bg_elevated), elevated_alpha),
             bg_header: with_opacity(hex_hsla(&spec.bg_header), bar_alpha),
+            bg_modal: with_opacity(hex_hsla(&spec.bg_elevated), 0.985),
+            bg_popover: with_opacity(hex_hsla(&spec.bg_elevated), 0.99),
+            bg_sticky: with_opacity(hex_hsla(&spec.bg_header), 1.0),
             bg_row_alt: with_opacity(hex_hsla(&spec.bg_row_alt), base_alpha),
             border: hex_hsla(&spec.border),
             accent: hex_hsla(&spec.accent),
@@ -506,7 +512,7 @@ pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &m
         theme.colors.secondary_foreground = resolved.text_primary;
         theme.colors.muted = resolved.bg_surface;
         theme.colors.muted_foreground = resolved.text_muted;
-        theme.colors.popover = resolved.bg_elevated;
+        theme.colors.popover = resolved.bg_popover;
         theme.colors.popover_foreground = resolved.text_primary;
         theme.colors.sidebar = resolved.bg_sidebar;
         theme.colors.sidebar_border = resolved.border;

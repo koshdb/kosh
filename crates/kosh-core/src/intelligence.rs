@@ -359,46 +359,47 @@ pub fn suggest_completions(
         }
         QueryLanguage::Sql => {
             let aliases = extract_table_aliases(full_text);
+            let clause = detect_sql_clause(text_before_cursor);
 
             // 1. Qualified completion: `alias.col` or `table.col` or `schema.table`
             if let Some(qual) = qualifier {
-                let target_table_name = aliases
-                    .get(&qual.to_ascii_lowercase())
-                    .map(String::as_str)
-                    .unwrap_or(qual.as_str());
+                let (schema_hint, table_name_hint) = if let Some((sc, tbl)) =
+                    aliases.get(&qual.to_ascii_lowercase())
+                {
+                    (sc.as_deref(), tbl.as_str())
+                } else {
+                    (None, qual.as_str())
+                };
 
                 if let Some(cat) = catalog {
-                    if let Some(table) = cat.find_table(None, target_table_name) {
+                    if let Some(table) = find_table_flexible(cat, schema_hint, table_name_hint) {
                         for col in &table.columns {
-                            if prefix_lower.is_empty()
-                                || col.name.to_ascii_lowercase().starts_with(&prefix_lower)
-                            {
+                            if let Some(bonus) = prefix_match_bonus(&col.name, &prefix_lower) {
                                 items.push(SuggestionItem {
                                     label: col.name.clone(),
                                     insert_text: col.name.clone(),
                                     detail: format!("{}.{} ({})", table.name, col.name, col.data_type),
                                     documentation: col.comment.clone(),
                                     kind: SuggestionKind::Column,
-                                    score: 120,
+                                    score: 150 + bonus,
                                 });
                             }
                         }
                     }
-                    // Also check if `qual` matches a schema name
+                    // Also check if `qual` matches a schema or database name
                     for db in &cat.databases {
+                        let db_matches = db.name.eq_ignore_ascii_case(&qual);
                         for s in &db.schemas {
-                            if s.name.eq_ignore_ascii_case(&qual) {
+                            if s.name.eq_ignore_ascii_case(&qual) || db_matches {
                                 for t in s.tables.iter().chain(s.views.iter()) {
-                                    if prefix_lower.is_empty()
-                                        || t.name.to_ascii_lowercase().starts_with(&prefix_lower)
-                                    {
+                                    if let Some(bonus) = prefix_match_bonus(&t.name, &prefix_lower) {
                                         items.push(SuggestionItem {
                                             label: t.name.clone(),
                                             insert_text: t.name.clone(),
                                             detail: format!("{}.{}", s.name, t.name),
                                             documentation: None,
                                             kind: SuggestionKind::Table,
-                                            score: 115,
+                                            score: 140 + bonus,
                                         });
                                     }
                                 }
@@ -411,18 +412,39 @@ pub fn suggest_completions(
             }
 
             // 2. Columns from tables referenced in FROM / JOIN clauses
+            let col_base = match clause {
+                SqlClause::Column => 145,
+                SqlClause::Table => 70,
+                SqlClause::General => 118,
+            };
+            let tbl_base = match clause {
+                SqlClause::Table => 145,
+                SqlClause::Column => 84,
+                SqlClause::General => 100,
+            };
+
             if let Some(cat) = catalog {
-                for table_name in aliases.values() {
-                    if let Some(table) = cat.find_table(None, table_name) {
+                let mut seen_cols: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                for (schema_opt, table_name) in aliases.values() {
+                    if let Some(table) =
+                        find_table_flexible(cat, schema_opt.as_deref(), table_name)
+                    {
                         for col in &table.columns {
-                            if matches_prefix(&col.name, &prefix_lower) {
+                            if let Some(bonus) = prefix_match_bonus(&col.name, &prefix_lower)
+                                && seen_cols.insert(format!(
+                                    "{}.{}",
+                                    table.name.to_ascii_lowercase(),
+                                    col.name.to_ascii_lowercase()
+                                ))
+                            {
                                 items.push(SuggestionItem {
                                     label: col.name.clone(),
                                     insert_text: col.name.clone(),
                                     detail: format!("{} ({})", table.name, col.data_type),
                                     documentation: col.comment.clone(),
                                     kind: SuggestionKind::Column,
-                                    score: 110,
+                                    score: col_base + bonus,
                                 });
                             }
                         }
@@ -431,7 +453,7 @@ pub fn suggest_completions(
 
                 // 3. All Tables & Views & Routines in active catalog
                 for (schema, table) in cat.all_tables() {
-                    if matches_prefix(&table.name, &prefix_lower) {
+                    if let Some(bonus) = prefix_match_bonus(&table.name, &prefix_lower) {
                         let col_preview: Vec<&str> =
                             table.columns.iter().take(6).map(|c| c.name.as_str()).collect();
                         items.push(SuggestionItem {
@@ -448,13 +470,13 @@ pub fn suggest_completions(
                                 Some(format!("Columns: {}", col_preview.join(", ")))
                             },
                             kind: SuggestionKind::Table,
-                            score: 100,
+                            score: tbl_base + bonus,
                         });
                     }
                 }
 
                 for (schema, routine) in cat.all_routines() {
-                    if matches_prefix(&routine.name, &prefix_lower) {
+                    if let Some(bonus) = prefix_match_bonus(&routine.name, &prefix_lower) {
                         let sig = routine
                             .params
                             .iter()
@@ -467,7 +489,7 @@ pub fn suggest_completions(
                             detail: format!("{schema} · {}", routine.kind.label()),
                             documentation: Some(format!("Parameters: ({sig})")),
                             kind: SuggestionKind::Routine,
-                            score: 92,
+                            score: 92 + bonus,
                         });
                     }
                 }
@@ -475,40 +497,40 @@ pub fn suggest_completions(
 
             // 4. SQL Keywords + Functions + Dialect Extensions + Beginner Snippets
             for &kw in SQL_KEYWORDS {
-                if matches_prefix(kw, &prefix_lower) {
+                if let Some(bonus) = prefix_match_bonus(kw, &prefix_lower) {
                     items.push(SuggestionItem {
                         label: kw.to_string(),
                         insert_text: kw.to_string(),
                         detail: format!("{} keyword", engine.short_badge()),
                         documentation: None,
                         kind: SuggestionKind::Keyword,
-                        score: 70,
+                        score: 70 + bonus,
                     });
                 }
             }
 
             for &(func, sig, doc) in dialect_functions(engine) {
-                if matches_prefix(func, &prefix_lower) {
+                if let Some(bonus) = prefix_match_bonus(func, &prefix_lower) {
                     items.push(SuggestionItem {
                         label: func.to_string(),
                         insert_text: format!("{func}()"),
                         detail: sig.to_string(),
                         documentation: Some(doc.to_string()),
                         kind: SuggestionKind::Function,
-                        score: 78,
+                        score: 78 + bonus,
                     });
                 }
             }
 
             for &(label, body, doc) in SQL_SNIPPETS {
-                if matches_prefix(label, &prefix_lower) {
+                if let Some(bonus) = prefix_match_bonus(label, &prefix_lower) {
                     items.push(SuggestionItem {
                         label: label.to_string(),
                         insert_text: body.to_string(),
                         detail: "Snippet".to_string(),
                         documentation: Some(doc.to_string()),
                         kind: SuggestionKind::Snippet,
-                        score: 65,
+                        score: 65 + bonus,
                     });
                 }
             }
@@ -534,12 +556,81 @@ pub fn suggest_completions(
     items
 }
 
-fn matches_prefix(candidate: &str, prefix_lower: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqlClause {
+    Table,
+    Column,
+    General,
+}
+
+fn detect_sql_clause(text_before_cursor: &str) -> SqlClause {
+    let prefix = extract_identifier_prefix(text_before_cursor);
+    let before_prefix = &text_before_cursor[..text_before_cursor.len() - prefix.len()];
+    let tokens: Vec<&str> = before_prefix
+        .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ';'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    for tok in tokens.iter().rev() {
+        let up = tok.trim_end_matches(',').to_ascii_uppercase();
+        match up.as_str() {
+            "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE" => return SqlClause::Table,
+            "SELECT" | "WHERE" | "AND" | "OR" | "ON" | "SET" | "HAVING" | "BY" => {
+                return SqlClause::Column;
+            }
+            _ => {}
+        }
+    }
+    SqlClause::General
+}
+
+fn find_table_flexible<'a>(
+    cat: &'a CatalogSnapshot,
+    schema_opt: Option<&str>,
+    table_name: &str,
+) -> Option<&'a crate::catalog::TableInfo> {
+    if let Some(sc) = schema_opt
+        && !sc.is_empty()
+    {
+        if let Some(found) = cat.find_table(Some(sc), table_name) {
+            return Some(found);
+        }
+        // Fallback when `sc` matches database name rather than schema name
+        for db in &cat.databases {
+            if db.name.eq_ignore_ascii_case(sc) {
+                for s in &db.schemas {
+                    if let Some(t) = s.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table_name))
+                    {
+                        return Some(t);
+                    }
+                    if let Some(v) = s.views.iter().find(|v| v.name.eq_ignore_ascii_case(table_name))
+                    {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    cat.find_table(None, table_name)
+}
+
+fn prefix_match_bonus(candidate: &str, prefix_lower: &str) -> Option<i32> {
     if prefix_lower.is_empty() {
-        return true;
+        return Some(0);
     }
     let cand_lower = candidate.to_ascii_lowercase();
-    cand_lower.starts_with(prefix_lower) || cand_lower.contains(prefix_lower)
+    if cand_lower == prefix_lower {
+        Some(28)
+    } else if cand_lower.starts_with(prefix_lower) {
+        Some(18)
+    } else if cand_lower.contains(prefix_lower) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn matches_prefix(candidate: &str, prefix_lower: &str) -> bool {
+    prefix_match_bonus(candidate, prefix_lower).is_some()
 }
 
 pub fn extract_identifier_prefix(text: &str) -> String {
@@ -556,16 +647,39 @@ pub fn extract_identifier_prefix(text: &str) -> String {
     text[start..].to_string()
 }
 
+fn strip_ident_quotes(segment: &str) -> String {
+    segment
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'))
+        .to_string()
+}
+
+fn parse_table_identifier(raw_table: &str) -> (Option<String>, String) {
+    let parts: Vec<String> = raw_table
+        .split('.')
+        .map(strip_ident_quotes)
+        .filter(|s| !s.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [] => (None, String::new()),
+        [tbl] => (None, tbl.clone()),
+        [.., schema, tbl] => (Some(schema.clone()), tbl.clone()),
+    }
+}
+
 fn extract_dot_qualifier(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut i = bytes.len();
-    while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_') {
+    while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] == b'$') {
         i -= 1;
     }
     if i > 0 && bytes[i - 1] == b'.' {
-        let end = i - 1;
+        let mut end = i - 1;
+        while end > 0 && matches!(bytes[end - 1], b'"' | b'`' | b']') {
+            end -= 1;
+        }
         let mut start = end;
-        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_' || bytes[start - 1] == b'$') {
             start -= 1;
         }
         if start < end {
@@ -575,7 +689,7 @@ fn extract_dot_qualifier(text: &str) -> Option<String> {
     None
 }
 
-fn extract_table_aliases(sql: &str) -> HashMap<String, String> {
+fn extract_table_aliases(sql: &str) -> HashMap<String, (Option<String>, String)> {
     let mut map = HashMap::new();
     let tokens: Vec<&str> = sql
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | ';'))
@@ -586,24 +700,28 @@ fn extract_table_aliases(sql: &str) -> HashMap<String, String> {
     while i < tokens.len() {
         if tokens[i].eq_ignore_ascii_case("FROM") || tokens[i].eq_ignore_ascii_case("JOIN") {
             if let Some(&raw_table) = tokens.get(i + 1) {
-                let clean_table = raw_table
-                    .trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'))
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or(raw_table)
-                    .to_string();
-                map.insert(clean_table.to_ascii_lowercase(), clean_table.clone());
+                let (schema_opt, clean_table) = parse_table_identifier(raw_table);
+                if !clean_table.is_empty() {
+                    let target = (schema_opt, clean_table.clone());
+                    map.insert(clean_table.to_ascii_lowercase(), target.clone());
 
-                if let Some(&maybe_as) = tokens.get(i + 2) {
-                    if maybe_as.eq_ignore_ascii_case("AS") {
-                        if let Some(&alias) = tokens.get(i + 3) {
-                            map.insert(alias.to_ascii_lowercase(), clean_table);
+                    if let Some(&maybe_as) = tokens.get(i + 2) {
+                        if maybe_as.eq_ignore_ascii_case("AS") {
+                            if let Some(&alias) = tokens.get(i + 3) {
+                                let clean_alias = strip_ident_quotes(alias);
+                                if !clean_alias.is_empty() {
+                                    map.insert(clean_alias.to_ascii_lowercase(), target);
+                                }
+                            }
+                        } else if !SQL_CLAUSE_STOPS
+                            .iter()
+                            .any(|kw| kw.eq_ignore_ascii_case(maybe_as))
+                        {
+                            let clean_alias = strip_ident_quotes(maybe_as);
+                            if !clean_alias.is_empty() {
+                                map.insert(clean_alias.to_ascii_lowercase(), target);
+                            }
                         }
-                    } else if !SQL_CLAUSE_STOPS
-                        .iter()
-                        .any(|kw| kw.eq_ignore_ascii_case(maybe_as))
-                    {
-                        map.insert(maybe_as.to_ascii_lowercase(), clean_table);
                     }
                 }
             }

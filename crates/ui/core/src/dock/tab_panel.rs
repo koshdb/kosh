@@ -876,10 +876,37 @@ impl TabPanel {
         let show_overflow_grip = state.draggable
             && !self.collapsed
             && f32::from(self.tab_bar_scroll_handle.max_offset().width) > 4.0;
+        let visible_panels: Vec<(usize, &Arc<dyn PanelView>)> = self
+            .panels
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.visible(cx))
+            .collect();
+        let vis_to_panel_ix: Vec<usize> = visible_panels.iter().map(|(ix, _)| *ix).collect();
+        let active_vis_ix = state
+            .active_panel
+            .as_ref()
+            .and_then(|active| visible_panels.iter().position(|(_, p)| *p == active));
+        let has_tab_overflow = !self.collapsed
+            && f32::from(self.tab_bar_scroll_handle.max_offset().width) > 2.0;
+        let dock_area_click = self.dock_area.clone();
+        let is_collapsed_now = self.collapsed;
 
         TabBar::new("tab-bar")
             .tab_item_top_offset(px(0.))
             .track_scroll(&self.tab_bar_scroll_handle)
+            .menu(has_tab_overflow)
+            .when_some(active_vis_ix, |this, ix| this.selected_index(ix))
+            .on_click(cx.listener(move |view, vis_ix: &usize, window, cx| {
+                if let Some(&orig_ix) = vis_to_panel_ix.get(*vis_ix) {
+                    view.set_active_ix(orig_ix, window, cx);
+                    if is_bottom_dock && is_collapsed_now {
+                        _ = dock_area_click.update(cx, |dock_area, cx| {
+                            dock_area.toggle_dock(DockPlacement::Bottom, window, cx);
+                        });
+                    }
+                }
+            }))
             .when(has_extend_dock_button || show_overflow_grip, |this| {
                 this.prefix(
                     h_flex()
@@ -951,20 +978,6 @@ impl TabPanel {
                                 }),
                             )
                         })
-                        .on_click(cx.listener({
-                            let is_collapsed = self.collapsed;
-                            let dock_area = self.dock_area.clone();
-                            move |view, _, window, cx| {
-                                view.set_active_ix(ix, window, cx);
-
-                                // Open dock if clicked on the collapsed bottom dock
-                                if is_bottom_dock && is_collapsed {
-                                    _ = dock_area.update(cx, |dock_area, cx| {
-                                        dock_area.toggle_dock(DockPlacement::Bottom, window, cx);
-                                    });
-                                }
-                            }
-                        }))
                         .when(!droppable, |this| {
                             this.when(state.draggable, |this| {
                                 this.on_drag(
@@ -1086,6 +1099,7 @@ impl TabPanel {
                     .id("tab-content")
                     .overflow_y_scroll()
                     .overflow_x_hidden()
+                    .overflow_hidden()
                     .rounded_bl(body_r)
                     .rounded_br(body_r)
                     .flex_1()
@@ -1636,7 +1650,7 @@ impl Render for TabPanel {
             .when(state.droppable && !self.collapsed, |this| {
                 this.child(self.render_panel_drop_overlays(drop_group, cx))
             })
-            .when(panel_gap > px(0.), |this| {
+            .when(panel_gap > px(0.) || panel_radius > px(0.), |this| {
                 this.child(
                     div()
                         .top_0()

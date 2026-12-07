@@ -1996,7 +1996,7 @@ impl DataGridView {
                                 .bg(if opt == cur_query {
                                     theme.accent_muted
                                 } else {
-                                    theme.bg_elevated
+                                    theme.bg_modal
                                 })
                                 .hover(|s| s.bg(theme.selection_bg))
                                 .text_size(rems(0.86))
@@ -2033,11 +2033,27 @@ impl DataGridView {
                         .p_2()
                         .gap_1p5()
                         .rounded(r_lg(cx))
-                        .bg(theme.bg_elevated)
+                        .bg(theme.bg_popover)
                         .border_1()
                         .border_color(theme.accent)
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            gpui::canvas(
+                                |bounds, _, cx| {
+                                    let mut region = cx
+                                        .try_global::<kosh_ui::dock::FocusedPanelRegion>()
+                                        .copied()
+                                        .unwrap_or_default();
+                                    region.overlay_bounds = Some(bounds);
+                                    cx.set_global(region);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
                         .when_some(batch_note, |col, note| {
                             col.child(
                                 div()
@@ -2094,6 +2110,13 @@ impl DataGridView {
                     cx.stop_propagation();
                     v.update(cx, |this, cx| {
                         this.context_menu = None;
+                        if let Some(mut r) = cx
+                            .try_global::<kosh_ui::dock::FocusedPanelRegion>()
+                            .copied()
+                        {
+                            r.overlay_bounds = None;
+                            cx.set_global(r);
+                        }
                         action(this, window, cx);
                     });
                 })
@@ -2105,7 +2128,7 @@ impl DataGridView {
                             .px_1()
                             .py_0p5()
                             .rounded(r_xs(cx))
-                            .bg(theme.bg_base)
+                            .bg(theme.bg_modal)
                             .border_1()
                             .border_color(theme.border)
                             .text_size(rems(0.82))
@@ -2134,11 +2157,27 @@ impl DataGridView {
             .p_1p5()
             .gap_0p5()
             .rounded(r_lg(cx))
-            .bg(theme.bg_elevated)
+            .bg(theme.bg_popover)
             .border_1()
             .border_color(theme.border)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(
+                gpui::canvas(
+                    |bounds, _, cx| {
+                        let mut region = cx
+                            .try_global::<kosh_ui::dock::FocusedPanelRegion>()
+                            .copied()
+                            .unwrap_or_default();
+                        region.overlay_bounds = Some(bounds);
+                        cx.set_global(region);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(item_row(
                 "ctx-edit",
                 "Edit Cell In Place".into(),
@@ -2266,15 +2305,30 @@ impl DataGridView {
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             v_dismiss.update(cx, |this, cx| {
                                 this.context_menu = None;
+                                if let Some(mut r) = cx
+                                    .try_global::<kosh_ui::dock::FocusedPanelRegion>()
+                                    .copied()
+                                {
+                                    r.overlay_bounds = None;
+                                    cx.set_global(r);
+                                }
                                 cx.notify();
                             });
                         })
                         .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                             view.update(cx, |this, cx| {
                                 this.context_menu = None;
+                                if let Some(mut r) = cx
+                                    .try_global::<kosh_ui::dock::FocusedPanelRegion>()
+                                    .copied()
+                                {
+                                    r.overlay_bounds = None;
+                                    cx.set_global(r);
+                                }
                                 cx.notify();
                             });
                         })
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                         .child(
                             anchored()
                                 .position(cm.position)
@@ -2300,6 +2354,10 @@ impl Render for DataGridView {
         let grid_entity = cx.entity().clone();
         let edit_anchor = self.editing_anchor;
 
+        let pr = f32::from(cx.theme().panel_radius).max(0.0);
+        let side_inset = if pr > 0.5 { (pr * 0.22).max(1.5) } else { 0.0 };
+        let bottom_inset = if pr > 0.5 { (pr * 0.45).max(2.0) } else { 0.0 };
+
         v_flex()
             .id("datagrid-root")
             .track_focus(&self.focus_handle)
@@ -2307,6 +2365,7 @@ impl Render for DataGridView {
             .text_size(cx.theme().font_size)
             .relative()
             .size_full()
+            .overflow_hidden()
             .rounded_bl(cx.theme().panel_radius)
             .rounded_br(cx.theme().panel_radius)
             .bg(gpui::transparent_black())
@@ -2357,9 +2416,10 @@ impl Render for DataGridView {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .px_2()
                     .py_1()
-                    .gap_2()
+                    .gap_1p5()
                     .items_center()
                     .justify_between()
                     .bg(gpui::transparent_black())
@@ -2367,11 +2427,15 @@ impl Render for DataGridView {
                     .border_color(theme.border)
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
                             .gap_1()
                             .items_center()
                             .child(
                                 div()
-                                    .w(px(164.0))
+                                    .w(px(148.0))
+                                    .min_w(px(100.0))
                                     .child(Input::new(&self.filter_input).with_size(Size::XSmall)),
                             )
                             .child(
@@ -2518,7 +2582,8 @@ impl Render for DataGridView {
                     .child({
                         let gv_copy = cx.entity().clone();
                         h_flex()
-                            .flex_none()
+                            .flex_shrink_0()
+                            .flex_wrap()
                             .gap_1p5()
                             .items_center()
                             .when(has_staged, |bar| {
@@ -2679,34 +2744,47 @@ impl Render for DataGridView {
                 .w_full();
 
                 this.child(
-                    v_flex()
-                        .relative()
+                    div()
                         .flex_1()
-                        .size_full()
+                        .min_h_0()
+                        .w_full()
+                        .when(pr > 0.5, |wrap| wrap.px(px(side_inset)).pb(px(bottom_inset)))
                         .overflow_hidden()
-                        .child(list)
                         .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .bottom(px(SCROLLBAR_WIDTH))
-                                .w(px(SCROLLBAR_WIDTH))
+                            v_flex()
+                                .relative()
+                                .size_full()
+                                .overflow_hidden()
+                                .when(pr > 0.5, |inner| {
+                                    inner
+                                        .rounded(r_sm(cx))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.45))
+                                })
+                                .child(list)
                                 .child(
-                                    Scrollbar::vertical(&self.viewer_scroll)
-                                        .scrollbar_show(ScrollbarShow::Always),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right(px(SCROLLBAR_WIDTH))
-                                .bottom_0()
-                                .h(px(SCROLLBAR_WIDTH))
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .bottom(px(SCROLLBAR_WIDTH))
+                                        .w(px(SCROLLBAR_WIDTH))
+                                        .child(
+                                            Scrollbar::vertical(&self.viewer_scroll)
+                                                .scrollbar_show(ScrollbarShow::Always),
+                                        ),
+                                )
                                 .child(
-                                    Scrollbar::horizontal(&self.viewer_scroll)
-                                        .scrollbar_show(ScrollbarShow::Always),
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right(px(SCROLLBAR_WIDTH))
+                                        .bottom_0()
+                                        .h(px(SCROLLBAR_WIDTH))
+                                        .child(
+                                            Scrollbar::horizontal(&self.viewer_scroll)
+                                                .scrollbar_show(ScrollbarShow::Always),
+                                        ),
                                 ),
                         ),
                 )
@@ -2725,7 +2803,7 @@ impl Render for DataGridView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(theme.bg_header)
+                    .bg(if pinned { theme.bg_sticky } else { theme.bg_header })
                     .border_r_1()
                     .border_color(theme.border)
                     .text_xs()
@@ -2736,7 +2814,7 @@ impl Render for DataGridView {
                         theme.text_muted
                     })
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.bg_elevated))
+                    .hover(|s| s.bg(if pinned { theme.bg_modal } else { theme.bg_elevated }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -3021,9 +3099,9 @@ impl Render for DataGridView {
                                 .border_r_1()
                                 .when(row_pinned, |g| g.border_b_1())
                                 .border_color(theme.border)
-                                // Occlude scrolled cells behind pinned `#` smoothly while staying translucent at rest
-                                .bg(if row_pinned && f32::from(row_hx) < -0.5 {
-                                    theme.bg_header.opacity(theme.bg_header.a.max(0.86))
+                                // Always keep pinned `#` opaque so scrolled cells never show behind it
+                                .bg(if row_pinned {
+                                    theme.bg_sticky
                                 } else {
                                     theme.bg_header
                                 })
@@ -3451,109 +3529,129 @@ impl Render for DataGridView {
                 let ge_scroll = cx.entity().clone();
                 this.child(
                     div()
-                        .relative()
                         .flex_1()
+                        .min_h_0()
                         .w_full()
+                        .when(pr > 0.5, |wrap| wrap.px(px(side_inset)).pb(px(bottom_inset)))
                         .overflow_hidden()
-                        // Capture-phase single-axis wheel handler guarantees header & pinned `#` always sync on the same frame
                         .child(
-                            canvas(
-                                move |bounds, _, cx| {
-                                    ge_bounds.update(cx, |this, _| {
-                                        this.table_viewport_bounds = Some(bounds);
-                                    });
-                                },
-                                move |bounds, _, window, _| {
-                                    let ge = ge_scroll.clone();
-                                    window.on_mouse_event(
-                                        move |ev: &ScrollWheelEvent, phase, _, cx| {
-                                            if !phase.capture() || !bounds.contains(&ev.position) {
-                                                return;
-                                            }
-                                            ge.update(cx, |this, cx| {
-                                                if this.view_mode != ResultViewMode::Table
-                                                    || this.result.columns.is_empty()
-                                                    || this.context_menu.is_some()
-                                                {
-                                                    return;
-                                                }
-                                                let mut delta = ev
-                                                    .delta
-                                                    .pixel_delta(px(this.row_height.max(24.0)));
-                                                if ev.modifiers.shift && delta.x.is_zero() {
-                                                    delta.x = delta.y;
-                                                    delta.y = px(0.0);
-                                                }
-                                                if !delta.x.is_zero() && !delta.y.is_zero() {
-                                                    if delta.x.abs() > delta.y.abs() {
-                                                        delta.y = px(0.0);
-                                                    } else {
-                                                        delta.x = px(0.0);
-                                                    }
-                                                }
-                                                let base = this
-                                                    .scroll_handle
-                                                    .0
-                                                    .borrow()
-                                                    .base_handle
-                                                    .clone();
-                                                let old = base.offset();
-                                                let max_off = base.max_offset();
-                                                let min_x = -f32::from(max_off.width).max(0.0);
-                                                let min_y = -f32::from(max_off.height).max(0.0);
-                                                let new_x = px(
-                                                    (f32::from(old.x) + f32::from(delta.x))
-                                                        .clamp(min_x, 0.0),
-                                                );
-                                                let new_y = px(
-                                                    (f32::from(old.y) + f32::from(delta.y))
-                                                        .clamp(min_y, 0.0),
-                                                );
-                                                if new_x != old.x || new_y != old.y {
-                                                    base.set_offset(point(new_x, new_y));
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                } else if !delta.x.is_zero() || !delta.y.is_zero() {
-                                                    cx.stop_propagation();
-                                                }
-                                            });
-                                        },
-                                    );
-                                },
-                            )
-                            .absolute()
-                            .size_full(),
-                        )
-                        .child(
-                            v_flex()
+                            div()
+                                .relative()
                                 .size_full()
                                 .overflow_hidden()
-                                .child(header_row)
-                                .child(list),
-                        )
-                        // Native single-axis-locked horizontal + vertical scrollbars
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(header_h))
-                                .right_0()
-                                .bottom(px(SCROLLBAR_WIDTH))
-                                .w(px(SCROLLBAR_WIDTH))
+                                .when(pr > 0.5, |inner| {
+                                    inner
+                                        .rounded(r_sm(cx))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.45))
+                                })
+                                // Capture-phase single-axis wheel handler guarantees header & pinned `#` always sync on the same frame
                                 .child(
-                                    Scrollbar::vertical(&self.scroll_handle)
-                                        .scrollbar_show(ScrollbarShow::Always),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right(px(SCROLLBAR_WIDTH))
-                                .bottom_0()
-                                .h(px(SCROLLBAR_WIDTH))
+                                    canvas(
+                                        move |bounds, _, cx| {
+                                            ge_bounds.update(cx, |this, _| {
+                                                this.table_viewport_bounds = Some(bounds);
+                                            });
+                                        },
+                                        move |bounds, _, window, _| {
+                                            let ge = ge_scroll.clone();
+                                            window.on_mouse_event(
+                                                move |ev: &ScrollWheelEvent, phase, _, cx| {
+                                                    if !phase.capture() || !bounds.contains(&ev.position) {
+                                                        return;
+                                                    }
+                                                    if cx
+                                                        .try_global::<kosh_ui::dock::FocusedPanelRegion>()
+                                                        .is_some_and(|r| r.overlay_bounds.is_some())
+                                                    {
+                                                        return;
+                                                    }
+                                                    ge.update(cx, |this, cx| {
+                                                        if this.view_mode != ResultViewMode::Table
+                                                            || this.result.columns.is_empty()
+                                                            || this.context_menu.is_some()
+                                                            || this.editing_anchor.is_some()
+                                                        {
+                                                            return;
+                                                        }
+                                                        let mut delta = ev
+                                                            .delta
+                                                            .pixel_delta(px(this.row_height.max(24.0)));
+                                                        if ev.modifiers.shift && delta.x.is_zero() {
+                                                            delta.x = delta.y;
+                                                            delta.y = px(0.0);
+                                                        }
+                                                        if !delta.x.is_zero() && !delta.y.is_zero() {
+                                                            if delta.x.abs() > delta.y.abs() {
+                                                                delta.y = px(0.0);
+                                                            } else {
+                                                                delta.x = px(0.0);
+                                                            }
+                                                        }
+                                                        let base = this
+                                                            .scroll_handle
+                                                            .0
+                                                            .borrow()
+                                                            .base_handle
+                                                            .clone();
+                                                        let old = base.offset();
+                                                        let max_off = base.max_offset();
+                                                        let min_x = -f32::from(max_off.width).max(0.0);
+                                                        let min_y = -f32::from(max_off.height).max(0.0);
+                                                        let new_x = px(
+                                                            (f32::from(old.x) + f32::from(delta.x))
+                                                                .clamp(min_x, 0.0),
+                                                        );
+                                                        let new_y = px(
+                                                            (f32::from(old.y) + f32::from(delta.y))
+                                                                .clamp(min_y, 0.0),
+                                                        );
+                                                        if new_x != old.x || new_y != old.y {
+                                                            base.set_offset(point(new_x, new_y));
+                                                            cx.notify();
+                                                            cx.stop_propagation();
+                                                        } else if !delta.x.is_zero() || !delta.y.is_zero() {
+                                                            cx.stop_propagation();
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
                                 .child(
-                                    Scrollbar::horizontal(&self.scroll_handle)
-                                        .scrollbar_show(ScrollbarShow::Always),
+                                    v_flex()
+                                        .size_full()
+                                        .overflow_hidden()
+                                        .child(header_row)
+                                        .child(list),
+                                )
+                                // Native single-axis-locked horizontal + vertical scrollbars
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(header_h))
+                                        .right_0()
+                                        .bottom(px(SCROLLBAR_WIDTH))
+                                        .w(px(SCROLLBAR_WIDTH))
+                                        .child(
+                                            Scrollbar::vertical(&self.scroll_handle)
+                                                .scrollbar_show(ScrollbarShow::Always),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right(px(SCROLLBAR_WIDTH))
+                                        .bottom_0()
+                                        .h(px(SCROLLBAR_WIDTH))
+                                        .child(
+                                            Scrollbar::horizontal(&self.scroll_handle)
+                                                .scrollbar_show(ScrollbarShow::Always),
+                                        ),
                                 ),
                         ),
                 )

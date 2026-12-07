@@ -7,7 +7,7 @@
            Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Kosh is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="KoshIcon" SourceFile="..\..\assets\kosh.ico" />
+    <Icon Id="KoshIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="KoshIcon" />
 
     <Feature Id="ProductFeature" Title="Kosh Database IDE" Level="1">

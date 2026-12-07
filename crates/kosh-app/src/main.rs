@@ -9,6 +9,7 @@ mod panels;
 mod structured_viewer;
 mod theme_bridge;
 mod updater;
+mod vault;
 mod workspace;
 
 use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};

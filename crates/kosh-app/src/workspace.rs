@@ -37,6 +37,7 @@ use kosh_ui::{
     scroll::{ScrollableElement as _, Scrollbar, ScrollbarShow},
     slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
+    tooltip::Tooltip,
     v_flex,
 };
 
@@ -58,8 +59,8 @@ use crate::structured_viewer::{
 use crate::theme_bridge::{
     DataTypeCategory, GRID_COLOR_PRESETS, GlobalKeymap, ResolvedKoshTheme,
     apply_theme_and_prefs, column_type_visual, engine_color, engine_icon, environment_color,
-    hex_hsla, primary_mod_held, r_lg, r_md, r_pill, r_sm, r_xs, shortcut_label, shortcut_matches,
-    style_for_category, style_for_category_mut, sync_window_backdrop,
+    hex_hsla, primary_mod_held, r_lg, r_md, r_pill, r_sm, r_xs, resolve_grid_color, shortcut_label,
+    shortcut_matches, style_for_category, style_for_category_mut, sync_window_backdrop,
 };
 use crate::updater::{AutoUpdater, PostUpdateNotes, ReleaseInfo, UpdateStatus};
 
@@ -160,6 +161,23 @@ enum CustomizeTab {
     Fonts,
     Shortcuts,
     ThemeStudio,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ColorPickerTarget {
+    ThemeField(&'static str),
+    GridTypeColor(DataTypeCategory),
+}
+
+struct ActiveColorPicker {
+    target: ColorPickerTarget,
+    title: &'static str,
+    hue: f32,
+    sat: f32,
+    light: f32,
+    position: Point<Pixels>,
+    hex_input: Entity<InputState>,
+    _sub: Subscription,
 }
 
 #[derive(Clone)]
@@ -269,6 +287,7 @@ pub struct KoshWorkspace {
     search_input: Entity<InputState>,
     search_scroll: ScrollHandle,
     search_selected_idx: usize,
+    show_hidden_connections: bool,
     show_shortcuts_modal: bool,
     show_updates_modal: bool,
     available_release: Option<ReleaseInfo>,
@@ -278,6 +297,7 @@ pub struct KoshWorkspace {
     table_designer_modal: Option<TableDesignerModalState>,
     commit_diff_modal: Option<Vec<String>>,
     context_menu: Option<WorkspaceContextMenu>,
+    color_picker: Option<ActiveColorPicker>,
     previous_focus: Option<FocusHandle>,
 
     // Metrics & History
@@ -352,9 +372,13 @@ impl KoshWorkspace {
             manager.register_external_driver(drv);
         }
 
-        let initial_conn_id = profiles.first().map(|p| p.id);
-        let initial_engine = profiles
-            .first()
+        let initial_conn_id = profiles
+            .iter()
+            .find(|p| !p.hidden)
+            .or_else(|| profiles.first())
+            .map(|p| p.id);
+        let initial_engine = initial_conn_id
+            .and_then(|id| profiles.iter().find(|p| p.id == id))
             .map(|p| p.engine.clone())
             .unwrap_or(EngineKind::Sqlite);
 
@@ -768,6 +792,7 @@ impl KoshWorkspace {
             search_input,
             search_scroll: ScrollHandle::new(),
             search_selected_idx: 0,
+            show_hidden_connections: false,
             show_shortcuts_modal: false,
             show_updates_modal: false,
             available_release: None,
@@ -777,6 +802,7 @@ impl KoshWorkspace {
             table_designer_modal: None,
             commit_diff_modal: None,
             context_menu: None,
+            color_picker: None,
             previous_focus: None,
             history: load_history(extensions.config_dir(), max_history_limit),
             status_notice: "Connecting to Kosh Sample SQLite...".to_string(),
@@ -2455,7 +2481,7 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_modal_open() {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
             self.previous_focus = window.focused(cx);
         }
         self.show_search_everywhere = true;
@@ -2845,12 +2871,124 @@ impl KoshWorkspace {
 
     fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.connection_modal.take() {
+            let is_edit = m.editing_profile_id.is_some();
             let profile = m.build_profile(cx);
             let id = profile.id;
-            self.profiles.push(profile);
+            if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == id) {
+                *existing = profile;
+                let mgr = self.manager.clone();
+                let mgr_async = mgr.clone();
+                mgr.block_on(async move {
+                    let _ = mgr_async.disconnect(id).await;
+                });
+                self.catalogs.remove(&id);
+            } else {
+                self.profiles.push(profile);
+            }
             save_profiles(self.extensions.config_dir(), &self.profiles);
+            self.status_notice = if is_edit {
+                "Updated connection & encrypted credentials.".to_string()
+            } else {
+                "Saved connection securely.".to_string()
+            };
             self.connect_profile(id, false, window, cx);
         }
+    }
+
+    fn open_edit_connection_modal(
+        &mut self,
+        profile_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prof) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+            return;
+        };
+        self.context_menu = None;
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let modal = ConnectionModalState::from_profile(&prof, window, cx);
+        let name_inp = modal.name_input.clone();
+        self.connection_modal = Some(modal);
+        name_inp.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    fn toggle_connection_hidden(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let mut next_hidden = false;
+        let mut name = String::new();
+        if let Some(prof) = self.profiles.iter_mut().find(|p| p.id == profile_id) {
+            prof.hidden = !prof.hidden;
+            next_hidden = prof.hidden;
+            name = prof.name.clone();
+        }
+        if name.is_empty() {
+            return;
+        }
+        if next_hidden && !self.show_hidden_connections {
+            self.expanded_nodes.remove(&format!("conn:{profile_id}"));
+            if self.active_connection_id == Some(profile_id) {
+                self.active_connection_id = self
+                    .profiles
+                    .iter()
+                    .find(|p| !p.hidden)
+                    .map(|p| p.id);
+                self.sync_completion_context();
+            }
+        }
+        save_profiles(self.extensions.config_dir(), &self.profiles);
+        self.status_notice = if next_hidden {
+            format!("Hidden connection \"{name}\" from Explorer.")
+        } else {
+            format!("Restored connection \"{name}\" to Explorer.")
+        };
+        cx.notify();
+    }
+
+    fn duplicate_connection(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let Some(mut clone) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+            return;
+        };
+        clone.id = Uuid::new_v4();
+        clone.name = format!("{} (Copy)", clone.name);
+        clone.hidden = false;
+        let cloned_name = clone.name.clone();
+        self.profiles.push(clone);
+        save_profiles(self.extensions.config_dir(), &self.profiles);
+        self.status_notice = format!("Duplicated connection \"{cloned_name}\".");
+        cx.notify();
+    }
+
+    fn remove_connection(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let Some(idx) = self.profiles.iter().position(|p| p.id == profile_id) else {
+            return;
+        };
+        let removed = self.profiles.remove(idx);
+        let mgr = self.manager.clone();
+        let mgr_async = mgr.clone();
+        mgr.block_on(async move {
+            let _ = mgr_async.disconnect(profile_id).await;
+        });
+        self.connecting_ids.remove(&profile_id);
+        self.catalogs.remove(&profile_id);
+        self.expanded_nodes.remove(&format!("conn:{profile_id}"));
+        save_cached_catalogs(self.extensions.config_dir(), &self.catalogs);
+        save_profiles(self.extensions.config_dir(), &self.profiles);
+        if self.active_connection_id == Some(profile_id) {
+            self.active_connection_id = self
+                .profiles
+                .iter()
+                .find(|p| !p.hidden)
+                .or_else(|| self.profiles.first())
+                .map(|p| p.id);
+            self.sync_completion_context();
+        }
+        self.status_notice = format!("Removed connection \"{}\" and purged credentials.", removed.name);
+        cx.notify();
     }
 
     fn cycle_modal_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2935,6 +3073,7 @@ impl KoshWorkspace {
         self.table_designer_modal = None;
         self.commit_diff_modal = None;
         self.context_menu = None;
+        self.color_picker = None;
         self.recording_shortcut_id = None;
         if let Some(prev) = self.previous_focus.take() {
             prev.focus(window);
@@ -2966,7 +3105,7 @@ impl KoshWorkspace {
     }
 
     fn open_connection_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_modal_open() {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
             self.previous_focus = window.focused(cx);
         }
         let modal = ConnectionModalState::new(window, cx);
@@ -2977,7 +3116,7 @@ impl KoshWorkspace {
     }
 
     fn open_table_designer_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_modal_open() {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
             self.previous_focus = window.focused(cx);
         }
         let eng = self
@@ -3178,6 +3317,12 @@ impl KoshWorkspace {
         }
 
         if shortcut_matches(cx, "cancel_or_close", &ev.keystroke) || key == "escape" {
+            if self.color_picker.is_some() {
+                self.color_picker = None;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             if self.context_menu.is_some() {
                 self.context_menu = None;
                 cx.notify();
@@ -3963,7 +4108,7 @@ impl Render for KoshWorkspace {
             self.needs_backdrop_sync = false;
             sync_window_backdrop(window, &self.prefs);
         }
-        if !self.has_modal_open() {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
             let mut region = cx
                 .try_global::<FocusedPanelRegion>()
                 .copied()
@@ -3993,6 +4138,25 @@ impl Render for KoshWorkspace {
             } else {
                 (String::new(), true, String::new(), 0, 0.0)
             };
+
+        let chrome_r = cx.theme().panel_radius;
+        let chrome_gap = px(self.prefs.panel_gap.clamp(0.0, 12.0));
+        let bar_rounded = chrome_r > px(0.5);
+        let status_float = bar_rounded || chrome_gap > px(0.0);
+        let status_mx = if chrome_gap > px(0.0) {
+            chrome_gap
+        } else if bar_rounded {
+            px(4.0)
+        } else {
+            px(0.0)
+        };
+        let status_mb = if chrome_gap > px(0.0) {
+            chrome_gap.min(px(6.0))
+        } else if bar_rounded {
+            px(3.0)
+        } else {
+            px(0.0)
+        };
 
         v_flex()
             .id("kosh-workspace-root")
@@ -4279,11 +4443,24 @@ impl Render for KoshWorkspace {
             .on_key_down(cx.listener(Self::handle_workspace_key_down))
             // 1. Clean Window TitleBar (native menus live in macOS top screen menu bar; non-macOS gets AppMenuBar)
             .child(
-                TitleBar::new().child({
+                TitleBar::new()
+                    .when(bar_rounded, |tb| {
+                        let top_mx = if cfg!(target_os = "macos") {
+                            px(2.0).min(chrome_gap.max(px(2.0)))
+                        } else {
+                            status_mx
+                        };
+                        tb.mx(top_mx)
+                            .rounded(chrome_r)
+                            .border_1()
+                            .border_color(theme.border)
+                    })
+                    .child({
                     #[allow(unused_mut)]
                     let mut left_group = h_flex()
                         .gap_1p5()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .flex_shrink()
                         .items_center()
                         .child(
                             Icon::new(IconName::Kosh)
@@ -4313,7 +4490,7 @@ impl Render for KoshWorkspace {
                                 h.child(
                                     h_flex()
                                         .gap_1()
-                                        .max_w(px(190.0))
+                                        .max_w(px(180.0))
                                         .items_center()
                                         .child(div().w(px(6.0)).h(px(6.0)).rounded(r_pill(cx)).bg(env_col))
                                         .child(
@@ -4330,50 +4507,67 @@ impl Render for KoshWorkspace {
                                 )
                             }),
                         )
-                        // Center VS Code-style Quick Open / Search Everywhere Trigger
+                        // Center IDE-native Quick Open / Search Everywhere Trigger
                         .child(
                             h_flex()
                                 .id("tb-search-everywhere")
                                 .flex_1()
-                                .min_w(px(180.0))
-                                .max_w(px(360.0))
-                                .h(px(24.0))
+                                .min_w(px(140.0))
+                                .max_w(px(340.0))
+                                .h(px(23.0))
                                 .px_2()
-                                .gap_2()
+                                .gap_1p5()
                                 .items_center()
                                 .justify_between()
-                                .rounded(r_sm(cx))
-                                .bg(theme.bg_base)
+                                .rounded(r_md(cx))
+                                .bg(theme.bg_base.opacity(0.75))
                                 .border_1()
-                                .border_color(theme.border)
-                                .hover(|s| s.border_color(theme.accent))
+                                .border_color(theme.border.opacity(0.85))
+                                .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.8)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_search_with_mode(SearchMode::QuickOpen, window, cx);
                                 }))
                                 .child(
-                                    div()
+                                    h_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(rems(0.88))
-                                        .truncate()
-                                        .text_color(theme.text_muted)
-                                        .child("Quick Open: tables, files, tabs..."),
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .text_color(theme.text_muted)
+                                                .child(Icon::new(IconName::Search).size(px(12.5))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(rems(0.82))
+                                                .truncate()
+                                                .text_color(theme.text_muted)
+                                                .child("Quick Open tables, tabs, commands..."),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
+                                        .h(px(16.0))
                                         .px_1p5()
-                                        .py_0p5()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .rounded(r_xs(cx))
-                                        .bg(theme.bg_elevated)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .text_size(rems(0.84))
+                                        .bg(theme.text_muted.opacity(0.14))
+                                        .text_size(rems(0.76))
                                         .line_height(rems(1.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .whitespace_nowrap()
                                         .font_family(cx.theme().mono_font_family.clone())
-                                        .text_color(theme.text_muted)
+                                        .text_color(theme.text_secondary)
                                         .child(shortcut_label(cx, "quick_open")),
                                 ),
                         )
@@ -4388,6 +4582,7 @@ impl Render for KoshWorkspace {
                                         .with_size(Size::XSmall)
                                         .icon(IconName::Plus)
                                         .label("DB")
+                                        .tooltip("New Database Connection")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.open_connection_modal_focused(window, cx);
                                         })),
@@ -4398,6 +4593,7 @@ impl Render for KoshWorkspace {
                                         .with_size(Size::XSmall)
                                         .icon(IconName::Plus)
                                         .label("Tab")
+                                        .tooltip("New Query Console Tab")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.new_console_tab(window, cx);
                                         })),
@@ -4407,6 +4603,7 @@ impl Render for KoshWorkspace {
                                         .ghost()
                                         .with_size(Size::XSmall)
                                         .label(format!("Layout: {}", self.prefs.layout_preset))
+                                        .tooltip("Switch Workspace Layout Preset")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let next = match this.prefs.layout_preset.as_str() {
                                                 "datagrip-studio" => "vscode-minimal",
@@ -4422,6 +4619,10 @@ impl Render for KoshWorkspace {
                                         .ghost()
                                         .with_size(Size::XSmall)
                                         .label("?")
+                                        .tooltip(format!(
+                                            "Keyboard Shortcuts ({})",
+                                            shortcut_label(cx, "shortcuts_help")
+                                        ))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if this.show_shortcuts_modal {
                                                 this.close_all_modals(window, cx);
@@ -4449,20 +4650,39 @@ impl Render for KoshWorkspace {
             // 3. Clean IDE Status Bar
             .child(
                 h_flex()
-                    .w_full()
-                    .h(px(24.0))
+                    .h(px(25.0))
                     .px_3()
+                    .gap_2()
                     .items_center()
                     .justify_between()
+                    .overflow_hidden()
                     .bg(theme.bg_sidebar)
-                    .border_t_1()
-                    .border_color(theme.border)
+                    .when(status_float, |bar| {
+                        bar.mx(status_mx)
+                            .mb(status_mb)
+                            .rounded(chrome_r)
+                            .border_1()
+                            .border_color(theme.border)
+                    })
+                    .when(!status_float, |bar| {
+                        bar.w_full().border_t_1().border_color(theme.border)
+                    })
                     .text_xs()
                     .child(
                         h_flex()
-                            .gap_3()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2p5()
                             .items_center()
-                            .child(div().text_color(theme.text_secondary).child(self.status_notice.clone()))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.text_secondary)
+                                    .child(self.status_notice.clone()),
+                            )
                             .when(!active_sel_summary.is_empty(), |h| {
                                 h.child(
                                     div()
@@ -4486,7 +4706,8 @@ impl Render for KoshWorkspace {
                     )
                     .child(
                         h_flex()
-                            .gap_3()
+                            .flex_shrink_0()
+                            .gap_2p5()
                             .items_center()
                             .child(
                                 div()
@@ -4574,10 +4795,10 @@ impl Render for KoshWorkspace {
             )
             // 4. Overlays / Modals
             .when(self.show_search_everywhere, |root| {
-                root.child(self.render_search_everywhere_modal(&theme, cx))
+                root.child(self.render_search_everywhere_modal(&theme, window, cx))
             })
             .when(self.show_shortcuts_modal, |root| {
-                root.child(self.render_shortcuts_modal(&theme, cx))
+                root.child(self.render_shortcuts_modal(&theme, window, cx))
             })
             .when(self.show_updates_modal, |root| {
                 root.child(self.render_updates_modal(&theme, cx))
@@ -4600,6 +4821,9 @@ impl Render for KoshWorkspace {
             .when_some(self.context_menu.clone(), |root, cm| {
                 root.child(self.render_workspace_context_menu(cm, &theme, window, cx))
             })
+            .when(self.color_picker.is_some(), |root| {
+                root.child(self.render_color_picker_popover(&theme, window, cx))
+            })
     }
 }
 
@@ -4616,11 +4840,16 @@ impl KoshWorkspace {
             .trim()
             .to_ascii_lowercase();
 
+        let hidden_count = self.profiles.iter().filter(|p| p.hidden).count();
         let mut flat_items: Vec<gpui::AnyElement> = Vec::new();
         let mut row_pos: HashMap<String, usize> = HashMap::new();
 
         for prof in &self.profiles {
+            if prof.hidden && !self.show_hidden_connections {
+                continue;
+            }
             let cid = prof.id;
+            let is_hidden_prof = prof.hidden;
             let is_connected = self.manager.is_connected(cid);
             let is_connecting = self.connecting_ids.contains(&cid);
             let is_active = self.active_connection_id == Some(cid);
@@ -4630,16 +4859,20 @@ impl KoshWorkspace {
             let env_col = hex_hsla(prof.environment.accent_hex());
             let badge_label = prof.engine.short_badge().to_string();
             let prof_name = prof.name.clone();
+            let grp_name: SharedString = format!("conn-grp-{}", cid.as_u128()).into();
 
             row_pos.insert(conn_key.clone(), flat_items.len());
             flat_items.push(
                 h_flex()
                     .id(("conn-row", cid.as_u128() as u64))
+                    .group(grp_name.clone())
                     .w_full()
-                    .px_2()
+                    .pl(px(4.0))
+                    .pr_1p5()
                     .py_1()
-                    .gap_1p5()
+                    .gap_1()
                     .rounded(r_xs(cx))
+                    .when(is_hidden_prof, |row| row.opacity(0.65))
                     .bg(if is_active { theme.accent_muted } else { gpui::transparent_black() })
                     .hover(|s| s.bg(theme.bg_elevated))
                     .cursor_pointer()
@@ -4679,7 +4912,7 @@ impl KoshWorkspace {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .w(px(16.0))
+                                    .w(px(14.0))
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
@@ -4691,7 +4924,7 @@ impl KoshWorkspace {
                                         } else {
                                             IconName::ChevronRight
                                         })
-                                        .size(px(14.0)),
+                                        .size(px(13.5)),
                                     ),
                             )
                             .child(
@@ -4744,8 +4977,19 @@ impl KoshWorkspace {
                     .child(
                         h_flex()
                             .flex_shrink_0()
-                            .gap_1()
+                            .gap_0p5()
                             .items_center()
+                            .when(is_hidden_prof, |h| {
+                                h.child(
+                                    div()
+                                        .px_1()
+                                        .rounded(r_xs(cx))
+                                        .bg(theme.text_muted.opacity(0.16))
+                                        .text_color(theme.text_muted)
+                                        .text_size(rems(0.76))
+                                        .child("hidden"),
+                                )
+                            })
                             .when(is_connecting, |h| {
                                 h.child(
                                     div()
@@ -4764,7 +5008,57 @@ impl KoshWorkspace {
                                         .text_color(theme.text_muted)
                                         .child("cached"),
                                 )
-                            }),
+                            })
+                            .child(
+                                h_flex()
+                                    .id(("conn-actions", cid.as_u128() as u64))
+                                    .hidden()
+                                    .group_hover(grp_name.clone(), |s| s.flex())
+                                    .gap_0p5()
+                                    .items_center()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        Button::new(("conn-edit", cid.as_u128() as u64))
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Settings2)
+                                            .tooltip("Edit Connection")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_edit_connection_modal(cid, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("conn-hide", cid.as_u128() as u64))
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(if is_hidden_prof {
+                                                IconName::Eye
+                                            } else {
+                                                IconName::EyeOff
+                                            })
+                                            .tooltip(if is_hidden_prof {
+                                                "Unhide Connection"
+                                            } else {
+                                                "Hide Connection from Explorer"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_connection_hidden(cid, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(("conn-del", cid.as_u128() as u64))
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .icon(IconName::Close)
+                                            .tooltip("Remove Connection")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.remove_connection(cid, cx);
+                                            })),
+                                    ),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -4808,7 +5102,8 @@ impl KoshWorkspace {
                                 h_flex()
                                     .w_full()
                                     .h(px(22.0))
-                                    .px_1()
+                                    .pl(px(4.0))
+                                    .pr_2()
                                     .gap_1()
                                     .items_center()
                                     .child(Self::explorer_depth_guides(1, theme))
@@ -4892,6 +5187,31 @@ impl KoshWorkspace {
                 }
             }
         }
+        if flat_items.is_empty() && hidden_count > 0 {
+            flat_items.push(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_3()
+                    .gap_2()
+                    .items_center()
+                    .text_size(rems(0.84))
+                    .text_color(theme.text_muted)
+                    .child(format!("{hidden_count} hidden connections"))
+                    .child(
+                        Button::new("exp-reveal-hidden-inline")
+                            .outline()
+                            .with_size(Size::XSmall)
+                            .icon(IconName::Eye)
+                            .label("Show")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_hidden_connections = true;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         *self.explorer_row_positions.borrow_mut() = row_pos;
 
         v_flex()
@@ -4909,6 +5229,28 @@ impl KoshWorkspace {
                     .border_color(theme.border)
                     .bg(gpui::transparent_black())
                     .child(div().flex_1().child(Input::new(&self.explorer_filter).with_size(Size::XSmall).bordered(false)))
+                    .when(hidden_count > 0, |row| {
+                        row.child(
+                            Button::new("exp-hidden-toggle")
+                                .outline()
+                                .with_size(Size::XSmall)
+                                .icon(if self.show_hidden_connections {
+                                    IconName::Eye
+                                } else {
+                                    IconName::EyeOff
+                                })
+                                .label(format!("{hidden_count}"))
+                                .tooltip(if self.show_hidden_connections {
+                                    "Hide hidden connections"
+                                } else {
+                                    "Show hidden connections"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_hidden_connections = !this.show_hidden_connections;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("exp-mode-toggle")
                             .outline()
@@ -5010,7 +5352,7 @@ impl KoshWorkspace {
 
     fn explorer_depth_guides(depth: u16, theme: &ResolvedKoshTheme) -> gpui::AnyElement {
         if depth == 0 {
-            return div().w(px(4.0)).h_full().flex_shrink_0().into_any_element();
+            return div().w(px(2.0)).h_full().flex_shrink_0().into_any_element();
         }
         let guide_col = theme.border.opacity(0.65);
         h_flex()
@@ -5018,7 +5360,7 @@ impl KoshWorkspace {
             .flex_shrink_0()
             .children((0..depth).map(|_| {
                 div()
-                    .w(px(16.0))
+                    .w(px(12.0))
                     .h_full()
                     .flex()
                     .justify_center()
@@ -5063,13 +5405,13 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap_1()
                     .items_center()
                     .overflow_hidden()
                     .child(Self::explorer_depth_guides(depth, theme))
                     .child(
                         div()
-                            .w(px(16.0))
+                            .w(px(14.0))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
@@ -5082,7 +5424,7 @@ impl KoshWorkspace {
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .size(px(14.0)),
+                                .size(px(13.5)),
                             ),
                     )
                     .child(
@@ -5161,21 +5503,21 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap_1()
                     .items_center()
                     .overflow_hidden()
                     .child(Self::explorer_depth_guides(depth, theme))
-                    .child(div().w(px(16.0)).h_full().flex_shrink_0())
+                    .child(div().w(px(2.0)).h_full().flex_shrink_0())
                     .child(
                         div()
-                            .w(px(18.0))
+                            .w(px(16.0))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_color(icon_color)
-                            .child(Icon::new(icon).size(px(14.0))),
+                            .child(Icon::new(icon).size(px(13.5))),
                     )
                     .child(
                         div()
@@ -5291,7 +5633,7 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap_1()
                     .items_center()
                     .overflow_hidden()
                     .child(Self::explorer_depth_guides(depth, theme))
@@ -5302,7 +5644,7 @@ impl KoshWorkspace {
                                 "det-tbl-exp-{cid}-{sc_name}-{}",
                                 tbl.name
                             )))
-                            .w(px(16.0))
+                            .w(px(14.0))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
@@ -5325,22 +5667,22 @@ impl KoshWorkspace {
                                 } else {
                                     IconName::ChevronRight
                                 })
-                                .size(px(14.0)),
+                                .size(px(13.5)),
                             )
                             .into_any_element()
                     } else {
-                        div().w(px(16.0)).h_full().flex_shrink_0().into_any_element()
+                        div().w(px(2.0)).h_full().flex_shrink_0().into_any_element()
                     })
                     .child(
                         div()
-                            .w(px(18.0))
+                            .w(px(16.0))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_color(obj_color)
-                            .child(Icon::new(obj_icon).size(px(14.5))),
+                            .child(Icon::new(obj_icon).size(px(14.0))),
                     )
                     .child(
                         div()
@@ -5432,21 +5774,21 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap_1()
                     .items_center()
                     .overflow_hidden()
                     .child(Self::explorer_depth_guides(depth, theme))
-                    .child(div().w(px(16.0)).h_full().flex_shrink_0())
+                    .child(div().w(px(2.0)).h_full().flex_shrink_0())
                     .child(
                         div()
-                            .w(px(18.0))
+                            .w(px(16.0))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_color(teal)
-                            .child(Icon::new(IconName::Eye).size(px(14.5))),
+                            .child(Icon::new(IconName::Eye).size(px(14.0))),
                     )
                     .child(
                         div()
@@ -5513,21 +5855,21 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap_1p5()
+                    .gap_1()
                     .items_center()
                     .overflow_hidden()
                     .child(Self::explorer_depth_guides(depth, theme))
-                    .child(div().w(px(16.0)).h_full().flex_shrink_0())
+                    .child(div().w(px(2.0)).h_full().flex_shrink_0())
                     .child(
                         div()
-                            .w(px(18.0))
+                            .w(px(16.0))
                             .h_full()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_color(violet)
-                            .child(Icon::new(icon).size(px(14.0))),
+                            .child(Icon::new(icon).size(px(13.5))),
                     )
                     .child(
                         div()
@@ -5615,7 +5957,8 @@ impl KoshWorkspace {
                     h_flex()
                         .w_full()
                         .h(px(22.0))
-                        .px_1()
+                        .pl(px(4.0))
+                        .pr_2()
                         .gap_1()
                         .items_center()
                         .child(Self::explorer_depth_guides(root_depth, theme))
@@ -7517,6 +7860,7 @@ impl KoshWorkspace {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .p_1p5()
                     .gap_1()
                     .border_b_1()
@@ -7601,7 +7945,7 @@ impl KoshWorkspace {
                                     .child("Window Backdrop Mode"),
                             )
                             .child(
-                                h_flex().gap_1().children(
+                                h_flex().flex_wrap().gap_1().children(
                                     [
                                         ("opaque", "Opaque"),
                                         ("transparent", "Transparent + Blur"),
@@ -7766,11 +8110,14 @@ impl KoshWorkspace {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
+                            .gap_1p5()
                             .pt_1p5()
                             .justify_between()
                             .items_center()
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(theme.text_secondary)
@@ -7806,11 +8153,13 @@ impl KoshWorkspace {
                             .border_color(theme.border)
                             .child(
                                 h_flex()
+                                    .flex_wrap()
                                     .justify_between()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .child(
                                         h_flex()
+                                            .min_w_0()
                                             .gap_1p5()
                                             .items_center()
                                             .child(
@@ -7820,6 +8169,8 @@ impl KoshWorkspace {
                                             )
                                             .child(
                                                 div()
+                                                    .min_w_0()
+                                                    .truncate()
                                                     .text_xs()
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(theme.text_primary)
@@ -7827,7 +8178,7 @@ impl KoshWorkspace {
                                             ),
                                     )
                                     .child(
-                                        h_flex().gap_0p5().children(
+                                        h_flex().flex_shrink_0().gap_0p5().children(
                                             [
                                                 GridTextAlign::Left,
                                                 GridTextAlign::Center,
@@ -7910,7 +8261,73 @@ impl KoshWorkspace {
                                                     .child(lbl),
                                             )
                                     }),
-                                ),
+                                )
+                                .child({
+                                    let is_custom_hex = st.color.trim().starts_with('#');
+                                    let resolved_col = resolve_grid_color(&st.color, theme);
+                                    let initial_hex = hsla_to_hex(resolved_col);
+                                    let custom_label = if is_custom_hex {
+                                        st.color.trim().to_ascii_uppercase()
+                                    } else {
+                                        "Pick...".to_string()
+                                    };
+                                    h_flex()
+                                        .id(SharedString::from(format!("gc-pick-{}", cat.id())))
+                                        .h(px(20.0))
+                                        .px_1p5()
+                                        .gap_1()
+                                        .items_center()
+                                        .rounded(r_xs(cx))
+                                        .cursor_pointer()
+                                        .bg(if is_custom_hex {
+                                            resolved_col.opacity(0.18)
+                                        } else {
+                                            theme.bg_base.opacity(0.75)
+                                        })
+                                        .border_1()
+                                        .border_color(if is_custom_hex {
+                                            resolved_col
+                                        } else {
+                                            theme.border
+                                        })
+                                        .hover(|s| s.border_color(theme.accent))
+                                        .tooltip(|window, cx| {
+                                            Tooltip::new("Open Visual Color Picker or Enter Hex")
+                                                .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_color_picker(
+                                                    ColorPickerTarget::GridTypeColor(cat),
+                                                    cat.label(),
+                                                    &initial_hex,
+                                                    ev.position,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .size(px(9.0))
+                                                .rounded(r_xs(cx))
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .bg(resolved_col),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(rems(0.82))
+                                                .text_color(if is_custom_hex {
+                                                    theme.text_primary
+                                                } else {
+                                                    theme.text_muted
+                                                })
+                                                .child(custom_label),
+                                        )
+                                }),
                             )
                     }))
                     .into_any_element(),
@@ -8038,16 +8455,18 @@ impl KoshWorkspace {
                         };
                         h_flex()
                             .id(("kosh-font", ix))
+                            .flex_wrap()
                             .px_2()
                             .py_1()
                             .justify_between()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .rounded(r_xs(cx))
                             .bg(theme.bg_surface)
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w(px(120.0))
                                     .text_xs()
                                     .font_family(SharedString::from(fname.clone()))
                                     .truncate()
@@ -8112,16 +8531,16 @@ impl KoshWorkspace {
                             ),
                     )
                     .child(Input::new(&self.theme_creator.id_input).with_size(Size::XSmall))
-                    .child(self.color_swatch_row("Background", &self.theme_creator.bg_base_input, theme, cx))
-                    .child(self.color_swatch_row("Sidebar / Dock", &self.theme_creator.bg_sidebar_input, theme, cx))
-                    .child(self.color_swatch_row("Surface", &self.theme_creator.bg_surface_input, theme, cx))
-                    .child(self.color_swatch_row("Border", &self.theme_creator.border_input, theme, cx))
-                    .child(self.color_swatch_row("Accent", &self.theme_creator.accent_input, theme, cx))
-                    .child(self.color_swatch_row("Text Primary", &self.theme_creator.text_primary_input, theme, cx))
-                    .child(self.color_swatch_row("Selection", &self.theme_creator.selection_bg_input, theme, cx))
-                    .child(self.color_swatch_row("Success", &self.theme_creator.success_input, theme, cx))
-                    .child(self.color_swatch_row("Warning", &self.theme_creator.warning_input, theme, cx))
-                    .child(self.color_swatch_row("Danger", &self.theme_creator.danger_input, theme, cx))
+                    .child(self.color_swatch_row("bg_base", "Background", &self.theme_creator.bg_base_input, theme, cx))
+                    .child(self.color_swatch_row("bg_sidebar", "Sidebar / Dock", &self.theme_creator.bg_sidebar_input, theme, cx))
+                    .child(self.color_swatch_row("bg_surface", "Surface", &self.theme_creator.bg_surface_input, theme, cx))
+                    .child(self.color_swatch_row("border", "Border", &self.theme_creator.border_input, theme, cx))
+                    .child(self.color_swatch_row("accent", "Accent", &self.theme_creator.accent_input, theme, cx))
+                    .child(self.color_swatch_row("text_primary", "Text Primary", &self.theme_creator.text_primary_input, theme, cx))
+                    .child(self.color_swatch_row("selection_bg", "Selection", &self.theme_creator.selection_bg_input, theme, cx))
+                    .child(self.color_swatch_row("success", "Success", &self.theme_creator.success_input, theme, cx))
+                    .child(self.color_swatch_row("warning", "Warning", &self.theme_creator.warning_input, theme, cx))
+                    .child(self.color_swatch_row("danger", "Danger", &self.theme_creator.danger_input, theme, cx))
                     .child(
                         Button::new("save-custom-theme-btn")
                             .primary()
@@ -8135,19 +8554,463 @@ impl KoshWorkspace {
 
     fn color_swatch_row(
         &self,
-        label: &str,
+        field_key: &'static str,
+        label: &'static str,
         input: &Entity<InputState>,
         theme: &ResolvedKoshTheme,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let hex = input.read(cx).value().to_string();
+        let active = self
+            .color_picker
+            .as_ref()
+            .is_some_and(|p| p.target == ColorPickerTarget::ThemeField(field_key));
+        let initial_hex = hex.clone();
         h_flex()
-            .gap_2()
+            .flex_wrap()
+            .gap_1p5()
             .items_center()
             .justify_between()
-            .child(div().w(px(92.0)).text_xs().text_color(theme.text_secondary).child(label.to_string()))
-            .child(div().w(px(16.0)).h(px(16.0)).rounded(r_xs(cx)).border_1().border_color(theme.border).bg(hex_hsla(&hex)))
-            .child(div().flex_1().child(Input::new(input).with_size(Size::XSmall)))
+            .child(
+                div()
+                    .w(px(86.0))
+                    .min_w(px(72.0))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.text_secondary)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("tc-swatch-{field_key}")))
+                    .w(px(26.0))
+                    .h(px(20.0))
+                    .flex_shrink_0()
+                    .rounded(r_xs(cx))
+                    .border_1()
+                    .border_color(if active { theme.accent } else { theme.border })
+                    .bg(hex_hsla(&hex))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(theme.accent))
+                    .tooltip(|window, cx| Tooltip::new("Click to pick color visually").build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_color_picker(
+                                ColorPickerTarget::ThemeField(field_key),
+                                label,
+                                &initial_hex,
+                                ev.position,
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(76.0))
+                    .child(Input::new(input).with_size(Size::XSmall)),
+            )
+    }
+
+    fn open_color_picker(
+        &mut self,
+        target: ColorPickerTarget,
+        title: &'static str,
+        initial_hex: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (h, s, l) = hex_to_hsl_tuple(initial_hex);
+        let init_text = if parse_hex_rgb(initial_hex).is_some() {
+            let clean = initial_hex.trim().to_ascii_uppercase();
+            if clean.starts_with('#') {
+                clean
+            } else {
+                format!("#{clean}")
+            }
+        } else {
+            hsl_to_hex(h, s, l)
+        };
+        let hex_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("#RRGGBB")
+                .default_value(init_text)
+        });
+        let sub = cx.subscribe_in(&hex_input, window, move |this, entity, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let raw = entity.read(cx).value().to_string();
+                if let Some((r, g, b)) = parse_hex_rgb(&raw) {
+                    let (nh, ns, nl) = rgb_to_hsl(r, g, b);
+                    let hex_norm = format!("#{:02X}{:02X}{:02X}", r, g, b);
+                    if let Some(picker) = &mut this.color_picker {
+                        picker.hue = nh;
+                        picker.sat = ns;
+                        picker.light = nl;
+                    }
+                    this.apply_color_picker_hex_with_window(target, hex_norm, window, cx);
+                }
+            }
+        });
+        self.color_picker = Some(ActiveColorPicker {
+            target,
+            title,
+            hue: h,
+            sat: s,
+            light: l,
+            position,
+            hex_input,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn set_color_picker_hsl(
+        &mut self,
+        hue: f32,
+        sat: f32,
+        light: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let h = hue.rem_euclid(360.0);
+        let s = sat.clamp(0.0, 1.0);
+        let l = light.clamp(0.0, 1.0);
+        let hex = hsl_to_hex(h, s, l);
+        let Some(target) = self.color_picker.as_ref().map(|p| p.target) else {
+            return;
+        };
+        if let Some(picker) = &mut self.color_picker {
+            picker.hue = h;
+            picker.sat = s;
+            picker.light = l;
+            picker
+                .hex_input
+                .update(cx, |inp, cx| inp.set_value(hex.clone(), window, cx));
+        }
+        self.apply_color_picker_hex_with_window(target, hex, window, cx);
+    }
+
+    fn apply_color_picker_hex_with_window(
+        &mut self,
+        target: ColorPickerTarget,
+        hex: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            ColorPickerTarget::ThemeField(field_key) => {
+                let target_input = match field_key {
+                    "bg_base" => Some(self.theme_creator.bg_base_input.clone()),
+                    "bg_sidebar" => Some(self.theme_creator.bg_sidebar_input.clone()),
+                    "bg_surface" => Some(self.theme_creator.bg_surface_input.clone()),
+                    "border" => Some(self.theme_creator.border_input.clone()),
+                    "accent" => Some(self.theme_creator.accent_input.clone()),
+                    "text_primary" => Some(self.theme_creator.text_primary_input.clone()),
+                    "selection_bg" => Some(self.theme_creator.selection_bg_input.clone()),
+                    "success" => Some(self.theme_creator.success_input.clone()),
+                    "warning" => Some(self.theme_creator.warning_input.clone()),
+                    "danger" => Some(self.theme_creator.danger_input.clone()),
+                    _ => None,
+                };
+                if let Some(inp) = target_input {
+                    inp.update(cx, |s, cx| s.set_value(hex, window, cx));
+                    self.preview_theme_creator_live(cx);
+                }
+            }
+            ColorPickerTarget::GridTypeColor(cat) => {
+                style_for_category_mut(&mut self.prefs.grid_type_styles, cat).color = hex;
+                self.apply_preferences(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_color_picker_popover(
+        &self,
+        theme: &ResolvedKoshTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(picker) = &self.color_picker else {
+            return div().into_any_element();
+        };
+        let target = picker.target;
+        let hue = picker.hue;
+        let sat = picker.sat;
+        let light = picker.light;
+        let current_hex = hsl_to_hex(hue, sat, light);
+        let current_col = hex_hsla(&current_hex);
+        let vp = window.viewport_size();
+        let pos = picker.position;
+
+        let sats = [0.22_f32, 0.36, 0.50, 0.66, 0.80, 0.92, 1.0];
+        let lights = [0.84_f32, 0.70, 0.56, 0.42, 0.28];
+        let hues: [f32; 18] = [
+            0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0, 140.0, 160.0, 180.0, 200.0, 220.0,
+            240.0, 260.0, 280.0, 300.0, 320.0, 340.0,
+        ];
+        let grays: [f32; 10] = [0.05, 0.12, 0.20, 0.30, 0.42, 0.54, 0.66, 0.78, 0.90, 0.98];
+
+        let card = v_flex()
+            .id("ws-color-picker-card")
+            .occlude()
+            .relative()
+            .font_family(cx.theme().font_family.clone())
+            .text_size(cx.theme().font_size)
+            .w(px(276.0))
+            .p_2p5()
+            .gap_2()
+            .rounded(r_lg(cx))
+            .bg(theme.bg_popover)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(
+                gpui::canvas(
+                    |bounds, _, cx| {
+                        let mut region = cx
+                            .try_global::<FocusedPanelRegion>()
+                            .copied()
+                            .unwrap_or_default();
+                        region.overlay_bounds = Some(bounds);
+                        cx.set_global(region);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(r_xs(cx))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(current_col),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme.text_primary)
+                                    .child(format!("Color · {}", picker.title)),
+                            ),
+                    )
+                    .child(
+                        Button::new("cp-close")
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.color_picker = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(3.0))
+                    .children(lights.into_iter().enumerate().map(|(li, l_step)| {
+                        h_flex()
+                            .gap(px(3.0))
+                            .children(sats.into_iter().enumerate().map(|(si, s_step)| {
+                                let tile_hex = hsl_to_hex(hue, s_step, l_step);
+                                let selected = (s_step - sat).abs() < 0.08
+                                    && (l_step - light).abs() < 0.08;
+                                div()
+                                    .id(("cp-sl", (li * 16 + si) as u64))
+                                    .flex_1()
+                                    .h(px(20.0))
+                                    .rounded(r_xs(cx))
+                                    .bg(hex_hsla(&tile_hex))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        hex_hsla("#FFFFFF")
+                                    } else {
+                                        theme.border.opacity(0.4)
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_color_picker_hsl(hue, s_step, l_step, window, cx);
+                                    }))
+                            }))
+                    })),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(rems(0.76))
+                            .text_color(theme.text_muted)
+                            .child("Hue Spectrum"),
+                    )
+                    .child(
+                        h_flex().gap(px(2.0)).children(hues.into_iter().enumerate().map(|(hi, h_deg)| {
+                            let h_hex = hsl_to_hex(h_deg, 0.90, 0.56);
+                            let active = (h_deg - hue).abs() < 12.0;
+                            div()
+                                .id(("cp-hue", hi))
+                                .flex_1()
+                                .h(px(14.0))
+                                .rounded(px(2.0))
+                                .bg(hex_hsla(&h_hex))
+                                .border_1()
+                                .border_color(if active {
+                                    hex_hsla("#FFFFFF")
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let ns = if sat < 0.08 { 0.85 } else { sat };
+                                    this.set_color_picker_hsl(h_deg, ns, light, window, cx);
+                                }))
+                        })),
+                    )
+                    .child(
+                        h_flex().gap(px(2.0)).children(grays.into_iter().enumerate().map(|(gi, l_val)| {
+                            let g_hex = hsl_to_hex(0.0, 0.0, l_val);
+                            let active = sat < 0.08 && (l_val - light).abs() < 0.06;
+                            div()
+                                .id(("cp-gray", gi))
+                                .flex_1()
+                                .h(px(12.0))
+                                .rounded(px(2.0))
+                                .bg(hex_hsla(&g_hex))
+                                .border_1()
+                                .border_color(if active {
+                                    theme.accent
+                                } else {
+                                    theme.border.opacity(0.45)
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_color_picker_hsl(hue, 0.0, l_val, window, cx);
+                                }))
+                        })),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.0))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .text_size(rems(0.78))
+                            .text_color(theme.text_secondary)
+                            .child(format!("H {:.0}° · S {:.0}% · L {:.0}%", hue, sat * 100.0, light * 100.0))
+                            .child(
+                                h_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        Button::new("cp-l-minus")
+                                            .outline()
+                                            .with_size(Size::XSmall)
+                                            .label("Darker")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_color_picker_hsl(hue, sat, light - 0.08, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("cp-l-plus")
+                                            .outline()
+                                            .with_size(Size::XSmall)
+                                            .label("Lighter")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_color_picker_hsl(hue, sat, light + 0.08, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&picker.hex_input).with_size(Size::XSmall)))
+                    .when_some(
+                        match target {
+                            ColorPickerTarget::GridTypeColor(cat) => Some(cat),
+                            _ => None,
+                        },
+                        |row, cat| {
+                            row.child(
+                                Button::new("cp-auto-reset")
+                                    .outline()
+                                    .with_size(Size::XSmall)
+                                    .label("Auto")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        style_for_category_mut(&mut this.prefs.grid_type_styles, cat)
+                                            .color = "auto".to_string();
+                                        this.color_picker = None;
+                                        this.apply_preferences(cx);
+                                    })),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("cp-done")
+                            .primary()
+                            .with_size(Size::XSmall)
+                            .label("Done")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.color_picker = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        deferred(
+            anchored().position(Point::default()).child(
+                div()
+                    .id("ws-color-picker-backdrop")
+                    .w(vp.width)
+                    .h(vp.height)
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.color_picker = None;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.color_picker = None;
+                            cx.notify();
+                        }),
+                    )
+                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        anchored()
+                            .position(pos)
+                            .anchor(Corner::TopLeft)
+                            .snap_to_window_with_margin(px(8.0))
+                            .child(card),
+                    ),
+            ),
+        )
+        .with_priority(4)
+        .into_any_element()
     }
 
     fn render_theme_gallery_group(
@@ -8243,6 +9106,7 @@ impl KoshWorkspace {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .p_1p5()
                     .gap_1()
                     .border_b_1()
@@ -8268,17 +9132,21 @@ impl KoshWorkspace {
                     .pb_6()
                     .overflow_y_scrollbar()
                     .child(
-                        v_flex()
-                            .px_2()
-                            .py_1p5()
+                        h_flex()
+                            .flex_wrap()
                             .gap_1()
+                            .px_2()
+                            .py_1()
                             .border_b_1()
                             .border_color(theme.border)
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap_1()
                                     .justify_between()
                                     .items_center()
-                                    .child(div().text_xs().font_family(cx.theme().mono_font_family.clone()).truncate().child(self.tool_uuid.clone()))
+                                    .child(div().min_w_0().flex_1().text_xs().font_family(cx.theme().mono_font_family.clone()).truncate().child(self.tool_uuid.clone()))
                                     .child(
                                         Button::new("tool-new-uuid")
                                             .ghost()
@@ -8289,9 +9157,12 @@ impl KoshWorkspace {
                             )
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap_1()
                                     .justify_between()
                                     .items_center()
-                                    .child(div().text_xs().text_color(theme.text_muted).child(format!("Epoch: {} · {}", self.tool_epoch, self.tool_iso)))
+                                    .child(div().min_w_0().flex_1().truncate().text_xs().text_color(theme.text_muted).child(format!("Epoch: {} · {}", self.tool_epoch, self.tool_iso)))
                                     .child(
                                         Button::new("tool-now-ts")
                                             .ghost()
@@ -8310,6 +9181,7 @@ impl KoshWorkspace {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .px_2()
                             .py_1()
                             .gap_1()
@@ -8582,16 +9454,18 @@ impl KoshWorkspace {
     fn render_search_everywhere_modal(
         &self,
         theme: &ResolvedKoshTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let items = self.search_candidates(cx);
+        let list_h = px(360.0).min((window.viewport_size().height - px(220.0)).max(px(160.0)));
         let modal_heading = match self.search_mode {
             SearchMode::Everything => "SEARCH EVERYWHERE",
             SearchMode::QuickOpen => "QUICK OPEN · FILES, TABLES & SQL TABS",
             SearchMode::PanelTabs => "SWITCH DOCK PANEL TABS (LATEST POSITION)",
         };
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             640.0,
             v_flex()
@@ -8641,7 +9515,7 @@ impl KoshWorkspace {
                     div()
                         .relative()
                         .w_full()
-                        .h(px(360.0))
+                        .h(list_h)
                         .overflow_hidden()
                         .child(
                             v_flex()
@@ -8664,7 +9538,7 @@ impl KoshWorkspace {
                                         .justify_between()
                                         .items_center()
                                         .rounded(r_sm(cx))
-                                        .bg(if active { theme.selection_bg } else { theme.bg_surface })
+                                        .bg(if active { theme.selection_bg } else { theme.bg_modal })
                                         .hover(|s| s.bg(theme.bg_header))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -8922,7 +9796,7 @@ impl KoshWorkspace {
                             .px_1()
                             .py_0p5()
                             .rounded(r_xs(cx))
-                            .bg(theme.bg_base)
+                            .bg(theme.bg_modal)
                             .border_1()
                             .border_color(theme.border)
                             .text_size(rems(0.84))
@@ -8939,17 +9813,34 @@ impl KoshWorkspace {
         let mut card = v_flex()
             .id("ws-context-menu-card")
             .occlude()
+            .relative()
             .font_family(cx.theme().font_family.clone())
             .text_size(cx.theme().font_size)
             .w(px(264.0))
             .p_1p5()
             .gap_0p5()
             .rounded(r_lg(cx))
-            .bg(theme.bg_elevated)
+            .bg(theme.bg_popover)
             .border_1()
             .border_color(theme.border)
             .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(
+                gpui::canvas(
+                    |bounds, _, cx| {
+                        let mut region = cx
+                            .try_global::<FocusedPanelRegion>()
+                            .copied()
+                            .unwrap_or_default();
+                        region.overlay_bounds = Some(bounds);
+                        cx.set_global(region);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
 
         match cm.target {
             WorkspaceMenuTarget::QueryTab(ix) => {
@@ -9036,6 +9927,11 @@ impl KoshWorkspace {
                     });
             }
             WorkspaceMenuTarget::ExplorerConnection(cid) => {
+                let is_hidden_conn = self
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == cid)
+                    .is_some_and(|p| p.hidden);
                 card = card
                     .child(menu_entry(
                         "wctx-conn-refresh",
@@ -9054,6 +9950,37 @@ impl KoshWorkspace {
                             this.new_console_tab(window, cx);
                         }),
                     ))
+                    .child(menu_entry(
+                        "wctx-conn-edit",
+                        "Edit Connection...".into(),
+                        String::new(),
+                        false,
+                        Box::new(move |this, window, cx| {
+                            this.open_edit_connection_modal(cid, window, cx);
+                        }),
+                    ))
+                    .child(menu_entry(
+                        "wctx-conn-hide",
+                        if is_hidden_conn {
+                            "Unhide Connection".into()
+                        } else {
+                            "Hide Connection from Explorer".into()
+                        },
+                        String::new(),
+                        false,
+                        Box::new(move |this, _, cx| {
+                            this.toggle_connection_hidden(cid, cx);
+                        }),
+                    ))
+                    .child(menu_entry(
+                        "wctx-conn-dup",
+                        "Duplicate Connection".into(),
+                        String::new(),
+                        false,
+                        Box::new(move |this, _, cx| {
+                            this.duplicate_connection(cid, cx);
+                        }),
+                    ))
                     .child(sep())
                     .child(menu_entry(
                         "wctx-conn-disc",
@@ -9070,6 +9997,15 @@ impl KoshWorkspace {
                             this.expanded_nodes.remove(&format!("conn:{cid}"));
                             this.status_notice = "Disconnected session.".to_string();
                             cx.notify();
+                        }),
+                    ))
+                    .child(menu_entry(
+                        "wctx-conn-remove",
+                        "Remove Connection".into(),
+                        String::new(),
+                        true,
+                        Box::new(move |this, _, cx| {
+                            this.remove_connection(cid, cx);
                         }),
                     ));
             }
@@ -9195,6 +10131,7 @@ impl KoshWorkspace {
                                 cx.notify();
                             }),
                         )
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                         .child(
                             anchored()
                                 .position(cm.position)
@@ -9210,14 +10147,17 @@ impl KoshWorkspace {
     fn render_shortcuts_modal(
         &self,
         theme: &ResolvedKoshTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let modal_h = px(540.0).min((window.viewport_size().height - px(80.0)).max(px(240.0)));
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             600.0,
             v_flex()
-                .h(px(520.0))
+                .h(modal_h)
+                .min_h_0()
                 .gap_2p5()
                 .child(
                     h_flex()
@@ -9277,12 +10217,13 @@ impl KoshWorkspace {
         };
         let seg_r = r_sm(cx);
 
+        let body_max_h = (f32::from(window.viewport_size().height) - 210.0).clamp(180.0, 460.0);
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             680.0,
             v_flex()
-                .gap_3()
+                .gap_2p5()
                 .child(
                     h_flex()
                         .justify_between()
@@ -9315,7 +10256,11 @@ impl KoshWorkspace {
                                                 .text_size(rems(0.92))
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(theme.text_primary)
-                                                .child("New Database Connection"),
+                                                .child(if modal.editing_profile_id.is_some() {
+                                                    "Edit Database Connection"
+                                                } else {
+                                                    "New Database Connection"
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -9341,12 +10286,20 @@ impl KoshWorkspace {
                 )
                 .child(
                     v_flex()
-                        .id("conn-engine-group")
-                        .track_focus(&modal.engine_focus)
-                        .gap_1p5()
-                        .p_2()
-                        .rounded(r_md(cx))
-                        .bg(theme.bg_base.opacity(0.55))
+                        .id("conn-modal-body-scroll")
+                        .max_h(px(body_max_h))
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .pr_1()
+                        .gap_2p5()
+                        .child(
+                            v_flex()
+                                .id("conn-engine-group")
+                                .track_focus(&modal.engine_focus)
+                                .gap_1p5()
+                                .p_2()
+                                .rounded(r_md(cx))
+                                .bg(theme.bg_base.opacity(0.55))
                         .border_1()
                         .border_color(if eng_focused {
                             theme.accent
@@ -9641,6 +10594,7 @@ impl KoshWorkspace {
                                         })),
                                 ),
                         ),
+                        ),
                 )
                 .when_some(modal.status.as_ref(), |col, (is_err, msg)| {
                     let tone = if *is_err { theme.danger } else { theme.success };
@@ -9701,7 +10655,11 @@ impl KoshWorkspace {
                                                 .primary()
                                                 .with_size(Size::Small)
                                                 .icon(IconName::Check)
-                                                .label("Save & Connect")
+                                                .label(if modal.editing_profile_id.is_some() {
+                                                    "Save Changes"
+                                                } else {
+                                                    "Save & Connect"
+                                                })
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.save_connection_modal(window, cx);
                                                 })),
@@ -9725,7 +10683,7 @@ impl KoshWorkspace {
         let cols = modal.draft.columns.clone();
 
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             640.0,
             v_flex()
@@ -9839,6 +10797,8 @@ impl KoshWorkspace {
                 .child(
                     div()
                         .p_2()
+                        .max_h(px(220.0))
+                        .overflow_y_scrollbar()
                         .rounded(r_sm(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -9876,7 +10836,7 @@ impl KoshWorkspace {
     }
 
     fn open_release_notes_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_modal_open() {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
             self.previous_focus = window.focused(cx);
         }
         let ver = self
@@ -10382,7 +11342,7 @@ impl KoshWorkspace {
         let avail = self.available_release.clone();
 
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             540.0,
             v_flex()
@@ -10546,7 +11506,7 @@ impl KoshWorkspace {
     ) -> impl IntoElement {
         let url_open = notes.html_url.clone();
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             560.0,
             v_flex()
@@ -10643,7 +11603,7 @@ impl KoshWorkspace {
         let crash_dir = self.diagnostics.crashes_dir().to_path_buf();
 
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             620.0,
             v_flex()
@@ -10752,7 +11712,7 @@ impl KoshWorkspace {
         let preview = stmts.join("\n");
         let stmts_exec = stmts;
         modal_backdrop(modal_card(
-            theme.bg_elevated,
+            theme.bg_modal,
             theme.border,
             580.0,
             v_flex()
@@ -10767,6 +11727,7 @@ impl KoshWorkspace {
                     div()
                         .p_2p5()
                         .max_h(px(300.0))
+                        .overflow_y_scrollbar()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -10946,21 +11907,13 @@ fn find_extension_manifest_root(dir: &std::path::Path, depth: usize) -> Option<P
 }
 
 fn load_saved_profiles(config_dir: &std::path::Path) -> Vec<ConnectionProfile> {
-    let path = config_dir.join("connections.json");
-    if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(list) = serde_json::from_str::<Vec<ConnectionProfile>>(&raw)
-    {
-        return list;
-    }
-    Vec::new()
+    crate::vault::CredentialVault::load_profiles(config_dir)
 }
 
 fn save_profiles(config_dir: &std::path::Path, profiles: &[ConnectionProfile]) {
-    let path = config_dir.join("connections.json");
-    let _ = std::fs::write(
-        path,
-        serde_json::to_string_pretty(profiles).unwrap_or_else(|_| "[]".to_string()),
-    );
+    if let Err(err) = crate::vault::CredentialVault::save_profiles(config_dir, profiles) {
+        tracing::error!("Failed saving connections safely: {err:#}");
+    }
 }
 
 fn load_history(config_dir: &std::path::Path, max_entries: usize) -> Vec<HistoryEntry> {
@@ -11386,6 +12339,107 @@ fn build_fk_where_clause(quoted_col: &str, values: &[Value]) -> Option<String> {
     }
 }
 
+fn parse_hex_rgb(raw: &str) -> Option<(u8, u8, u8)> {
+    let s = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if s.len() == 6 && s.is_ascii() {
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        Some((r, g, b))
+    } else if s.len() == 3 && s.is_ascii() {
+        let r = u8::from_str_radix(&s[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&s[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&s[2..3], 16).ok()? * 17;
+        Some((r, g, b))
+    } else {
+        None
+    }
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d.abs() < 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if (max - rf).abs() < 1e-5 {
+        (gf - bf) / d + if gf < bf { 6.0 } else { 0.0 }
+    } else if (max - gf).abs() < 1e-5 {
+        (bf - rf) / d + 2.0
+    } else {
+        (rf - gf) / d + 4.0
+    };
+    h *= 60.0;
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hex_to_hsl_tuple(raw: &str) -> (f32, f32, f32) {
+    if let Some((r, g, b)) = parse_hex_rgb(raw) {
+        rgb_to_hsl(r, g, b)
+    } else {
+        (215.0, 0.85, 0.56)
+    }
+}
+
+fn hsl_to_hex(h_deg: f32, s: f32, l: f32) -> String {
+    let h = h_deg.rem_euclid(360.0) / 360.0;
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
+    let (r, g, b) = if s <= 1e-5 {
+        (l, l, l)
+    } else {
+        let q = if l < 0.5 {
+            l * (1.0 + s)
+        } else {
+            l + s - l * s
+        };
+        let p = 2.0 * l - q;
+        let hue_to_rgb = |t: f32| -> f32 {
+            let mut t = t;
+            if t < 0.0 {
+                t += 1.0;
+            }
+            if t > 1.0 {
+                t -= 1.0;
+            }
+            if t < 1.0 / 6.0 {
+                p + (q - p) * 6.0 * t
+            } else if t < 0.5 {
+                q
+            } else if t < 2.0 / 3.0 {
+                p + (q - p) * (2.0 / 3.0 - t) * 6.0
+            } else {
+                p
+            }
+        };
+        (
+            hue_to_rgb(h + 1.0 / 3.0),
+            hue_to_rgb(h),
+            hue_to_rgb(h - 1.0 / 3.0),
+        )
+    };
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        (r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (b * 255.0).round().clamp(0.0, 255.0) as u8
+    )
+}
+
+fn hsla_to_hex(col: gpui::Hsla) -> String {
+    hsl_to_hex(col.h * 360.0, col.s, col.l)
+}
+
 fn read_process_rss_mb() -> f64 {
     let mut sys = System::new();
     let pid = Pid::from_u32(std::process::id());
@@ -11398,6 +12452,16 @@ fn read_process_rss_mb() -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_picker_hex_hsl_roundtrip_is_accurate() {
+        let samples = ["#3B82F6", "#34D399", "#F59E0B", "#EF4444", "#000000", "#FFFFFF"];
+        for expected in samples {
+            let (h, s, l) = hex_to_hsl_tuple(expected);
+            let roundtrip = hsl_to_hex(h, s, l);
+            assert_eq!(roundtrip, expected);
+        }
+    }
 
     #[test]
     fn infer_single_source_table_handles_plain_qualified_and_joins() {

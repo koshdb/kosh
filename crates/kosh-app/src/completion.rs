@@ -78,11 +78,11 @@ impl CompletionProvider for KoshCompletionProvider {
                         SuggestionKind::Command => CompletionItemKind::OPERATOR,
                     };
                     CompletionItem {
-                        label: s.label,
+                        label: s.label.clone(),
                         kind: Some(kind),
                         detail: Some(s.detail),
                         documentation: s.documentation.map(Documentation::String),
-                        filter_text: Some(prefix.clone()),
+                        filter_text: Some(s.label),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range: Range {
                                 start: start_pos,

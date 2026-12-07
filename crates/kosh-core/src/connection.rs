@@ -63,6 +63,7 @@ pub struct ConnectionProfile {
     pub port: Option<u16>,
     pub database: String,
     pub username: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub password: String,
     pub file_path: Option<String>,
     pub uri: Option<String>,
@@ -72,6 +73,8 @@ pub struct ConnectionProfile {
     pub max_rows_per_page: usize,
     pub query_timeout_secs: u64,
     pub folder: Option<String>,
+    #[serde(default)]
+    pub hidden: bool,
     pub options: BTreeMap<String, String>,
 }
 
@@ -132,6 +135,7 @@ impl ConnectionProfile {
             max_rows_per_page: 500,
             query_timeout_secs: 30,
             folder: None,
+            hidden: false,
             options: BTreeMap::new(),
         }
     }

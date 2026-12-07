@@ -149,6 +149,79 @@ mod tests {
     }
 
     #[test]
+    fn sql_autocomplete_resolves_backtick_qualified_table_and_ranks_columns_first() {
+        let cat = CatalogSnapshot {
+            server_version: "8.0".into(),
+            server_product: "MySQL".into(),
+            databases: vec![DatabaseInfo {
+                name: "galaxy".into(),
+                schemas: vec![SchemaInfo {
+                    name: "galaxy".into(),
+                    tables: vec![
+                        TableInfo {
+                            schema: Some("galaxy".into()),
+                            name: "admin".into(),
+                            kind: TableKind::Table,
+                            row_count_estimate: Some(12),
+                            columns: vec![
+                                ColumnInfo {
+                                    name: "currentMobileNo".into(),
+                                    data_type: "varchar(20)".into(),
+                                    nullable: true,
+                                    default_value: None,
+                                    is_primary_key: false,
+                                    is_unique: false,
+                                    auto_increment: false,
+                                    comment: None,
+                                },
+                                ColumnInfo {
+                                    name: "newMobileNo".into(),
+                                    data_type: "varchar(20)".into(),
+                                    nullable: true,
+                                    default_value: None,
+                                    is_primary_key: false,
+                                    is_unique: false,
+                                    auto_increment: false,
+                                    comment: None,
+                                },
+                            ],
+                            indexes: vec![],
+                            foreign_keys: vec![],
+                            triggers: vec![],
+                            ddl: None,
+                        },
+                        TableInfo {
+                            schema: Some("galaxy".into()),
+                            name: "mobile_number_changes".into(),
+                            kind: TableKind::Table,
+                            row_count_estimate: Some(100),
+                            columns: vec![],
+                            indexes: vec![],
+                            foreign_keys: vec![],
+                            triggers: vec![],
+                            ddl: None,
+                        },
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let query = "SELECT * FROM `galaxy`.`admin` where mobile LIMIT 500;";
+        let cursor = "SELECT * FROM `galaxy`.`admin` where mobile".len();
+        let items = suggest_completions(&EngineKind::MySql, Some(&cat), query, cursor, &[]);
+        let top_labels: Vec<&str> = items.iter().take(3).map(|i| i.label.as_str()).collect();
+        assert!(
+            top_labels[0] == "currentMobileNo" || top_labels[0] == "newMobileNo",
+            "expected admin columns ahead of unrelated tables, got {top_labels:?}"
+        );
+        assert!(top_labels.contains(&"currentMobileNo"));
+        assert!(top_labels.contains(&"newMobileNo"));
+    }
+
+    #[test]
     fn sql_formatter_and_fk_relations_work() {
         let formatted = format_sql_pretty(
             "select id, full_name from customers left join orders on orders.customer_id = customers.id where tier = 'pro' order by id desc limit 10;",

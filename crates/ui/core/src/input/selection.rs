@@ -51,9 +51,27 @@ impl InputState {
             return;
         };
 
+        self.selection_reversed = false;
         self.selected_range = (range.start..range.end).into();
         self.selected_word_range = Some(self.selected_range);
         cx.notify()
+    }
+
+    /// Select the entire logical line around `offset` on triple-click in multi-line inputs.
+    pub(super) fn select_line(&mut self, offset: usize, _: &mut Window, cx: &mut Context<Self>) {
+        let pos = self.text.offset_to_position(offset);
+        let line_ix = pos.line as usize;
+        let line_start = self.text.line_start_offset(line_ix);
+        let line_end = self.text.line_end_offset(line_ix);
+        let end = if line_ix + 1 < self.text.lines_len() {
+            (line_end + 1).min(self.text.len())
+        } else {
+            line_end
+        };
+        self.selection_reversed = false;
+        self.selected_range = (line_start..end).into();
+        self.selected_word_range = Some(self.selected_range);
+        cx.notify();
     }
 }
 
@@ -65,10 +83,21 @@ impl TextSelector {
     ///
     /// Returns the start and end offsets of the selected word.
     pub fn word_range(text: &Rope, offset: usize) -> Option<Range<usize>> {
-        let offset = text.clip_offset(offset, Bias::Left);
-        let Some(char) = text.char_at(offset) else {
+        if text.len() == 0 {
             return None;
-        };
+        }
+        let mut offset = text.clip_offset(offset, Bias::Left);
+        let mut ch = text.char_at(offset);
+        if (ch.is_none() || matches!(ch, Some('\n' | '\r'))) && offset > 0 {
+            let prev_off = text.clip_offset(offset.saturating_sub(1), Bias::Left);
+            if let Some(prev_ch) = text.char_at(prev_off)
+                && !matches!(prev_ch, '\n' | '\r')
+            {
+                offset = prev_off;
+                ch = Some(prev_ch);
+            }
+        }
+        let char = ch?;
 
         let char_type = CharType::from(char);
         let mut start = offset;
@@ -166,5 +195,12 @@ mod tests {
             let expect = expected.map(|s| s.to_string());
             assert_eq!(actual, expect, "line {}, column {}", line, column);
         }
+    }
+
+    #[test]
+    fn test_word_range_at_eof_selects_trailing_word() {
+        let rope = Rope::from("SELECT * FROM users");
+        let range = TextSelector::word_range(&rope, rope.len());
+        assert_eq!(range.map(|r| rope.slice(r).to_string()), Some("users".to_string()));
     }
 }

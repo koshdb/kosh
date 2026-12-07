@@ -116,8 +116,9 @@ jobs:
 
           # 1. WiX MSI Installer
           $targetAbs = (Resolve-Path $targetDir).Path
+          $iconAbs = (Resolve-Path "packaging/assets/kosh.ico").Path
           dotnet tool install --global wix --version 5.0.2
-          wix build packaging/windows/wix/main.wxs -d TargetDir="$targetAbs" -arch ${{ matrix.arch }} -o "dist/windows/Kosh-$ver-$fileArch.msi"
+          wix build packaging/windows/wix/main.wxs -d TargetDir="$targetAbs" -d IconPath="$iconAbs" -arch ${{ matrix.arch }} -o "dist/windows/Kosh-$ver-$fileArch.msi"
           if ($LASTEXITCODE -ne 0) {
             throw "WiX MSI build failed with exit code $LASTEXITCODE"
           }
@@ -140,7 +141,7 @@ jobs:
             }
             $exeAbs = (Resolve-Path "$targetDir\kosh.exe").Path
             $outAbs = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch-setup.exe"
-            & $makensis "/DTARGET_EXE=$exeAbs" "/DOUT_FILE=$outAbs" "/DVERSION=$ver" packaging\windows\nsis\installer.nsi
+            & $makensis "/DTARGET_EXE=$exeAbs" "/DOUT_FILE=$outAbs" "/DICO_FILE=$iconAbs" "/DVERSION=$ver" packaging\windows\nsis\installer.nsi
             if ($LASTEXITCODE -ne 0) {
               throw "NSIS installer build failed with exit code $LASTEXITCODE"
             }
@@ -255,9 +256,11 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Built-in Auto-Updater & Release Notes**: Streamed in-app updates from `koshdb/kosh` with SHA-256 verification and automatic What's New dialog after upgrade.
-            - **Hardened Drivers & Zero-Crash Stability**: Fixed PostgreSQL `rustls` crypto provider panic, bounded MySQL/Mongo pools, session statement/execution timeouts, and graceful panic/signal diagnostics.
-            - **Zed Fonts & HiDPI/Low-DPI Scaling**: Bundled `IBM Plex Sans` + `Lilex` fonts with crisp pixel-snapping and `Cmd/Ctrl + =/-/0` UI zoom.
+            - **Encrypted Credential Vault (`credentials.vault`)**: Replaced plaintext connection secrets in `connections.json` with SHA-256-CTR + HMAC-SHA256 authenticated vault encryption (`0o600` key) and automatic legacy migration.
+            - **Modal Scrolling & Opaque Overlays**: Fixed capture-phase wheel blocking so Search Everywhere (`Cmd+P`), Keyboard Shortcuts, and Connection Modals scroll smoothly everywhere, and kept modals, popovers, context menus, and sticky `#` columns crisp and opaque even under reduced opacity + full blur.
+            - **UI, DataGrid & Explorer Polish**: Rounded Top TitleBar and Bottom StatusBar, clean `⌘P` Quick Open trigger pill, circle-safe DataGrid corner clipping, tightened Explorer leaf indentation with Edit / Hide / Remove controls, visual HSL/Hex Color Picker, and narrow-panel wrapping + tab overflow menus.
+            - **Editor Multi-Click & Smart SQL Autocomplete**: Fixed 2-click word and 3-click line/all input selection, fixed quoted/backtick schema-table parsing (`` `db`.`table` ``), clause-aware column prioritization, `Tab` accept, and high-contrast selection highlights.
+            - **Windows WiX Packaging Fix**: Resolved relative icon path so Windows `x86_64` and `aarch64` `.msi` installers package cleanly.
 
             ### Downloads
             | Platform | Architecture | Packages |

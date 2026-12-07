@@ -243,6 +243,7 @@ impl RenderOnce for TabBar {
         } else {
             None
         };
+        let wheel_scroll_handle = self.scroll_handle.clone();
         let tabs_scroll = h_flex()
             .id("tabs")
             .flex_1()
@@ -255,6 +256,32 @@ impl RenderOnce for TabBar {
             .overflow_x_scroll()
             .when_some(self.scroll_handle, |this, scroll_handle| {
                 this.track_scroll(&scroll_handle)
+            })
+            .when_some(wheel_scroll_handle, |this, sh| {
+                this.on_scroll_wheel(move |ev: &gpui::ScrollWheelEvent, window, cx| {
+                    let delta = match ev.delta {
+                        gpui::ScrollDelta::Pixels(p) => {
+                            if f32::from(p.x).abs() > f32::from(p.y).abs() {
+                                f32::from(p.x)
+                            } else {
+                                f32::from(p.y)
+                            }
+                        }
+                        gpui::ScrollDelta::Lines(l) => {
+                            (if l.x.abs() > l.y.abs() { l.x } else { l.y }) * 32.0
+                        }
+                    };
+                    if delta.abs() > 0.01 {
+                        let mut cur = sh.offset();
+                        let min_x = -f32::from(sh.max_offset().width).max(0.0);
+                        if min_x < -0.5 {
+                            cur.x = px((f32::from(cur.x) + delta).clamp(min_x, 0.0));
+                            sh.set_offset(cur);
+                            window.refresh();
+                            cx.stop_propagation();
+                        }
+                    }
+                })
             })
             .gap(gap)
             .children(tabs.into_iter().enumerate().map(|(ix, (is_sel, child))| {

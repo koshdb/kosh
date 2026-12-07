@@ -128,6 +128,18 @@ impl Element for ScrollableMask {
                     if !(bounds.contains(&event.position) && phase.bubble()) {
                         return;
                     }
+                    if let Some(ov) = cx
+                        .try_global::<crate::dock::FocusedPanelRegion>()
+                        .and_then(|r| r.overlay_bounds)
+                    {
+                        let inside_overlay = bounds.left() >= ov.left() - px(2.)
+                            && bounds.right() <= ov.right() + px(2.)
+                            && bounds.top() >= ov.top() - px(2.)
+                            && bounds.bottom() <= ov.bottom() + px(2.);
+                        if !inside_overlay {
+                            return;
+                        }
+                    }
 
                     let mut offset = scroll_handle.offset();
                     let mut delta = event.delta.pixel_delta(line_height);
