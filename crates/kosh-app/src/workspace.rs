@@ -288,6 +288,7 @@ pub struct KoshWorkspace {
     search_scroll: ScrollHandle,
     search_selected_idx: usize,
     show_hidden_connections: bool,
+    hovered_connection_id: Option<Uuid>,
     show_shortcuts_modal: bool,
     show_updates_modal: bool,
     available_release: Option<ReleaseInfo>,
@@ -793,6 +794,7 @@ impl KoshWorkspace {
             search_scroll: ScrollHandle::new(),
             search_selected_idx: 0,
             show_hidden_connections: false,
+            hovered_connection_id: None,
             show_shortcuts_modal: false,
             show_updates_modal: false,
             available_release: None,
@@ -4853,19 +4855,18 @@ impl KoshWorkspace {
             let is_connected = self.manager.is_connected(cid);
             let is_connecting = self.connecting_ids.contains(&cid);
             let is_active = self.active_connection_id == Some(cid);
+            let is_hovered_row = self.hovered_connection_id == Some(cid);
             let conn_key = format!("conn:{cid}");
             let is_expanded = self.expanded_nodes.contains(&conn_key);
             let catalog = self.catalogs.get(&cid).cloned();
             let env_col = hex_hsla(prof.environment.accent_hex());
             let badge_label = prof.engine.short_badge().to_string();
             let prof_name = prof.name.clone();
-            let grp_name: SharedString = format!("conn-grp-{}", cid.as_u128()).into();
 
             row_pos.insert(conn_key.clone(), flat_items.len());
             flat_items.push(
                 h_flex()
                     .id(("conn-row", cid.as_u128() as u64))
-                    .group(grp_name.clone())
                     .w_full()
                     .pl(px(4.0))
                     .pr_1p5()
@@ -4878,6 +4879,17 @@ impl KoshWorkspace {
                     .cursor_pointer()
                     .items_center()
                     .justify_between()
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            if this.hovered_connection_id != Some(cid) {
+                                this.hovered_connection_id = Some(cid);
+                                cx.notify();
+                            }
+                        } else if this.hovered_connection_id == Some(cid) {
+                            this.hovered_connection_id = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.manager.is_connected(cid) {
                             this.active_connection_id = Some(cid);
@@ -5001,7 +5013,7 @@ impl KoshWorkspace {
                                         .child("connecting..."),
                                 )
                             })
-                            .when(!is_connected && !is_connecting && catalog.is_some(), |h| {
+                            .when(!is_hovered_row && !is_connected && !is_connecting && catalog.is_some(), |h| {
                                 h.child(
                                     div()
                                         .text_size(rems(0.84))
@@ -5009,56 +5021,56 @@ impl KoshWorkspace {
                                         .child("cached"),
                                 )
                             })
-                            .child(
-                                h_flex()
-                                    .id(("conn-actions", cid.as_u128() as u64))
-                                    .hidden()
-                                    .group_hover(grp_name.clone(), |s| s.flex())
-                                    .gap_0p5()
-                                    .items_center()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .child(
-                                        Button::new(("conn-edit", cid.as_u128() as u64))
-                                            .ghost()
-                                            .with_size(Size::XSmall)
-                                            .icon(IconName::Settings2)
-                                            .tooltip("Edit Connection")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.open_edit_connection_modal(cid, window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("conn-hide", cid.as_u128() as u64))
-                                            .ghost()
-                                            .with_size(Size::XSmall)
-                                            .icon(if is_hidden_prof {
-                                                IconName::Eye
-                                            } else {
-                                                IconName::EyeOff
-                                            })
-                                            .tooltip(if is_hidden_prof {
-                                                "Unhide Connection"
-                                            } else {
-                                                "Hide Connection from Explorer"
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.toggle_connection_hidden(cid, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(("conn-del", cid.as_u128() as u64))
-                                            .ghost()
-                                            .with_size(Size::XSmall)
-                                            .icon(IconName::Close)
-                                            .tooltip("Remove Connection")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.remove_connection(cid, cx);
-                                            })),
-                                    ),
-                            ),
+                            .when(is_hovered_row, |row| {
+                                row.child(
+                                    h_flex()
+                                        .id(("conn-actions", cid.as_u128() as u64))
+                                        .gap_0p5()
+                                        .items_center()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .child(
+                                            Button::new(("conn-edit", cid.as_u128() as u64))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Settings2)
+                                                .tooltip("Edit Connection")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.open_edit_connection_modal(cid, window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("conn-hide", cid.as_u128() as u64))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(if is_hidden_prof {
+                                                    IconName::Eye
+                                                } else {
+                                                    IconName::EyeOff
+                                                })
+                                                .tooltip(if is_hidden_prof {
+                                                    "Unhide Connection"
+                                                } else {
+                                                    "Hide Connection from Explorer"
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.toggle_connection_hidden(cid, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("conn-del", cid.as_u128() as u64))
+                                                .ghost()
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Close)
+                                                .tooltip("Remove Connection")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.remove_connection(cid, cx);
+                                                })),
+                                        ),
+                                )
+                            }),
                     )
                     .into_any_element(),
             );
