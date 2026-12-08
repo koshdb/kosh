@@ -6,8 +6,8 @@ use crate::{
 };
 use gpui::{
     Action, AnyElement, App, ClickEvent, Corners, Div, Edges, ElementId, Hsla, InteractiveElement,
-    Interactivity, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
+    Interactivity, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce,
+    SharedString, Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 
@@ -548,15 +548,21 @@ impl RenderOnce for Button {
                 window.prevent_default();
             })
             .when_some(self.on_click, |this, on_click| {
+                let on_click_kb = on_click.clone();
                 this.on_click(move |event, window, cx| {
-                    // Stop handle any click event when disabled.
-                    // To avoid handle dropdown menu open when button is disabled.
                     if !clickable {
                         cx.stop_propagation();
                         return;
                     }
 
                     (on_click)(event, window, cx);
+                })
+                .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    if clickable && matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        let synth = ClickEvent::default();
+                        (on_click_kb)(&synth, window, cx);
+                    }
                 })
             })
             .when_some(self.on_hover.filter(|_| hoverable), |this, on_hover| {

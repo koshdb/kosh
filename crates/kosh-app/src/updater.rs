@@ -164,6 +164,10 @@ struct FallbackManifest {
     #[serde(default)]
     prerelease: bool,
     #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    sha256: HashMap<String, String>,
+    #[serde(default)]
     artifacts: HashMap<String, Vec<String>>,
 }
 
@@ -379,19 +383,31 @@ impl AutoUpdater {
                     let dl_url = select_manifest_url(&mf.artifacts)
                         .context("No matching platform installer in release manifest")?;
                     let asset_name = dl_url.rsplit('/').next().unwrap_or("kosh-update").to_string();
-                    let expected_sha256 = if let Some(surl) = mf.checksums_url {
-                        fetch_text_with_timeout(&client, &surl)
-                            .await
-                            .ok()
-                            .and_then(|s| lookup_sha256_in_sums(&s, &asset_name))
-                    } else {
-                        None
-                    };
+                    let expected_sha256 = mf
+                        .sha256
+                        .get(&asset_name)
+                        .filter(|h| h.len() == 64)
+                        .cloned()
+                        .or(if let Some(surl) = mf.checksums_url {
+                            fetch_text_with_timeout(&client, &surl)
+                                .await
+                                .ok()
+                                .and_then(|s| lookup_sha256_in_sums(&s, &asset_name))
+                        } else {
+                            None
+                        });
+                    let release_notes = mf
+                        .notes
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| default_release_notes(&mf.version));
                     Some(ReleaseInfo {
                         version: mf.version.clone(),
                         tag_name: mf.tag,
                         title: format!("Kosh v{}", mf.version),
-                        release_notes: default_release_notes(&mf.version),
+                        release_notes,
                         published_at: String::new(),
                         html_url: mf.release_url,
                         prerelease: mf.prerelease,
@@ -566,21 +582,40 @@ fn select_platform_asset(assets: &[GhAsset]) -> Option<&GhAsset> {
     None
 }
 
-fn select_manifest_url(map: &HashMap<String, Vec<String>>) -> Option<String> {
-    let key = if cfg!(target_os = "macos") {
-        "macos"
+fn manifest_candidate_keys() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            &["macos_arm64", "macos"]
+        } else {
+            &["macos_x64", "macos"]
+        }
     } else if cfg!(target_os = "windows") {
-        "windows"
+        if cfg!(target_arch = "aarch64") {
+            &["windows_arm64", "windows"]
+        } else {
+            &["windows_x64", "windows"]
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        &["linux_arm64", "linux"]
     } else {
-        "linux"
-    };
-    let urls = map.get(key)?;
-    for suffix in preferred_asset_suffixes() {
-        if let Some(u) = urls.iter().find(|u| u.ends_with(suffix)) {
-            return Some(u.clone());
+        &["linux_x64", "linux"]
+    }
+}
+
+fn select_manifest_url(map: &HashMap<String, Vec<String>>) -> Option<String> {
+    for key in manifest_candidate_keys() {
+        if let Some(urls) = map.get(*key) {
+            for suffix in preferred_asset_suffixes() {
+                if let Some(u) = urls.iter().find(|u| u.ends_with(suffix)) {
+                    return Some(u.clone());
+                }
+            }
+            if let Some(first) = urls.first() {
+                return Some(first.clone());
+            }
         }
     }
-    urls.first().cloned()
+    None
 }
 
 fn preferred_asset_suffixes() -> Vec<&'static str> {
@@ -611,6 +646,52 @@ fn preferred_asset_suffixes() -> Vec<&'static str> {
     }
 }
 
+fn is_dir_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".kosh_write_probe_{}", std::process::id()));
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn can_replace_macos_bundle(app_bundle: &Path) -> bool {
+    let raw = app_bundle.to_string_lossy();
+    if raw.starts_with("/Volumes/") || raw.contains("/AppTranslocation/") {
+        return false;
+    }
+    let Some(parent) = app_bundle.parent() else {
+        return false;
+    };
+    is_dir_writable(parent) && is_dir_writable(app_bundle)
+}
+
+#[cfg(unix)]
+fn find_extracted_binary(dir: &Path, bin_name: &str) -> Option<PathBuf> {
+    let direct = dir.join(bin_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir()
+                && let Some(found) = find_extracted_binary(&p, bin_name)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
 fn stage_or_apply_update(
     archive_path: &Path,
     staging_dir: &Path,
@@ -633,28 +714,163 @@ fn stage_or_apply_update(
 
         #[cfg(target_os = "macos")]
         {
-            if let Some(new_app) = find_first_app_bundle(&extract_dir)
-                && let Ok(exe) = std::env::current_exe()
-                && let Some(cur_app) = find_enclosing_app_bundle(&exe)
-            {
-                let script_path = staging_dir.join("apply_update.sh");
-                let pid = std::process::id();
-                let script = format!(
-                    "#!/bin/sh\n\
-                     while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-                     rm -rf \"{cur}.prev\" 2>/dev/null || true\n\
-                     mv \"{cur}\" \"{cur}.prev\" && ditto \"{new}\" \"{cur}\" && xattr -cr \"{cur}\" 2>/dev/null || true\n\
-                     rm -rf \"{cur}.prev\" 2>/dev/null || true\n\
-                     open -n \"{cur}\"\n",
-                    cur = cur_app.display(),
-                    new = new_app.display(),
-                );
-                fs::write(&script_path, script)?;
-                let _ = std::process::Command::new("sh")
-                    .arg(&script_path)
-                    .spawn();
-                return Ok((cur_app, true));
+            if let Some(new_app) = find_first_app_bundle(&extract_dir) {
+                if let Ok(exe) = std::env::current_exe()
+                    && let Some(cur_app) = find_enclosing_app_bundle(&exe)
+                    && can_replace_macos_bundle(&cur_app)
+                {
+                    let script_path = staging_dir.join("apply_update.sh");
+                    let log_path = staging_dir.join("apply_update.log");
+                    let pid = std::process::id();
+                    let script = format!(
+                        "#!/bin/sh\n\
+                         exec >\"{log}\" 2>&1\n\
+                         while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+                         rm -rf \"{cur}.prev\" 2>/dev/null || true\n\
+                         if mv \"{cur}\" \"{cur}.prev\" && ditto \"{new}\" \"{cur}\"; then\n\
+                           xattr -cr \"{cur}\" 2>/dev/null || true\n\
+                           rm -rf \"{cur}.prev\" 2>/dev/null || true\n\
+                           open -n \"{cur}\"\n\
+                         else\n\
+                           rm -rf \"{cur}\" 2>/dev/null || true\n\
+                           mv \"{cur}.prev\" \"{cur}\" 2>/dev/null || true\n\
+                           open -n \"{new}\"\n\
+                         fi\n",
+                        log = log_path.display(),
+                        cur = cur_app.display(),
+                        new = new_app.display(),
+                    );
+                    fs::write(&script_path, script)?;
+                    std::process::Command::new("sh")
+                        .arg(&script_path)
+                        .spawn()
+                        .context("Failed launching macOS update swap script")?;
+                    return Ok((cur_app, true));
+                }
+                return Ok((new_app, false));
             }
+            if let Some(new_bin) = find_extracted_binary(&extract_dir, "kosh") {
+                if let Ok(cur_exe) = std::env::current_exe()
+                    && find_enclosing_app_bundle(&cur_exe).is_none()
+                    && let Some(parent) = cur_exe.parent()
+                    && is_dir_writable(parent)
+                {
+                    let script_path = staging_dir.join("apply_update.sh");
+                    let pid = std::process::id();
+                    let script = format!(
+                        "#!/bin/sh\n\
+                         while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+                         chmod +x \"{new}\" && cp -f \"{new}\" \"{cur}.new\" && mv -f \"{cur}.new\" \"{cur}\"\n\
+                         exec \"{cur}\" &\n",
+                        new = new_bin.display(),
+                        cur = cur_exe.display(),
+                    );
+                    fs::write(&script_path, script)?;
+                    std::process::Command::new("sh").arg(&script_path).spawn()?;
+                    return Ok((cur_exe, true));
+                }
+                return Ok((new_bin, false));
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(new_bin) = find_extracted_binary(&extract_dir, "kosh") {
+                if let Ok(cur_exe) = std::env::current_exe()
+                    && let Some(parent) = cur_exe.parent()
+                    && is_dir_writable(parent)
+                {
+                    let script_path = staging_dir.join("apply_update.sh");
+                    let pid = std::process::id();
+                    let script = format!(
+                        "#!/bin/sh\n\
+                         while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+                         chmod +x \"{new}\" && cp -f \"{new}\" \"{cur}.new\" && mv -f \"{cur}.new\" \"{cur}\"\n\
+                         exec \"{cur}\" &\n",
+                        new = new_bin.display(),
+                        cur = cur_exe.display(),
+                    );
+                    fs::write(&script_path, script)?;
+                    std::process::Command::new("sh").arg(&script_path).spawn()?;
+                    return Ok((cur_exe, true));
+                }
+                return Ok((new_bin, false));
+            }
+        }
+
+        return Ok((extract_dir, false));
+    }
+
+    #[cfg(target_os = "windows")]
+    if name.ends_with(".zip") {
+        let extract_dir = staging_dir.join("extracted");
+        let _ = fs::remove_dir_all(&extract_dir);
+        fs::create_dir_all(&extract_dir)?;
+        let ps_cmd = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            archive_path.display().to_string().replace('\'', "''"),
+            extract_dir.display().to_string().replace('\'', "''"),
+        );
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .status()
+            .context("Failed invoking PowerShell Expand-Archive")?;
+        if !status.success() {
+            bail!("Failed extracting Windows update .zip (exit {status})");
+        }
+
+        let candidate_exe = fs::read_dir(&extract_dir)
+            .ok()
+            .and_then(|mut it| {
+                it.find_map(|e| {
+                    let p = e.ok()?.path();
+                    if p.file_name().and_then(|n| n.to_str()) == Some("kosh.exe") {
+                        Some(p)
+                    } else {
+                        let nested = p.join("kosh.exe");
+                        if nested.is_file() { Some(nested) } else { None }
+                    }
+                })
+            })
+            .unwrap_or_else(|| extract_dir.join("kosh.exe"));
+
+        if candidate_exe.is_file()
+            && let Ok(cur_exe) = std::env::current_exe()
+            && let Some(parent) = cur_exe.parent()
+            && is_dir_writable(parent)
+        {
+            let script_path = staging_dir.join("apply_update.cmd");
+            let pid = std::process::id();
+            let script = format!(
+                "@echo off\r\n\
+                 :waitloop\r\n\
+                 tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
+                 if not errorlevel 1 (\r\n\
+                   timeout /T 1 /NOBREAK >NUL\r\n\
+                   goto waitloop\r\n\
+                 )\r\n\
+                 move /Y \"{cur}\" \"{cur}.prev\" >NUL 2>&1\r\n\
+                 copy /Y \"{new}\" \"{cur}\" >NUL\r\n\
+                 if errorlevel 1 (\r\n\
+                   move /Y \"{cur}.prev\" \"{cur}\" >NUL 2>&1\r\n\
+                   start \"\" \"{new}\"\r\n\
+                 ) else (\r\n\
+                   del /F /Q \"{cur}.prev\" >NUL 2>&1\r\n\
+                   start \"\" \"{cur}\"\r\n\
+                 )\r\n",
+                cur = cur_exe.display(),
+                new = candidate_exe.display(),
+            );
+            fs::write(&script_path, script)?;
+            std::process::Command::new("cmd.exe")
+                .args(["/C", &script_path.to_string_lossy()])
+                .spawn()
+                .context("Failed launching Windows update helper")?;
+            return Ok((cur_exe, true));
+        }
+
+        if candidate_exe.is_file() {
+            return Ok((candidate_exe, false));
         }
         return Ok((extract_dir, false));
     }
@@ -669,20 +885,23 @@ fn stage_or_apply_update(
         if let Ok(cur_appimage) = std::env::var("APPIMAGE")
             && !cur_appimage.is_empty()
         {
-            let script_path = staging_dir.join("apply_update.sh");
-            let pid = std::process::id();
-            let script = format!(
-                "#!/bin/sh\n\
-                 while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-                 mv -f \"{new}\" \"{cur}\" && chmod +x \"{cur}\" && exec \"{cur}\" &\n",
-                new = archive_path.display(),
-                cur = cur_appimage,
-            );
-            fs::write(&script_path, script)?;
-            let _ = std::process::Command::new("sh")
-                .arg(&script_path)
-                .spawn();
-            return Ok((PathBuf::from(cur_appimage), true));
+            let cur_path = PathBuf::from(&cur_appimage);
+            if cur_path.parent().is_some_and(is_dir_writable) {
+                let script_path = staging_dir.join("apply_update.sh");
+                let pid = std::process::id();
+                let script = format!(
+                    "#!/bin/sh\n\
+                     while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
+                     mv -f \"{new}\" \"{cur}\" && chmod +x \"{cur}\" && exec \"{cur}\" &\n",
+                    new = archive_path.display(),
+                    cur = cur_appimage,
+                );
+                fs::write(&script_path, script)?;
+                std::process::Command::new("sh")
+                    .arg(&script_path)
+                    .spawn()?;
+                return Ok((cur_path, true));
+            }
         }
     }
 
@@ -714,12 +933,11 @@ fn find_enclosing_app_bundle(exe: &Path) -> Option<PathBuf> {
 pub fn default_release_notes(version: &str) -> String {
     format!(
         "## Kosh v{version}\n\
-         - Migrated workspace to **Kosh** (`https://github.com/koshdb/kosh`) & `https://kosh.cc.cd/`.\n\
-         - Fixed PostgreSQL TLS startup crash (`rustls` explicit provider) & hardened all 11 drivers.\n\
-         - Optimized PostgreSQL, MySQL & MongoDB catalog introspection so remote servers stay fast and light.\n\
-         - Adopted Zed's crisp **IBM Plex Sans** + **Lilex** fonts, low-DPI pixel legibility & UI Zoom (`Cmd/Ctrl + = / -`).\n\
-         - Added native Auto-Updater with live progress & automatic post-update Release Notes.\n\
-         - Added structured Crash Diagnostics & one-click GitHub Issue reporting."
+         - **Unobstructed Top-Layer Focus Ring**: Active panel outline now renders in the top-most dock layer over splitters, tabs, and grids (Crisp 0.5 px+ Retina & 1x visibility on all 4 edges).\n\
+         - **Accessible Modern Controls**: Fixed Slider thumb edge clipping at min/max, added full keyboard Tab/Arrow/Home/End navigation to Sliders, Switches & Buttons, and unified modern rounded pill controls.\n\
+         - **Customize Studio & DataGrid Polish**: Grouped setting cards with plain-English descriptions, grouped segmented DataGrid toolbar clusters with icons & tooltips, and solid opaque pinned `#` column rendering.\n\
+         - **Instant Differentiated Search**: Strictly separated Search Everywhere (`All`), `Quick Open`, `Console Tabs`, and `Panel Tabs` (Dock Panels only), eliminated per-frame disk scans & quadratic DP allocations.\n\
+         - **Hardened Auto-Updater**: Safe macOS DMG/writable bundle verification before relaunch, Windows `.zip` automated swap, per-arch manifest fallback, and manual staged launch actions."
     )
 }
 
@@ -748,5 +966,26 @@ mod tests {
             lookup_sha256_in_sums(sums, "Kosh-0.2.0-beta.1-x86_64.AppImage").as_deref(),
             Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
         );
+    }
+
+    #[test]
+    fn writable_temp_dir_and_manifest_selection_work() {
+        let dir = std::env::temp_dir();
+        assert!(is_dir_writable(&dir));
+
+        let mut map = HashMap::new();
+        map.insert(
+            "macos".to_string(),
+            vec!["https://example.com/Kosh-0.2.0-macos-universal.tar.gz".to_string()],
+        );
+        map.insert(
+            "windows".to_string(),
+            vec!["https://example.com/Kosh-0.2.0-x86_64-windows.zip".to_string()],
+        );
+        map.insert(
+            "linux".to_string(),
+            vec!["https://example.com/Kosh-0.2.0-x86_64.AppImage".to_string()],
+        );
+        assert!(select_manifest_url(&map).is_some());
     }
 }

@@ -183,6 +183,12 @@ fn with_opacity(mut c: Hsla, opacity: f32) -> Hsla {
     c
 }
 
+#[inline]
+fn solid_bg(mut c: Hsla) -> Hsla {
+    c.a = 1.0;
+    c
+}
+
 impl ResolvedKoshTheme {
     pub fn from_spec_with_opacity(spec: KoshThemeSpec, bg_opacity: f32) -> Self {
         let base_alpha = bg_opacity.clamp(0.0, 1.0);
@@ -201,9 +207,9 @@ impl ResolvedKoshTheme {
             bg_surface: with_opacity(hex_hsla(&spec.bg_surface), surface_alpha),
             bg_elevated: with_opacity(hex_hsla(&spec.bg_elevated), elevated_alpha),
             bg_header: with_opacity(hex_hsla(&spec.bg_header), bar_alpha),
-            bg_modal: with_opacity(hex_hsla(&spec.bg_elevated), 0.985),
-            bg_popover: with_opacity(hex_hsla(&spec.bg_elevated), 0.99),
-            bg_sticky: with_opacity(hex_hsla(&spec.bg_header), 1.0),
+            bg_modal: solid_bg(hex_hsla(&spec.bg_elevated)),
+            bg_popover: solid_bg(hex_hsla(&spec.bg_elevated)),
+            bg_sticky: solid_bg(hex_hsla(&spec.bg_header)),
             bg_row_alt: with_opacity(hex_hsla(&spec.bg_row_alt), base_alpha),
             border: hex_hsla(&spec.border),
             accent: hex_hsla(&spec.accent),

@@ -1578,10 +1578,8 @@ impl Render for TabPanel {
         let panel_gap = cx.theme().panel_gap;
         let panel_radius = cx.theme().panel_radius;
         let border_col = cx.theme().border;
-        let show_focus = cx.theme().show_focus_indicator;
-        let focus_w = cx.theme().focus_border_width;
-        let primary_col = cx.theme().primary;
         let is_focused = self.is_panel_focused(window, cx);
+        let contains_kb_focus = self.focus_handle(cx).contains_focused(window, cx);
         let drop_group: SharedString =
             format!("tp-drop-{}", cx.entity().entity_id().as_u64()).into();
 
@@ -1631,13 +1629,19 @@ impl Render for TabPanel {
                 gpui::canvas(
                     move |bounds, _, cx| {
                         tp_bounds_view.update(cx, |tp, _| tp.last_bounds = Some(bounds));
-                        if is_focused && !panel_collapsed {
+                        if (is_focused || contains_kb_focus) && !panel_collapsed {
                             let mut region = cx
                                 .try_global::<super::FocusedPanelRegion>()
                                 .copied()
                                 .unwrap_or_default();
-                            region.focused_panel_bounds = Some(bounds);
-                            cx.set_global(region);
+                            if contains_kb_focus || !region.focused_via_keyboard {
+                                region.focused_panel_bounds = Some(bounds);
+                                region.focused_panel_radius = panel_radius;
+                                if contains_kb_focus {
+                                    region.focused_via_keyboard = true;
+                                }
+                                cx.set_global(region);
+                            }
                         }
                     },
                     |_, _, _, _| {},
@@ -1661,22 +1665,6 @@ impl Render for TabPanel {
                         .rounded(panel_radius)
                         .border_1()
                         .border_color(border_col),
-                )
-            })
-            .when(show_focus && is_focused && !self.collapsed && focus_w > px(0.), |this| {
-                this.child(
-                    div()
-                        .top_0()
-                        .right_0()
-                        .bottom_0()
-                        .left_0()
-                        .absolute()
-                        .rounded(panel_radius)
-                        .border_t(focus_w)
-                        .border_r(focus_w)
-                        .border_b(focus_w)
-                        .border_l(focus_w)
-                        .border_color(primary_col.opacity(0.75)),
                 )
             })
     }

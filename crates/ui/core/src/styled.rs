@@ -159,7 +159,12 @@ pub trait StyledExt: Styled + Sized {
     /// Render a border with a width of 1px, color ring color
     #[inline]
     fn focused_border(self, cx: &App) -> Self {
-        self.border_1().border_color(cx.theme().ring)
+        let col = if cx.theme().ring.a > 0.1 {
+            cx.theme().ring
+        } else {
+            cx.theme().primary
+        };
+        self.border_1().border_color(col)
     }
 
     font_weight!(font_thin, THIN);
@@ -609,6 +614,13 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
 
         let inset = RING_BORDER_WIDTH + margins;
 
+        let scale = window.scale_factor().max(1.0);
+        let ring_w = cx
+            .theme()
+            .focus_border_width
+            .max(px(1.5))
+            .max(px(1.0 / scale));
+
         self.child(
             div()
                 .flex_none()
@@ -617,8 +629,8 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
                 .left(-(inset + border_widths.left))
                 .right(-(inset + border_widths.right))
                 .bottom(-(inset + border_widths.bottom))
-                .border(RING_BORDER_WIDTH)
-                .border_color(cx.theme().ring.alpha(0.2))
+                .border(ring_w)
+                .border_color(cx.theme().primary.alpha(0.85))
                 .refine_style(&inner_style),
         )
     }

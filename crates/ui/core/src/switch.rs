@@ -1,9 +1,10 @@
 use crate::{
-    h_flex, text::Text, tooltip::Tooltip, ActiveTheme, Disableable, Side, Sizable, Size, StyledExt,
+    h_flex, text::Text, tooltip::Tooltip, ActiveTheme, Disableable, FocusableExt as _, Side,
+    Sizable, Size, StyledExt,
 };
 use gpui::{
     div, prelude::FluentBuilder as _, px, Animation, AnimationExt as _, App, ElementId,
-    InteractiveElement, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
 use std::{rc::Rc, time::Duration};
@@ -92,6 +93,11 @@ impl RenderOnce for Switch {
         let checked = self.checked;
         let on_click = self.on_click.clone();
         let toggle_state = window.use_keyed_state(self.id.clone(), cx, |_, _| checked);
+        let focus_handle = window
+            .use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let is_focused = focus_handle.is_focused(window);
 
         let (bg, toggle_bg) = match checked {
             true => (cx.theme().primary, cx.theme().switch_thumb),
@@ -108,41 +114,52 @@ impl RenderOnce for Switch {
         };
 
         let (bg_width, bg_height) = match self.size {
-            Size::XSmall | Size::Small => (px(28.), px(16.)),
-            _ => (px(36.), px(20.)),
+            Size::XSmall | Size::Small => (px(32.), px(18.)),
+            _ => (px(40.), px(22.)),
         };
         let bar_width = match self.size {
             Size::XSmall | Size::Small => px(12.),
             _ => px(16.),
         };
-        let inset = px(2.);
-        let radius = if cx.theme().radius <= px(0.1) {
-            px(0.)
-        } else if cx.theme().radius >= px(4.) {
-            bg_height
-        } else {
-            cx.theme().radius * 2.
-        };
+        let inset = px(3.);
+        let pill_radius = px(999.);
 
         div().refine_style(&self.style).child(
             h_flex()
                 .id(self.id.clone())
-                .gap_1p5()
+                .when(!self.disabled, |this| {
+                    this.track_focus(&focus_handle.clone().tab_stop(true))
+                })
+                .gap_2()
                 .items_center()
                 .when(!self.disabled, |this| this.cursor_pointer())
                 .when(self.label_side.is_left(), |this| this.flex_row_reverse())
                 .child(
                     // Switch Bar
                     div()
-                        .id(self.id.clone())
+                        .id((self.id.clone(), "track"))
                         .w(bg_width)
                         .h(bg_height)
-                        .rounded(radius)
+                        .rounded(pill_radius)
                         .flex()
                         .items_center()
-                        .border(inset)
-                        .border_color(cx.theme().transparent)
+                        .border_1()
+                        .border_color(if checked {
+                            cx.theme().primary.opacity(0.6)
+                        } else {
+                            cx.theme().border
+                        })
                         .bg(bg)
+                        .when(!self.disabled, |this| {
+                            this.hover(|s| {
+                                s.bg(if checked {
+                                    cx.theme().primary.opacity(0.9)
+                                } else {
+                                    cx.theme().border.opacity(0.45)
+                                })
+                            })
+                        })
+                        .focus_ring(is_focused, px(1.5), window, cx)
                         .when_some(self.tooltip.clone(), |this, tooltip| {
                             this.tooltip(move |window, cx| {
                                 Tooltip::new(tooltip.clone()).build(window, cx)
@@ -151,9 +168,10 @@ impl RenderOnce for Switch {
                         .child(
                             // Switch Toggle
                             div()
-                                .rounded(radius)
+                                .ml(inset - px(1.))
+                                .rounded(pill_radius)
                                 .bg(toggle_bg)
-                                .shadow_md()
+                                .shadow_sm()
                                 .size(bar_width)
                                 .map(|this| {
                                     let prev_checked = toggle_state.read(cx);
@@ -211,10 +229,21 @@ impl RenderOnce for Switch {
                         .filter(|_| !self.disabled),
                     |this, on_click| {
                         let toggle_state = toggle_state.clone();
+                        let fh_mouse = focus_handle.clone();
+                        let oc_key = on_click.clone();
+                        let ts_key = toggle_state.clone();
                         this.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
+                            window.focus(&fh_mouse);
                             _ = toggle_state.update(cx, |this, _| *this = checked);
                             on_click(&!checked, window, cx);
+                        })
+                        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                                cx.stop_propagation();
+                                _ = ts_key.update(cx, |this, _| *this = checked);
+                                oc_key(&!checked, window, cx);
+                            }
                         })
                     },
                 ),

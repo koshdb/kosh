@@ -1,5 +1,5 @@
 use gpui::{
-    App, AppContext, Context, Corner, Entity, EntityId, FocusHandle, Focusable,
+    App, AppContext, Context, Corner, Div, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollHandle, ScrollWheelEvent,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored,
@@ -27,7 +27,7 @@ use kosh_extensions::{
     SHORTCUT_DESCRIPTORS, ShortcutCategory, UiPreferences, canonical_from_event_with_ctrl,
 };
 use kosh_ui::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Size, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Size, TitleBar,
     button::{Button, ButtonVariants as _},
     command_palette::{PaletteEntry, fuzzy_match_score, fuzzy_matches, score_palette_match, shortcut_badge},
     Placement,
@@ -120,6 +120,7 @@ struct CachedTablePage {
 enum SearchMode {
     Everything,
     QuickOpen,
+    ConsoleTabs,
     PanelTabs,
 }
 
@@ -287,6 +288,9 @@ pub struct KoshWorkspace {
     search_input: Entity<InputState>,
     search_scroll: ScrollHandle,
     search_selected_idx: usize,
+    cached_workspace_files: Vec<PathBuf>,
+    cached_workspace_files_at: Option<std::time::Instant>,
+    cached_search_results: Vec<SearchCandidate>,
     show_hidden_connections: bool,
     hovered_connection_id: Option<Uuid>,
     show_shortcuts_modal: bool,
@@ -552,10 +556,11 @@ impl KoshWorkspace {
         let mut subs = Vec::new();
         subs.push(cx.subscribe(&explorer_filter, |_, _, _: &InputEvent, cx| cx.notify()));
         subs.push(cx.subscribe(&font_filter_input, |_, _, _: &InputEvent, cx| cx.notify()));
-        subs.push(cx.subscribe(&search_input, |this, _, ev: &InputEvent, cx| {
+        subs.push(cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_selected_idx = 0;
                 this.search_scroll.set_offset(Point::default());
+                this.refresh_search_results(cx);
                 cx.notify();
             }
         }));
@@ -793,6 +798,9 @@ impl KoshWorkspace {
             search_input,
             search_scroll: ScrollHandle::new(),
             search_selected_idx: 0,
+            cached_workspace_files: Vec::new(),
+            cached_workspace_files_at: None,
+            cached_search_results: Vec::new(),
             show_hidden_connections: false,
             hovered_connection_id: None,
             show_shortcuts_modal: false,
@@ -2477,6 +2485,15 @@ impl KoshWorkspace {
         cx.notify();
     }
 
+    fn search_placeholder_for_mode(mode: SearchMode) -> &'static str {
+        match mode {
+            SearchMode::Everything => "Search commands, tables, console tabs, themes, dock panels...",
+            SearchMode::QuickOpen => "Filter database tables, collections, views, routines, files...",
+            SearchMode::ConsoleTabs => "Filter open query & table console tabs...",
+            SearchMode::PanelTabs => "Filter dock panels (Explorer, Console, Data Grid, Inspector, DDL, Themes, Tools)...",
+        }
+    }
+
     fn open_search_with_mode(
         &mut self,
         mode: SearchMode,
@@ -2486,15 +2503,39 @@ impl KoshWorkspace {
         if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
             self.previous_focus = window.focused(cx);
         }
+        let was_open = self.show_search_everywhere;
         self.show_search_everywhere = true;
         self.search_mode = mode;
         self.search_selected_idx = 0;
         self.search_scroll.set_offset(Point::default());
+
+        if matches!(mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            let needs_scan = self
+                .cached_workspace_files_at
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(12));
+            if needs_scan {
+                self.cached_workspace_files = self.scan_workspace_files();
+                self.cached_workspace_files_at = Some(std::time::Instant::now());
+            }
+        }
+
+        let placeholder = Self::search_placeholder_for_mode(mode);
         self.search_input.update(cx, |inp, cx| {
-            inp.set_value("", window, cx);
+            inp.set_placeholder(placeholder, window, cx);
+            if !was_open {
+                inp.set_value("", window, cx);
+            }
             inp.focus(window, cx);
         });
+        self.refresh_search_results(cx);
         cx.notify();
+    }
+
+    fn refresh_search_results(&mut self, cx: &App) {
+        self.cached_search_results = self.search_candidates(cx);
+        if self.search_selected_idx >= self.cached_search_results.len() {
+            self.search_selected_idx = self.cached_search_results.len().saturating_sub(1);
+        }
     }
 
     fn scan_workspace_files(&self) -> Vec<PathBuf> {
@@ -2539,21 +2580,40 @@ impl KoshWorkspace {
         let query = self.search_input.read(cx).value().to_string();
         let mut all = Vec::new();
 
-        // SQL Console tabs (reversed so latest duplicates rank first and track exact position)
-        if matches!(
-            self.search_mode,
-            SearchMode::QuickOpen | SearchMode::PanelTabs | SearchMode::Everything
-        ) {
+        // 1. Open SQL / Query Console Tabs (ConsoleTabs & Everything ONLY — never mixed into PanelTabs)
+        if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything) {
             for (ix, tab) in self.tabs.iter().enumerate().rev() {
+                let conn_label = tab
+                    .connection_id
+                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Detached");
+                let active_tag = if ix == self.active_tab_idx {
+                    " · Active"
+                } else {
+                    ""
+                };
                 let sub = match &tab.table_context {
-                    Some((_, Some(sc), tn)) => format!("SQL Tab #{} · {}.{} ({})", ix + 1, sc, tn, tab.engine.short_badge()),
-                    Some((_, None, tn)) => format!("SQL Tab #{} · {} ({})", ix + 1, tn, tab.engine.short_badge()),
-                    None => format!("SQL Tab #{} · {}", ix + 1, tab.engine.short_badge()),
+                    Some((_, Some(sc), tn)) => format!(
+                        "Tab #{idx} · {conn_label} · {sc}.{tn} ({badge}){active_tag}",
+                        idx = ix + 1,
+                        badge = tab.engine.short_badge(),
+                    ),
+                    Some((_, None, tn)) => format!(
+                        "Tab #{idx} · {conn_label} · {tn} ({badge}){active_tag}",
+                        idx = ix + 1,
+                        badge = tab.engine.short_badge(),
+                    ),
+                    None => format!(
+                        "Tab #{idx} · {conn_label} · {badge}{active_tag}",
+                        idx = ix + 1,
+                        badge = tab.engine.short_badge(),
+                    ),
                 };
                 all.push(SearchCandidate {
                     entry: PaletteEntry::new(
                         format!("sqltab-{}-{}", ix, tab.id),
-                        "SQL Tab",
+                        "Console Tab",
                         tab.title.clone(),
                         sub,
                     ),
@@ -2562,26 +2622,30 @@ impl KoshWorkspace {
             }
         }
 
-        // Dock Panel Tabs (Cmd+Shift+P searches across all panel groups & latest duplicate positions)
+        // 2. Dock Panel Tabs (PanelTabs & Everything ONLY — strictly Dock Panels, never SQL Console tabs)
         if matches!(self.search_mode, SearchMode::PanelTabs | SearchMode::Everything) {
-            let panel_tabs = self.dock_area.read(cx).all_panel_tab_ids(cx);
-            for (pid, group_ix, tab_ix, pname) in panel_tabs.into_iter().rev() {
+            let panel_tabs = self.dock_area.read(cx).all_panel_tab_locations(cx);
+            for (pid, dock_label, group_ix, tab_ix, pname, is_active) in panel_tabs.into_iter().rev() {
                 let label = crate::panels::WorkspaceSection::from_panel_id_name(&pname)
                     .map(|sec| self.panel_dynamic_title(sec, cx))
                     .unwrap_or_else(|| pname.clone());
+                let status_str = if is_active { " · Active" } else { "" };
                 all.push(SearchCandidate {
                     entry: PaletteEntry::new(
                         format!("pan-{group_ix}-{tab_ix}-{pname}"),
-                        "Panel Tab",
+                        "Dock Panel",
                         label,
-                        format!("Dock #{group} · Position #{pos} ({pname})", group = group_ix + 1, pos = tab_ix + 1),
+                        format!(
+                            "{dock_label} · Tab #{pos}{status_str} ({pname})",
+                            pos = tab_ix + 1
+                        ),
                     ),
                     action: SearchAction::ActivatePanelTab(pid, tab_ix, pname),
                 });
             }
         }
 
-        // Tables & Views (Cmd+P & Cmd+K)
+        // 3. Tables, Collections, Views & Routines (QuickOpen & Everything)
         if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
             for prof in &self.profiles {
                 if let Some(cat) = self.catalogs.get(&prof.id) {
@@ -2604,37 +2668,33 @@ impl KoshWorkspace {
                             action: SearchAction::OpenTable(prof.id, t.clone()),
                         });
                     }
-                    if self.search_mode == SearchMode::Everything {
-                        for (schema, r) in cat.all_routines() {
-                            all.push(SearchCandidate {
-                                entry: PaletteEntry::new(
-                                    format!("rtn-{}-{}", prof.id, r.name),
-                                    "Routine",
-                                    r.name.clone(),
-                                    format!("{} · {schema} · {}", prof.name, r.kind.label()),
-                                ),
-                                action: SearchAction::OpenRoutine(prof.id, r.clone()),
-                            });
-                        }
+                    for (schema, r) in cat.all_routines() {
+                        all.push(SearchCandidate {
+                            entry: PaletteEntry::new(
+                                format!("rtn-{}-{}", prof.id, r.name),
+                                "Routine",
+                                r.name.clone(),
+                                format!("{} · {schema} · {}", prof.name, r.kind.label()),
+                            ),
+                            action: SearchAction::OpenRoutine(prof.id, r.clone()),
+                        });
                     }
                 }
-                if self.search_mode == SearchMode::Everything {
-                    all.push(SearchCandidate {
-                        entry: PaletteEntry::new(
-                            format!("conn-{}", prof.id),
-                            "Connection",
-                            prof.name.clone(),
-                            format!("{} · {}", prof.engine.display_name(), prof.environment.label()),
-                        ),
-                        action: SearchAction::ConnectProfile(prof.id),
-                    });
-                }
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("conn-{}", prof.id),
+                        "Connection",
+                        prof.name.clone(),
+                        format!("{} · {}", prof.engine.display_name(), prof.environment.label()),
+                    ),
+                    action: SearchAction::ConnectProfile(prof.id),
+                });
             }
         }
 
-        // Files (Cmd+P)
+        // 4. Cached Workspace Files (QuickOpen)
         if self.search_mode == SearchMode::QuickOpen {
-            for path in self.scan_workspace_files() {
+            for path in &self.cached_workspace_files {
                 let title = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -2643,7 +2703,7 @@ impl KoshWorkspace {
                 let sub = path.display().to_string();
                 all.push(SearchCandidate {
                     entry: PaletteEntry::new(format!("file-{}", sub), "File", title, sub),
-                    action: SearchAction::OpenFile(path),
+                    action: SearchAction::OpenFile(path.clone()),
                 });
             }
         }
@@ -3269,7 +3329,7 @@ impl KoshWorkspace {
             if self.show_search_everywhere {
                 match key {
                     "down" => {
-                        let count = self.search_candidates(cx).len();
+                        let count = self.cached_search_results.len();
                         if count > 0 {
                             self.search_selected_idx = (self.search_selected_idx + 1).min(count - 1);
                             self.search_scroll.scroll_to_item(self.search_selected_idx);
@@ -3285,9 +3345,24 @@ impl KoshWorkspace {
                         cx.stop_propagation();
                         return;
                     }
+                    "tab" => {
+                        let reverse = ev.keystroke.modifiers.shift;
+                        let next_mode = match (self.search_mode, reverse) {
+                            (SearchMode::Everything, false) => SearchMode::QuickOpen,
+                            (SearchMode::QuickOpen, false) => SearchMode::ConsoleTabs,
+                            (SearchMode::ConsoleTabs, false) => SearchMode::PanelTabs,
+                            (SearchMode::PanelTabs, false) => SearchMode::Everything,
+                            (SearchMode::Everything, true) => SearchMode::PanelTabs,
+                            (SearchMode::PanelTabs, true) => SearchMode::ConsoleTabs,
+                            (SearchMode::ConsoleTabs, true) => SearchMode::QuickOpen,
+                            (SearchMode::QuickOpen, true) => SearchMode::Everything,
+                        };
+                        self.open_search_with_mode(next_mode, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     "enter" => {
-                        let list = self.search_candidates(cx);
-                        if let Some(item) = list.get(self.search_selected_idx).cloned() {
+                        if let Some(item) = self.cached_search_results.get(self.search_selected_idx).cloned() {
                             self.execute_search_action(item.action, window, cx);
                         }
                         cx.stop_propagation();
@@ -4515,20 +4590,24 @@ impl Render for KoshWorkspace {
                                 .id("tb-search-everywhere")
                                 .flex_1()
                                 .min_w(px(140.0))
-                                .max_w(px(340.0))
-                                .h(px(23.0))
+                                .max_w(px(360.0))
+                                .h(px(24.0))
                                 .px_2()
                                 .gap_1p5()
                                 .items_center()
                                 .justify_between()
                                 .rounded(r_md(cx))
-                                .bg(theme.bg_base.opacity(0.75))
+                                .bg(theme.bg_base.opacity(0.78))
                                 .border_1()
-                                .border_color(theme.border.opacity(0.85))
-                                .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.8)))
+                                .border_color(theme.border.opacity(0.9))
+                                .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.85)))
                                 .cursor_pointer()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Search Everywhere (⌘K) · Quick Open (⌘P) · Switch Panels (⇧⌘P)")
+                                        .build(window, cx)
+                                })
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_search_with_mode(SearchMode::QuickOpen, window, cx);
+                                    this.open_search_with_mode(SearchMode::Everything, window, cx);
                                 }))
                                 .child(
                                     h_flex()
@@ -4551,7 +4630,7 @@ impl Render for KoshWorkspace {
                                                 .text_size(rems(0.82))
                                                 .truncate()
                                                 .text_color(theme.text_muted)
-                                                .child("Quick Open tables, tabs, commands..."),
+                                                .child("Search commands, tables, tabs..."),
                                         ),
                                 )
                                 .child(
@@ -4570,7 +4649,7 @@ impl Render for KoshWorkspace {
                                         .whitespace_nowrap()
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .text_color(theme.text_secondary)
-                                        .child(shortcut_label(cx, "quick_open")),
+                                        .child(shortcut_label(cx, "search_everywhere")),
                                 ),
                         )
                         .child(
@@ -5240,7 +5319,18 @@ impl KoshWorkspace {
                     .border_b_1()
                     .border_color(theme.border)
                     .bg(gpui::transparent_black())
-                    .child(div().flex_1().child(Input::new(&self.explorer_filter).with_size(Size::XSmall).bordered(false)))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.explorer_filter)
+                                .with_size(Size::XSmall)
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(px(12.0))
+                                        .text_color(theme.text_muted),
+                                )
+                                .cleanable(true),
+                        ),
+                    )
                     .when(hidden_count > 0, |row| {
                         row.child(
                             Button::new("exp-hidden-toggle")
@@ -7877,11 +7967,11 @@ impl KoshWorkspace {
                     .gap_1()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(self.subtab_button("ct-app", "Layout & Sizes", self.customize_tab == CustomizeTab::Appearance, cx.listener(|this, _, _, cx| {
+                    .child(self.subtab_button("ct-app", "Appearance", self.customize_tab == CustomizeTab::Appearance, cx.listener(|this, _, _, cx| {
                         this.customize_tab = CustomizeTab::Appearance;
                         cx.notify();
                     })))
-                    .child(self.subtab_button("ct-grid", "Grid & Types", self.customize_tab == CustomizeTab::DataGrid, cx.listener(|this, _, _, cx| {
+                    .child(self.subtab_button("ct-grid", "Grid", self.customize_tab == CustomizeTab::DataGrid, cx.listener(|this, _, _, cx| {
                         this.customize_tab = CustomizeTab::DataGrid;
                         cx.notify();
                     })))
@@ -7904,128 +7994,206 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .p_3()
+                    .p_2p5()
                     .pb_6()
                     .gap_2p5()
-                    .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("WORKSPACE LAYOUT PRESETS"))
-                    .child(
-                        h_flex().flex_wrap().gap_1().children(
-                            [
-                                ("datagrip-studio", "DataGrip Studio"),
-                                ("vscode-minimal", "VS Code Minimal"),
-                                ("side-by-side", "Side-by-Side"),
-                                ("dba-split", "DBA Focus"),
-                            ]
-                            .into_iter()
-                            .map(|(id, label)| {
-                                let active = self.prefs.layout_preset == id;
-                                let pid = id.to_string();
-                                let btn = Button::new(SharedString::from(format!("lay-pick-{id}")))
-                                    .with_size(Size::XSmall)
-                                    .label(label);
-                                (if active { btn.primary() } else { btn.ghost() }).on_click(cx.listener(
-                                    move |this, _, window, cx| this.switch_layout_preset(&pid, window, cx),
-                                ))
-                            }),
-                        ),
-                    )
-                    .child(div().pt_1().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("GEOMETRY, ROUNDING & PANEL GAPS"))
-                    .child(self.slider_row("UI Font Size", format!("{:.1} px", self.prefs.ui_font_size), &self.ui_font_size_slider, theme))
-                    .child(self.slider_row("UI Scale (Zoom · Cmd/Ctrl +/-)", format!("{:.0}%", self.prefs.ui_scale * 100.0), &self.ui_scale_slider, theme))
-                    .child(self.slider_row("Code & Grid Font", format!("{:.1} px", self.prefs.editor_font_size), &self.font_size_slider, theme))
-                    .child(self.slider_row("Corner Rounding", format!("{:.0} px", self.prefs.border_radius), &self.radius_slider, theme))
-                    .child(self.slider_row("Panel Gap", format!("{:.0} px", self.prefs.panel_gap), &self.panel_gap_slider, theme))
-                    .child(self.slider_row(
-                        "Window Opacity",
-                        format!("{:.0}%", self.prefs.background_opacity * 100.0),
-                        &self.opacity_slider,
+                    .child(self.setting_card(
+                        "Workspace Layout",
+                        "Arrange docked Explorer, Editor, Grid, and Inspector panels in one click.",
                         theme,
-                    ))
-                    .child(self.slider_row(
-                        "Backdrop Blur",
-                        format!("{:.0} px", self.prefs.window_blur_radius),
-                        &self.blur_slider,
-                        theme,
-                    ))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.text_primary)
-                                    .child("Window Backdrop Mode"),
-                            )
-                            .child(
+                        cx,
+                        |card| {
+                            card.child(
                                 h_flex().flex_wrap().gap_1().children(
                                     [
-                                        ("opaque", "Opaque"),
-                                        ("transparent", "Transparent + Blur"),
-                                        ("vibrant", "macOS Vibrancy"),
+                                        ("datagrip-studio", "DataGrip Studio"),
+                                        ("vscode-minimal", "VS Code Minimal"),
+                                        ("side-by-side", "Side-by-Side"),
+                                        ("dba-split", "DBA Focus"),
                                     ]
                                     .into_iter()
-                                    .map(|(mode, label)| {
-                                        let active = self.prefs.window_backdrop == mode;
-                                        let mode_s = mode.to_string();
-                                        let btn = Button::new(SharedString::from(format!("bd-mode-{mode}")))
+                                    .map(|(id, label)| {
+                                        let active = self.prefs.layout_preset == id;
+                                        let pid = id.to_string();
+                                        let btn = Button::new(SharedString::from(format!("lay-pick-{id}")))
+                                            .compact()
                                             .with_size(Size::XSmall)
                                             .label(label);
-                                        (if active { btn.primary() } else { btn.ghost() }).on_click(
+                                        (if active { btn.primary() } else { btn.outline() }).on_click(
                                             cx.listener(move |this, _, window, cx| {
-                                                this.prefs.window_backdrop = mode_s.clone();
-                                                if mode_s == "opaque" {
-                                                    this.prefs.background_opacity = 1.0;
-                                                    this.prefs.window_blur_radius = 0.0;
-                                                    this.opacity_slider
-                                                        .update(cx, |s, cx| s.set_value(1.0, window, cx));
-                                                    this.blur_slider
-                                                        .update(cx, |s, cx| s.set_value(0.0, window, cx));
-                                                } else {
-                                                    if this.prefs.background_opacity > 0.96 {
-                                                        this.prefs.background_opacity = 0.78;
-                                                        this.opacity_slider
-                                                            .update(cx, |s, cx| s.set_value(0.78, window, cx));
-                                                    }
-                                                    if this.prefs.window_blur_radius < 1.0 {
-                                                        this.prefs.window_blur_radius = 28.0;
-                                                        this.blur_slider
-                                                            .update(cx, |s, cx| s.set_value(28.0, window, cx));
-                                                    }
-                                                }
-                                                this.needs_backdrop_sync = true;
-                                                this.apply_preferences(cx);
+                                                this.switch_layout_preset(&pid, window, cx)
                                             }),
                                         )
                                     }),
                                 ),
-                            ),
-                    )
-                    .child(self.slider_row("Focus Ring Width", format!("{:.1} px", self.prefs.focus_border_width), &self.focus_width_slider, theme))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("Active Panel & Tab Focus Indicator"))
-                            .child(Switch::new("sw-focus-ind").with_size(Size::Small).checked(self.prefs.show_focus_indicator).on_click(
+                            )
+                        },
+                    ))
+                    .child(self.setting_card(
+                        "Typography & Scaling",
+                        "Adjust interface size, full-window zoom, and SQL/grid readability.",
+                        theme,
+                        cx,
+                        |card| {
+                            card.child(self.slider_row(
+                                "UI Font Size",
+                                "Controls sidebars, tabs, menus, and setting labels",
+                                format!("{:.1} px", self.prefs.ui_font_size),
+                                &self.ui_font_size_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.slider_row(
+                                "UI Scale (Zoom · ⌘/Ctrl + / -)",
+                                "Global DPI scaling across every pane and toolbar",
+                                format!("{:.0}%", self.prefs.ui_scale * 100.0),
+                                &self.ui_scale_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.slider_row(
+                                "Code & Grid Font",
+                                "Monospace size for SQL console and table cells",
+                                format!("{:.1} px", self.prefs.editor_font_size),
+                                &self.font_size_slider,
+                                theme,
+                                cx,
+                            ))
+                        },
+                    ))
+                    .child(self.setting_card(
+                        "Surfaces, Geometry & Backdrop",
+                        "Shape panel corners, spacing between docks, and background translucency.",
+                        theme,
+                        cx,
+                        |card| {
+                            card.child(self.slider_row(
+                                "Corner Rounding",
+                                "Radius for buttons, inputs, tabs, and docked cards (0 px = square)",
+                                format!("{:.0} px", self.prefs.border_radius),
+                                &self.radius_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.slider_row(
+                                "Panel Gap",
+                                "Spacing gutter separating docked panels",
+                                format!("{:.0} px", self.prefs.panel_gap),
+                                &self.panel_gap_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .pt_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme.text_primary)
+                                            .child("Window Backdrop Mode"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(rems(0.74))
+                                            .text_color(theme.text_muted)
+                                            .child("Switch between solid opaque panels, blurred frost, or native OS vibrancy."),
+                                    )
+                                    .child(
+                                        h_flex().flex_wrap().gap_1().children(
+                                            [
+                                                ("opaque", "Opaque"),
+                                                ("transparent", "Transparent + Blur"),
+                                                ("vibrant", "macOS Vibrancy"),
+                                            ]
+                                            .into_iter()
+                                            .map(|(mode, label)| {
+                                                let active = self.prefs.window_backdrop == mode;
+                                                let mode_s = mode.to_string();
+                                                let btn = Button::new(SharedString::from(format!("bd-mode-{mode}")))
+                                                    .compact()
+                                                    .with_size(Size::XSmall)
+                                                    .label(label);
+                                                (if active { btn.primary() } else { btn.outline() }).on_click(
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.prefs.window_backdrop = mode_s.clone();
+                                                        if mode_s == "opaque" {
+                                                            this.prefs.background_opacity = 1.0;
+                                                            this.prefs.window_blur_radius = 0.0;
+                                                            this.opacity_slider
+                                                                .update(cx, |s, cx| s.set_value(1.0, window, cx));
+                                                            this.blur_slider
+                                                                .update(cx, |s, cx| s.set_value(0.0, window, cx));
+                                                        } else {
+                                                            if this.prefs.background_opacity > 0.96 {
+                                                                this.prefs.background_opacity = 0.78;
+                                                                this.opacity_slider
+                                                                    .update(cx, |s, cx| s.set_value(0.78, window, cx));
+                                                            }
+                                                            if this.prefs.window_blur_radius < 1.0 {
+                                                                this.prefs.window_blur_radius = 28.0;
+                                                                this.blur_slider
+                                                                    .update(cx, |s, cx| s.set_value(28.0, window, cx));
+                                                            }
+                                                        }
+                                                        this.needs_backdrop_sync = true;
+                                                        this.apply_preferences(cx);
+                                                    }),
+                                                )
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(self.slider_row(
+                                "Window Opacity",
+                                "Panel surface opacity (100% = fully opaque; lower reveals wallpaper)",
+                                format!("{:.0}%", self.prefs.background_opacity * 100.0),
+                                &self.opacity_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.slider_row(
+                                "Backdrop Blur",
+                                "OS compositor blur intensity behind translucent windows",
+                                format!("{:.0} px", self.prefs.window_blur_radius),
+                                &self.blur_slider,
+                                theme,
+                                cx,
+                            ))
+                        },
+                    ))
+                    .child(self.setting_card(
+                        "Focus & Navigation Clarity",
+                        "Highlight the active panel cleanly on top of all splitters and tabs.",
+                        theme,
+                        cx,
+                        |card| {
+                            card.child(self.slider_row(
+                                "Focus Ring Width",
+                                "Top-layer active outline width (use arrow keys or drag)",
+                                format!("{:.1} px", self.prefs.focus_border_width),
+                                &self.focus_width_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-focus-ind",
+                                "Active Panel & Tab Focus Indicator",
+                                "Draw unobstructed outline around whichever dock panel has focus",
+                                self.prefs.show_focus_indicator,
+                                theme,
                                 cx.listener(|this, checked, _, cx| {
                                     this.prefs.show_focus_indicator = *checked;
                                     this.apply_preferences(cx);
                                 }),
-                            )),
-                    )
-                    .child(self.slider_row("Query Timeout", format!("{} s", self.prefs.query_timeout_secs), &self.timeout_slider, theme))
-                    .child(self.slider_row(
-                        "History Retain Limit",
-                        format!("{} queries", self.prefs.max_history_entries),
-                        &self.history_limit_slider,
-                        theme,
-                    ))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("Complete Details Explorer Tree"))
-                            .child(Switch::new("sw-explorer-detailed").with_size(Size::Small).checked(self.prefs.explorer_detailed).on_click(
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-explorer-detailed",
+                                "Complete Details Explorer Tree",
+                                "Show full Catalog -> Schema -> Tables -> Columns & Indexes hierarchy",
+                                self.prefs.explorer_detailed,
+                                theme,
                                 cx.listener(|this, checked, _, cx| {
                                     this.prefs.explorer_detailed = *checked;
                                     if this.prefs.explorer_detailed {
@@ -8038,33 +8206,69 @@ impl KoshWorkspace {
                                     }
                                     this.apply_preferences(cx);
                                 }),
-                            )),
-                    )
-                    .child(div().pt_1().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("UPDATES & RELEASE CHANNEL"))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("Check for Updates Automatically"))
-                            .child(Switch::new("sw-auto-updates").with_size(Size::Small).checked(self.prefs.auto_check_updates).on_click(
+                            ))
+                        },
+                    ))
+                    .child(self.setting_card(
+                        "Query Limits & Updates",
+                        "Safety timeouts, local history size, and automatic release channel settings.",
+                        theme,
+                        cx,
+                        |card| {
+                            card.child(self.slider_row(
+                                "Query Timeout",
+                                "Cancel slow queries automatically after this duration",
+                                format!("{} s", self.prefs.query_timeout_secs),
+                                &self.timeout_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.slider_row(
+                                "History Retain Limit",
+                                "Maximum recent queries kept for instant search",
+                                format!("{} queries", self.prefs.max_history_entries),
+                                &self.history_limit_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-auto-updates",
+                                "Check for Updates Automatically",
+                                "Notify when a newer signed build is published on GitHub",
+                                self.prefs.auto_check_updates,
+                                theme,
                                 cx.listener(|this, checked, _, cx| {
                                     this.prefs.auto_check_updates = *checked;
                                     this.apply_preferences(cx);
                                 }),
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("Include Beta Channel Releases"))
-                            .child(Switch::new("sw-beta-updates").with_size(Size::Small).checked(self.prefs.include_beta_updates).on_click(
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-beta-updates",
+                                "Include Beta Channel Releases",
+                                "Receive early beta releases and preview features",
+                                self.prefs.include_beta_updates,
+                                theme,
                                 cx.listener(|this, checked, _, cx| {
                                     this.prefs.include_beta_updates = *checked;
                                     this.apply_preferences(cx);
                                 }),
-                            )),
-                    )
+                            ))
+                            .child(
+                                h_flex().pt_1().justify_end().child(
+                                    Button::new("cust-check-updates")
+                                        .outline()
+                                        .compact()
+                                        .with_size(Size::XSmall)
+                                        .icon(IconName::Zap)
+                                        .label("Check for Updates Now")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.show_updates_modal = true;
+                                            this.trigger_update_check(false, window, cx);
+                                        })),
+                                ),
+                            )
+                        },
+                    ))
                     .into_any_element(),
 
                 CustomizeTab::DataGrid => v_flex()
@@ -8072,75 +8276,97 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .p_3()
+                    .p_2p5()
                     .pb_6()
                     .gap_2p5()
-                    .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("DATA GRID · LAYOUT & DISPLAY"))
-                    .child(self.slider_row("Grid Row Height", format!("{:.0} px", self.prefs.grid_row_height), &self.row_height_slider, theme))
-                    .child(self.slider_row("Page Limit", format!("{} rows", self.prefs.page_size), &self.page_size_slider, theme))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("Show Column Types in Header"))
-                            .child(
-                                Switch::new("sw-col-types")
-                                    .with_size(Size::Small)
-                                    .checked(self.prefs.show_column_types)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.prefs.show_column_types = *checked;
-                                        this.apply_preferences(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("Pin Sl. No. (#) Column"))
-                            .child(
-                                Switch::new("sw-pin-serial")
-                                    .with_size(Size::Small)
-                                    .checked(self.prefs.pin_serial_column)
-                                    .on_click(cx.listener(|this, checked, _, cx| {
-                                        this.prefs.pin_serial_column = *checked;
-                                        this.apply_preferences(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_xs().child("NULL Pill Badges"))
-                            .child(Switch::new("sw-null-badges").with_size(Size::Small).checked(self.prefs.show_null_badges).on_click(
+                    .child(self.setting_card(
+                        "Data Grid Layout & Display",
+                        "Control table density, paging size, pinned serial gutter, and NULL styling.",
+                        theme,
+                        cx,
+                        |card| {
+                            card.child(self.slider_row(
+                                "Grid Row Height",
+                                "Vertical height of each spreadsheet row in the Data Grid",
+                                format!("{:.0} px", self.prefs.grid_row_height),
+                                &self.row_height_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.slider_row(
+                                "Page Limit",
+                                "Default rows loaded per table preview or pagination fetch",
+                                format!("{} rows", self.prefs.page_size),
+                                &self.page_size_slider,
+                                theme,
+                                cx,
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-col-types",
+                                "Show Column Types in Header",
+                                "Display SQL/BSON data type badge directly beneath column names",
+                                self.prefs.show_column_types,
+                                theme,
+                                cx.listener(|this, checked, _, cx| {
+                                    this.prefs.show_column_types = *checked;
+                                    this.apply_preferences(cx);
+                                }),
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-pin-serial",
+                                "Pin Sl. No. (#) Column",
+                                "Keep row numbers frozen with a solid opaque backing while scrolling right",
+                                self.prefs.pin_serial_column,
+                                theme,
+                                cx.listener(|this, checked, _, cx| {
+                                    this.prefs.pin_serial_column = *checked;
+                                    this.apply_preferences(cx);
+                                }),
+                            ))
+                            .child(self.toggle_setting_row(
+                                "sw-null-badges",
+                                "NULL Pill Badges",
+                                "Render SQL NULL cells as subtle high-contrast pill tags",
+                                self.prefs.show_null_badges,
+                                theme,
                                 cx.listener(|this, checked, _, cx| {
                                     this.prefs.show_null_badges = *checked;
                                     this.apply_preferences(cx);
                                 }),
-                            )),
-                    )
+                            ))
+                        },
+                    ))
                     .child(
                         h_flex()
                             .flex_wrap()
                             .gap_1p5()
-                            .pt_1p5()
+                            .pt_1()
                             .justify_between()
                             .items_center()
                             .child(
-                                div()
+                                v_flex()
                                     .min_w_0()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(theme.text_secondary)
-                                    .child("DATA GRID · TYPE ALIGNMENT & COLORS"),
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(theme.text_primary)
+                                            .child("Column Type Alignment & Colors"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(rems(0.74))
+                                            .text_color(theme.text_muted)
+                                            .child("Pick text alignment and highlight color per value category."),
+                                    ),
                             )
                             .child(
                                 Button::new("reset-grid-types")
                                     .outline()
+                                    .compact()
                                     .with_size(Size::XSmall)
                                     .icon(IconName::Undo2)
-                                    .label("Defaults")
+                                    .label("Reset Defaults")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.prefs.grid_type_styles = GridTypeStyles::default();
                                         this.apply_preferences(cx);
@@ -9444,23 +9670,143 @@ impl KoshWorkspace {
         if active { btn } else { btn.ghost() }
     }
 
+    fn setting_card(
+        &self,
+        title: &str,
+        description: &str,
+        theme: &ResolvedKoshTheme,
+        cx: &App,
+        build: impl FnOnce(Div) -> Div,
+    ) -> Div {
+        let base = v_flex()
+            .w_full()
+            .p_2p5()
+            .gap_2()
+            .rounded(r_md(cx))
+            .bg(theme.bg_surface.opacity(0.65))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.text_primary)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(0.76))
+                            .text_color(theme.text_muted)
+                            .child(description.to_string()),
+                    ),
+            );
+        build(base)
+    }
+
+    fn toggle_setting_row(
+        &self,
+        id: &'static str,
+        title: &str,
+        subtitle: &str,
+        checked: bool,
+        theme: &ResolvedKoshTheme,
+        on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .py_0p5()
+            .gap_2()
+            .justify_between()
+            .items_center()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(0.75))
+                            .text_color(theme.text_muted)
+                            .child(subtitle.to_string()),
+                    ),
+            )
+            .child(
+                Switch::new(id)
+                    .with_size(Size::Small)
+                    .checked(checked)
+                    .tooltip(subtitle.to_string())
+                    .on_click(on_click),
+            )
+    }
+
     fn slider_row(
         &self,
         label: &str,
+        hint: &str,
         value_label: String,
         slider_state: &Entity<SliderState>,
         theme: &ResolvedKoshTheme,
+        cx: &App,
     ) -> impl IntoElement {
         v_flex()
+            .w_full()
+            .py_0p5()
             .gap_1()
             .child(
                 h_flex()
+                    .w_full()
                     .justify_between()
-                    .text_xs()
-                    .child(div().text_color(theme.text_primary).child(label.to_string()))
-                    .child(div().text_color(theme.accent).child(value_label)),
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(theme.text_primary)
+                                    .truncate()
+                                    .child(label.to_string()),
+                            )
+                            .when(!hint.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_size(rems(0.74))
+                                        .text_color(theme.text_muted)
+                                        .child(hint.to_string()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(r_xs(cx))
+                            .bg(theme.accent_muted)
+                            .text_size(rems(0.76))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.selection_border)
+                            .child(value_label),
+                    ),
             )
-            .child(Slider::new(slider_state))
+            .child(div().w_full().px_0p5().child(Slider::new(slider_state)))
     }
 
     fn render_search_everywhere_modal(
@@ -9469,46 +9815,88 @@ impl KoshWorkspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let items = self.search_candidates(cx);
-        let list_h = px(360.0).min((window.viewport_size().height - px(220.0)).max(px(160.0)));
-        let modal_heading = match self.search_mode {
-            SearchMode::Everything => "SEARCH EVERYWHERE",
-            SearchMode::QuickOpen => "QUICK OPEN · FILES, TABLES & SQL TABS",
-            SearchMode::PanelTabs => "SWITCH DOCK PANEL TABS (LATEST POSITION)",
+        let items = &self.cached_search_results;
+        let total_matches = items.len();
+        let list_h = px(360.0).min((window.viewport_size().height - px(240.0)).max(px(160.0)));
+        let (modal_heading, modal_subtitle) = match self.search_mode {
+            SearchMode::Everything => (
+                "SEARCH EVERYWHERE",
+                "Commands, tables, query tabs, dock panels, themes, and extensions",
+            ),
+            SearchMode::QuickOpen => (
+                "QUICK OPEN · DATABASE OBJECTS & FILES",
+                "Open tables, collections, views, stored routines, connections, or workspace files",
+            ),
+            SearchMode::ConsoleTabs => (
+                "SWITCH QUERY CONSOLE TABS",
+                "Jump directly to any open SQL / query / table tab",
+            ),
+            SearchMode::PanelTabs => (
+                "SWITCH DOCK PANEL TABS",
+                "Focus Dock Panels (Explorer, Console, Data Grid, Inspector, DDL, Themes, Tools)",
+            ),
         };
         modal_backdrop(modal_card(
             theme.bg_modal,
             theme.border,
-            640.0,
+            660.0,
             v_flex()
                 .gap_2()
                 .child(
                     h_flex()
                         .justify_between()
-                        .items_center()
+                        .items_start()
+                        .gap_2()
                         .child(
-                            h_flex()
-                                .gap_1p5()
-                                .items_center()
-                                .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child(modal_heading))
-                                .children(
-                                    [
-                                        (SearchMode::Everything, "All"),
-                                        (SearchMode::QuickOpen, "Quick Open"),
-                                        (SearchMode::PanelTabs, "Panel Tabs"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(m, lbl)| {
-                                        let active = self.search_mode == m;
-                                        let b = Button::new(SharedString::from(format!("se-m-{lbl}")))
-                                            .with_size(Size::XSmall)
-                                            .label(lbl);
-                                        (if active { b.primary() } else { b }).on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.open_search_with_mode(m, window, cx);
-                                            }),
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    v_flex()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(theme.text_primary)
+                                                .child(modal_heading),
                                         )
-                                    }),
+                                        .child(
+                                            div()
+                                                .text_size(rems(0.76))
+                                                .text_color(theme.text_muted)
+                                                .truncate()
+                                                .child(modal_subtitle),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .items_center()
+                                        .children(
+                                            [
+                                                (SearchMode::Everything, "All", IconName::Search),
+                                                (SearchMode::QuickOpen, "Quick Open", IconName::Table2),
+                                                (SearchMode::ConsoleTabs, "Console Tabs", IconName::SquareTerminal),
+                                                (SearchMode::PanelTabs, "Panel Tabs", IconName::LayoutDashboard),
+                                            ]
+                                            .into_iter()
+                                            .map(|(m, lbl, ic)| {
+                                                let active = self.search_mode == m;
+                                                let b = Button::new(SharedString::from(format!("se-m-{lbl}")))
+                                                    .compact()
+                                                    .with_size(Size::XSmall)
+                                                    .icon(ic)
+                                                    .label(lbl);
+                                                (if active { b.primary() } else { b.outline() }).on_click(
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.open_search_with_mode(m, window, cx);
+                                                    }),
+                                                )
+                                            }),
+                                        ),
                                 ),
                         )
                         .child(
@@ -9522,7 +9910,16 @@ impl KoshWorkspace {
                                 })),
                         ),
                 )
-                .child(Input::new(&self.search_input).with_size(Size::Small))
+                .child(
+                    Input::new(&self.search_input)
+                        .with_size(Size::Small)
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(13.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .cleanable(true),
+                )
                 .child(
                     div()
                         .relative()
@@ -9538,9 +9935,30 @@ impl KoshWorkspace {
                                 .pr(px(12.0))
                                 .pb_3()
                                 .gap_0p5()
-                                .children(items.into_iter().enumerate().map(|(ix, cand)| {
+                                .when(items.is_empty(), |col| {
+                                    col.child(
+                                        v_flex()
+                                            .py_8()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(theme.text_secondary)
+                                                    .child("No matching items in this category"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(rems(0.76))
+                                                    .text_color(theme.text_muted)
+                                                    .child("Press Tab to switch search mode or clear your filter text."),
+                                            ),
+                                    )
+                                })
+                                .children(items.iter().enumerate().map(|(ix, cand)| {
                                     let active = ix == self.search_selected_idx;
-                                    let act = cand.action;
+                                    let act = cand.action.clone();
                                     h_flex()
                                         .id(("se-item", ix))
                                         .w_full()
@@ -9551,6 +9969,12 @@ impl KoshWorkspace {
                                         .items_center()
                                         .rounded(r_sm(cx))
                                         .bg(if active { theme.selection_bg } else { theme.bg_modal })
+                                        .border_1()
+                                        .border_color(if active {
+                                            theme.selection_border.opacity(0.6)
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
                                         .hover(|s| s.bg(theme.bg_header))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -9571,8 +9995,9 @@ impl KoshWorkspace {
                                                         .rounded(r_xs(cx))
                                                         .bg(theme.accent_muted)
                                                         .text_color(theme.selection_border)
-                                                        .text_size(rems(0.84))
-                                                        .child(cand.entry.category),
+                                                        .text_size(rems(0.78))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .child(cand.entry.category.clone()),
                                                 )
                                                 .child(
                                                     v_flex()
@@ -9581,21 +10006,21 @@ impl KoshWorkspace {
                                                         .overflow_hidden()
                                                         .child(
                                                             div()
-                                                                .text_size(rems(0.88))
+                                                                .text_size(rems(0.86))
                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                 .truncate()
-                                                                .child(cand.entry.title),
+                                                                .child(cand.entry.title.clone()),
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(rems(0.84))
+                                                                .text_size(rems(0.78))
                                                                 .text_color(theme.text_muted)
                                                                 .truncate()
-                                                                .child(cand.entry.subtitle),
+                                                                .child(cand.entry.subtitle.clone()),
                                                         ),
                                                 ),
                                         )
-                                        .when_some(cand.entry.shortcut, |h, keys| {
+                                        .when_some(cand.entry.shortcut.clone(), |h, keys| {
                                             h.child(shortcut_badge(keys.as_ref(), theme.bg_elevated, theme.border, theme.text_secondary))
                                         })
                                 })),
@@ -9612,6 +10037,18 @@ impl KoshWorkspace {
                                         .scrollbar_show(ScrollbarShow::Hover),
                                 ),
                         ),
+                )
+                .child(
+                    h_flex()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .justify_between()
+                        .items_center()
+                        .text_size(rems(0.75))
+                        .text_color(theme.text_muted)
+                        .child(format!("{total_matches} matches"))
+                        .child("↑↓ Navigate · ↵ Open · ⇥ Switch Mode · Esc Close"),
                 ),
         ))
         .into_any_element()
@@ -10998,8 +11435,8 @@ impl KoshWorkspace {
                         version,
                         auto_relaunched,
                         staged_path,
-                        release_notes,
-                        html_url,
+                        release_notes: _,
+                        html_url: _,
                         ..
                     }) => {
                         if auto_relaunched {
@@ -11008,14 +11445,8 @@ impl KoshWorkspace {
                             cx.quit();
                         } else {
                             this.status_notice =
-                                format!("Verified v{version} at {staged_path}");
-                            this.show_updates_modal = false;
-                            this.post_update_notes_modal = Some(PostUpdateNotes {
-                                version,
-                                previous_version: Some(this.updater.current_version().to_string()),
-                                html_url,
-                                release_notes,
-                            });
+                                format!("Verified v{version} ready at {staged_path}");
+                            this.show_updates_modal = true;
                         }
                     }
                     Ok(other) => {
@@ -11352,11 +11783,26 @@ impl KoshWorkspace {
         let st = self.updater.status();
         let cur_ver = self.updater.current_version().to_string();
         let avail = self.available_release.clone();
+        let staged_ready_path = match &st {
+            UpdateStatus::ReadyToRestart {
+                staged_path,
+                auto_relaunched: false,
+                ..
+            } => Some(staged_path.clone()),
+            _ => None,
+        };
+        let is_busy = matches!(
+            &st,
+            UpdateStatus::Checking
+                | UpdateStatus::Downloading { .. }
+                | UpdateStatus::Verifying { .. }
+                | UpdateStatus::Installing { .. }
+        );
 
         modal_backdrop(modal_card(
             theme.bg_modal,
             theme.border,
-            540.0,
+            560.0,
             v_flex()
                 .gap_2p5()
                 .child(
@@ -11369,11 +11815,21 @@ impl KoshWorkspace {
                                 .items_center()
                                 .child(kosh_app_icon_badge(28.0))
                                 .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(theme.text_primary)
-                                        .child(format!("Kosh Auto-Update · Current v{cur_ver}")),
+                                    v_flex()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(theme.text_primary)
+                                                .child(format!("Kosh Auto-Update · Current v{cur_ver}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(rems(0.74))
+                                                .text_color(theme.text_muted)
+                                                .child("SHA-256 verified installers · Automated swap & post-update release notes"),
+                                        ),
                                 ),
                         )
                         .child(
@@ -11399,7 +11855,11 @@ impl KoshWorkspace {
                             div()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme.text_primary)
+                                .text_color(match &st {
+                                    UpdateStatus::Errored { .. } => theme.danger,
+                                    UpdateStatus::ReadyToRestart { .. } | UpdateStatus::UpToDate { .. } => theme.success,
+                                    _ => theme.text_primary,
+                                })
                                 .child(st.short_label()),
                         )
                         .when_some(
@@ -11427,6 +11887,54 @@ impl KoshWorkspace {
                                 )
                             },
                         )
+                        .when_some(staged_ready_path.clone(), |col, staged| {
+                            let reveal_dir = std::path::Path::new(&staged)
+                                .parent()
+                                .map(|p| p.to_path_buf())
+                                .unwrap_or_else(|| std::path::PathBuf::from(&staged));
+                            let open_target = std::path::PathBuf::from(&staged);
+                            col.child(
+                                v_flex()
+                                    .p_2()
+                                    .gap_1()
+                                    .rounded(r_sm(cx))
+                                    .bg(theme.accent_muted)
+                                    .border_1()
+                                    .border_color(theme.accent.opacity(0.45))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.text_primary)
+                                            .child(format!("Verified update ready at: {staged}")),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_1p5()
+                                            .child(
+                                                Button::new("upd-launch-staged")
+                                                    .primary()
+                                                    .compact()
+                                                    .with_size(Size::XSmall)
+                                                    .label("Launch / Open Update")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        open_path_in_os(&open_target);
+                                                        this.diagnostics.clear_running_marker();
+                                                        cx.quit();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("upd-reveal-staged")
+                                                    .outline()
+                                                    .compact()
+                                                    .with_size(Size::XSmall)
+                                                    .label("Reveal Folder")
+                                                    .on_click(cx.listener(move |_, _, _, _| {
+                                                        open_path_in_os(&reveal_dir);
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                        })
                         .when_some(avail.clone(), |col, rel| {
                             col.child(
                                 div()
@@ -11483,27 +11991,32 @@ impl KoshWorkspace {
                                 .child(
                                     Button::new("upd-check-now")
                                         .outline()
+                                        .disabled(is_busy)
                                         .with_size(Size::Small)
                                         .label("Check Again")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.trigger_update_check(false, window, cx);
                                         })),
                                 )
-                                .when_some(avail, |h, rel| {
-                                    h.child(
-                                        Button::new("upd-dl-install")
-                                            .primary()
-                                            .with_size(Size::Small)
-                                            .label(format!("Download & Install v{}", rel.version))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.trigger_update_download_install(
-                                                    rel.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                }),
+                                .when_some(
+                                    avail.filter(|_| staged_ready_path.is_none()),
+                                    |h, rel| {
+                                        h.child(
+                                            Button::new("upd-dl-install")
+                                                .primary()
+                                                .disabled(is_busy)
+                                                .with_size(Size::Small)
+                                                .label(format!("Download & Install v{}", rel.version))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.trigger_update_download_install(
+                                                        rel.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    },
+                                ),
                         ),
                 ),
         ))

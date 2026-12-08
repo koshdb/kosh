@@ -34,6 +34,126 @@ impl PaletteEntry {
     }
 }
 
+fn find_ascii_subslice_icase(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|win| win.eq_ignore_ascii_case(needle))
+}
+
+#[inline]
+fn is_word_sep(ch: char) -> bool {
+    ch.is_ascii_whitespace()
+        || matches!(ch, '_' | '-' | '.' | '/' | ':' | '(' | ')' | '[' | ']' | ',')
+}
+
+fn score_single_token_ascii(token: &[u8], candidate: &str) -> Option<i32> {
+    let cand = candidate.trim();
+    if cand.is_empty() {
+        return None;
+    }
+    let cb = cand.as_bytes();
+    if cb.eq_ignore_ascii_case(token) {
+        return Some(1000);
+    }
+    if cb.len() >= token.len() && cb[..token.len()].eq_ignore_ascii_case(token) {
+        return Some(780 - (cb.len().saturating_sub(token.len()) as i32).min(80));
+    }
+
+    // Zero-allocation word-boundary scan
+    let mut best_word_score: Option<i32> = None;
+    let mut i = 0usize;
+    while i < cb.len() {
+        let prev = if i > 0 { cb[i - 1] } else { b' ' };
+        let b = cb[i];
+        let is_sep = b.is_ascii_whitespace()
+            || matches!(
+                b,
+                b'_' | b'-' | b'.' | b'/' | b':' | b'(' | b')' | b'[' | b']' | b','
+            );
+        if is_sep {
+            i += 1;
+            continue;
+        }
+        let prev_sep = prev.is_ascii_whitespace()
+            || matches!(
+                prev,
+                b'_' | b'-' | b'.' | b'/' | b':' | b'(' | b')' | b'[' | b']' | b','
+            );
+        let camel = i > 0
+            && b.is_ascii_uppercase()
+            && (prev.is_ascii_lowercase() || prev.is_ascii_digit());
+        if i == 0 || prev_sep || camel {
+            let mut w_end = i + 1;
+            while w_end < cb.len() {
+                let nb = cb[w_end];
+                let n_sep = nb.is_ascii_whitespace()
+                    || matches!(
+                        nb,
+                        b'_' | b'-' | b'.' | b'/' | b':' | b'(' | b')' | b'[' | b']' | b','
+                    );
+                let n_camel = nb.is_ascii_uppercase()
+                    && (cb[w_end - 1].is_ascii_lowercase() || cb[w_end - 1].is_ascii_digit());
+                if n_sep || n_camel {
+                    break;
+                }
+                w_end += 1;
+            }
+            let word = &cb[i..w_end];
+            if word.len() >= token.len() && word[..token.len()].eq_ignore_ascii_case(token) {
+                let sc = if word.len() == token.len() {
+                    720 - (i as i32).min(100)
+                } else {
+                    640 - (i as i32).min(100)
+                };
+                best_word_score = Some(best_word_score.map_or(sc, |prev_s| prev_s.max(sc)));
+            }
+            i = w_end;
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(sc) = best_word_score {
+        return Some(sc);
+    }
+
+    if let Some(pos) = find_ascii_subslice_icase(cb, token) {
+        return Some(500 - (pos as i32).min(200));
+    }
+
+    // Zero-allocation ordered subsequence match
+    let mut qi = 0usize;
+    let mut prev_match: Option<usize> = None;
+    let mut seq_score: i32 = 160;
+    for (ti, &b) in cb.iter().enumerate() {
+        let lb = b.to_ascii_lowercase();
+        let qt = token[qi].to_ascii_lowercase();
+        if lb == qt {
+            if prev_match == Some(ti.saturating_sub(1)) {
+                seq_score += 28;
+            } else if let Some(pm) = prev_match {
+                seq_score -= ((ti - pm) as i32).min(12) * 2;
+            }
+            let at_word_start = ti == 0 || !cb[ti - 1].is_ascii_alphanumeric();
+            if at_word_start {
+                seq_score += 26;
+            }
+            prev_match = Some(ti);
+            qi += 1;
+            if qi == token.len() {
+                return Some(seq_score.max(95));
+            }
+        }
+    }
+
+    None
+}
+
 fn split_word_segments(s: &str) -> Vec<(usize, String)> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
@@ -41,8 +161,7 @@ fn split_word_segments(s: &str) -> Vec<(usize, String)> {
     let mut cur_start = 0;
 
     for (ix, &ch) in chars.iter().enumerate() {
-        let is_sep = ch.is_ascii_whitespace()
-            || matches!(ch, '_' | '-' | '.' | '/' | ':' | '(' | ')' | '[' | ']' | ',');
+        let is_sep = is_word_sep(ch);
         let is_camel_split = !cur.is_empty()
             && ch.is_uppercase()
             && chars
@@ -108,6 +227,12 @@ fn score_single_token(token: &str, candidate: &str) -> Option<i32> {
     if token.is_empty() {
         return Some(10);
     }
+    if token.is_ascii() && candidate.is_ascii() {
+        if let Some(sc) = score_single_token_ascii(token.as_bytes(), candidate) {
+            return Some(sc);
+        }
+    }
+
     let text = candidate.trim().to_ascii_lowercase();
     if text.is_empty() {
         return None;
@@ -136,7 +261,6 @@ fn score_single_token(token: &str, candidate: &str) -> Option<i32> {
     let t_chars: Vec<char> = text.chars().collect();
     let q_chars: Vec<char> = token.chars().collect();
 
-    // Ordered VS Code-style fuzzy subsequence with consecutive & word-start bonuses
     let mut qi = 0usize;
     let mut prev_match: Option<usize> = None;
     let mut seq_score: i32 = 160;
@@ -162,19 +286,18 @@ fn score_single_token(token: &str, candidate: &str) -> Option<i32> {
         return Some(seq_score.max(95));
     }
 
-    // Typo-tolerant fallback for non-numeric queries: handles omissions, extra chars, substitutions, & swaps
+    // Typo-tolerant fallback for non-numeric short queries
     if token.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
     let q_len = q_chars.len();
     let max_dist = match q_len {
         0..=1 => 0,
-        2 => 1, // allows 2-char transposition ("ab" -> "ba") only when distance == 1 & swap
-        3..=4 => 1,
+        2..=4 => 1,
         5..=8 => 2,
         _ => 3,
     };
-    if max_dist == 0 {
+    if max_dist == 0 || q_len > 24 || t_chars.len() > 72 {
         return None;
     }
 
@@ -195,7 +318,6 @@ fn score_single_token(token: &str, candidate: &str) -> Option<i32> {
         }
     };
 
-    // Word segments and prefixes of words (so "ordrs" matches "orders_archive")
     for (_, w) in &words {
         let w_chars: Vec<char> = w.chars().collect();
         check_slice(&w_chars, &mut best_dist);
@@ -206,8 +328,7 @@ fn score_single_token(token: &str, candidate: &str) -> Option<i32> {
         }
     }
 
-    // Sliding window over full candidate text for cross-word typos ("selctusr", "porgres")
-    if t_chars.len() <= 96 && q_len >= 3 {
+    if t_chars.len() <= 56 && q_len >= 3 {
         let min_w = q_len.saturating_sub(max_dist).max(2);
         let max_w = (q_len + max_dist).min(t_chars.len());
         for win_len in min_w..=max_w {
@@ -235,13 +356,12 @@ pub fn fuzzy_match_score(query: &str, candidate: &str) -> Option<i32> {
         return Some(10);
     }
 
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    if tokens.len() <= 1 {
+    if !trimmed.contains(char::is_whitespace) {
         return score_single_token(&trimmed, candidate);
     }
 
     let mut total = 0i32;
-    for tok in tokens {
+    for tok in trimmed.split_whitespace() {
         total += score_single_token(tok, candidate)?;
     }
     Some(total / 2 + 120)
@@ -272,10 +392,11 @@ pub fn score_palette_match(query: &str, entry: &PaletteEntry) -> Option<i32> {
         best = Some(best.map_or(weighted, |b| b.max(weighted)));
     }
 
-    // Multi-word queries where tokens span title + subtitle + category (e.g. "prod ordrs")
-    let combined = format!("{} {} {}", entry.title, entry.subtitle, entry.category);
-    if let Some(s) = fuzzy_match_score(&q, &combined) {
-        best = Some(best.map_or(s, |b| b.max(s)));
+    if q.contains(char::is_whitespace) {
+        let combined = format!("{} {} {}", entry.title, entry.subtitle, entry.category);
+        if let Some(s) = fuzzy_match_score(&q, &combined) {
+            best = Some(best.map_or(s, |b| b.max(s)));
+        }
     }
 
     best

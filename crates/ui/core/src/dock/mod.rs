@@ -8,10 +8,10 @@ mod tiles;
 
 use anyhow::Result;
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Axis, Bounds, Context, Edges, Entity, EntityId,
+    AnyElement, AnyView, App, AppContext, Axis, Bounds, Context, Corners, Edges, Entity, EntityId,
     EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
     SharedString, Styled, Subscription, WeakEntity, Window, actions, canvas, div,
-    prelude::FluentBuilder,
+    prelude::FluentBuilder, px,
 };
 use std::sync::Arc;
 
@@ -45,6 +45,8 @@ pub enum DockEvent {
 pub struct FocusedPanelRegion {
     pub dock_area_bounds: Option<Bounds<Pixels>>,
     pub focused_panel_bounds: Option<Bounds<Pixels>>,
+    pub focused_panel_radius: Pixels,
+    pub focused_via_keyboard: bool,
     pub overlay_bounds: Option<Bounds<Pixels>>,
 }
 
@@ -804,6 +806,58 @@ impl DockArea {
             let pid = tp.entity_id();
             for (tab_ix, pname) in tp.read(cx).tab_panel_names(cx).into_iter().enumerate() {
                 out.push((pid, group_ix, tab_ix, pname));
+            }
+        }
+        out
+    }
+
+    /// Return all dock panel tabs annotated with their dock region, group/tab index, static panel name,
+    /// and whether the tab is currently active inside its group.
+    pub fn all_panel_tab_locations(
+        &self,
+        cx: &App,
+    ) -> Vec<(EntityId, &'static str, usize, usize, String, bool)> {
+        let mut out = Vec::new();
+        let mut regions: Vec<(&'static str, Vec<Entity<TabPanel>>)> = Vec::new();
+
+        if let Some(d) = &self.left_dock {
+            let mut v = Vec::new();
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut v);
+            regions.push(("Left Dock", v));
+        }
+        {
+            let mut v = Vec::new();
+            Self::collect_tab_panels_from(&self.items, cx, &mut v);
+            regions.push(("Center", v));
+        }
+        if let Some(d) = &self.right_dock {
+            let mut v = Vec::new();
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut v);
+            regions.push(("Right Dock", v));
+        }
+        if let Some(d) = &self.bottom_dock {
+            let mut v = Vec::new();
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut v);
+            regions.push(("Bottom Dock", v));
+        }
+
+        let mut group_ix = 0usize;
+        for (dock_label, groups) in regions {
+            for tp in groups {
+                let pid = tp.entity_id();
+                let r = tp.read(cx);
+                let active_ix = r.active_ix;
+                for (tab_ix, pname) in r.tab_panel_names(cx).into_iter().enumerate() {
+                    out.push((
+                        pid,
+                        dock_label,
+                        group_ix,
+                        tab_ix,
+                        pname,
+                        tab_ix == active_ix,
+                    ));
+                }
+                group_ix += 1;
             }
         }
         out
@@ -1594,6 +1648,9 @@ impl Render for DockArea {
                             .copied()
                             .unwrap_or_default();
                         region.dock_area_bounds = Some(bounds);
+                        region.focused_panel_bounds = None;
+                        region.focused_panel_radius = px(0.);
+                        region.focused_via_keyboard = false;
                         cx.set_global(region);
                     },
                     |_, _, _, _| {},
@@ -1676,5 +1733,44 @@ impl Render for DockArea {
                     }
                 }
             })
+            // Paint the active panel focus ring on the topmost layer over all sibling docks,
+            // splitters, tab bars, and grids so no edge is ever occluded.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| {
+                        let theme = crate::ActiveTheme::theme(cx);
+                        if !theme.show_focus_indicator || theme.focus_border_width <= px(0.) {
+                            return;
+                        }
+                        let Some(region) = cx.try_global::<FocusedPanelRegion>().copied() else {
+                            return;
+                        };
+                        let Some(mut ring_bounds) = region.focused_panel_bounds else {
+                            return;
+                        };
+                        if let Some(dock_bounds) = region.dock_area_bounds {
+                            ring_bounds = ring_bounds.intersect(&dock_bounds);
+                        }
+                        if ring_bounds.size.width <= px(2.) || ring_bounds.size.height <= px(2.) {
+                            return;
+                        }
+                        let scale = window.scale_factor().max(1.0);
+                        let stroke_w = px(f32::from(theme.focus_border_width).max(1.0 / scale));
+                        let max_r = (ring_bounds.size.width * 0.5).min(ring_bounds.size.height * 0.5);
+                        let r = region.focused_panel_radius.max(px(0.)).min(max_r);
+                        window.paint_quad(gpui::quad(
+                            ring_bounds,
+                            Corners::all(r),
+                            gpui::transparent_black(),
+                            Edges::all(stroke_w),
+                            theme.primary.opacity(0.85),
+                            gpui::BorderStyle::Solid,
+                        ));
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
     }
 }

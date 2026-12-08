@@ -1568,6 +1568,13 @@ impl DataGridView {
 
         let col_count = self.result.columns.len();
         let vis_count = self.display_rows.len();
+        if (key == "/" || ((mods.platform || mods.control) && key == "f"))
+            && !self.filter_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            self.filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+            cx.stop_propagation();
+            return;
+        }
         let plain_or_shift_nav = !mods.platform && !mods.control && !mods.alt;
         let is_arrow_or_nav_key = matches!(
             key,
@@ -2412,13 +2419,13 @@ impl Render for DataGridView {
                 .absolute()
                 .size_full(),
             )
-            // Compact DataGrid toolbar
+            // Organized, beginner-friendly DataGrid toolbar with grouped pill clusters
             .child(
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .px_2()
-                    .py_1()
+                    .py_1p5()
                     .gap_1p5()
                     .items_center()
                     .justify_between()
@@ -2430,151 +2437,226 @@ impl Render for DataGridView {
                             .flex_1()
                             .min_w_0()
                             .flex_wrap()
-                            .gap_1()
+                            .gap_1p5()
                             .items_center()
                             .child(
                                 div()
-                                    .w(px(148.0))
-                                    .min_w(px(100.0))
-                                    .child(Input::new(&self.filter_input).with_size(Size::XSmall)),
-                            )
-                            .child(
-                                h_flex().gap_0p5().items_center().children(
-                                    [
-                                        (ResultViewMode::Table, "Table"),
-                                        (ResultViewMode::Json, "JSON"),
-                                        (ResultViewMode::Text, "Text"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(mode, lbl)| {
-                                        let active = self.view_mode == mode;
-                                        let b = Button::new(SharedString::from(format!("grid-vm-{lbl}")))
-                                            .tab_stop(false)
+                                    .flex_1()
+                                    .min_w(px(140.0))
+                                    .max_w(px(230.0))
+                                    .child(
+                                        Input::new(&self.filter_input)
                                             .with_size(Size::XSmall)
-                                            .label(lbl);
-                                        (if active { b.primary() } else { b.ghost() }).on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.set_view_mode(mode, cx);
-                                            }),
-                                        )
-                                    }),
-                                ),
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(12.0))
+                                                    .text_color(theme.text_muted),
+                                            )
+                                            .cleanable(true),
+                                    ),
                             )
+                            // Segmented view mode group
+                            .child(
+                                h_flex()
+                                    .p(px(2.0))
+                                    .gap_0p5()
+                                    .items_center()
+                                    .rounded(r_sm(cx))
+                                    .bg(theme.bg_base.opacity(0.65))
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .children(
+                                        [
+                                            (ResultViewMode::Table, "Table", IconName::Table2, "Spreadsheet table view"),
+                                            (ResultViewMode::Json, "JSON", IconName::Braces, "Formatted JSON document viewer"),
+                                            (ResultViewMode::Text, "Text", IconName::File, "Plain monospace output"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(mode, lbl, ic, tip)| {
+                                            let active = self.view_mode == mode;
+                                            let b = Button::new(SharedString::from(format!("grid-vm-{lbl}")))
+                                                .tab_stop(false)
+                                                .compact()
+                                                .with_size(Size::XSmall)
+                                                .icon(ic)
+                                                .label(lbl)
+                                                .tooltip(tip);
+                                            (if active { b.primary() } else { b.ghost() }).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.set_view_mode(mode, cx);
+                                                }),
+                                            )
+                                        }),
+                                    ),
+                            )
+                            // Row & cell editing group (Table view)
                             .when(self.view_mode == ResultViewMode::Table, |bar| {
-                                let pin_btn = Button::new("grid-pin-serial")
-                                    .tab_stop(false)
-                                    .with_size(Size::XSmall)
-                                    .label(if self.pin_serial_column { "Pinned #" } else { "Pin #" })
-                                    .tooltip("Keep Sl. No. (#) column fixed during horizontal scroll");
-                                let pin_btn = if self.pin_serial_column {
-                                    pin_btn.outline()
-                                } else {
-                                    pin_btn.ghost()
-                                };
-                                let types_btn = Button::new("grid-show-types")
-                                    .tab_stop(false)
-                                    .with_size(Size::XSmall)
-                                    .icon(IconName::Tag)
-                                    .label("Types")
-                                    .tooltip("Show or hide column data types in header");
-                                let types_btn = if self.show_column_types {
-                                    types_btn.outline()
-                                } else {
-                                    types_btn.ghost()
-                                };
                                 bar.child(
-                                    Button::new("grid-add-row")
-                                        .ghost()
+                                    h_flex()
+                                        .p(px(2.0))
+                                        .gap_0p5()
+                                        .items_center()
+                                        .rounded(r_sm(cx))
+                                        .bg(theme.bg_base.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(
+                                            Button::new("grid-add-row")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Plus)
+                                                .label("Row")
+                                                .tooltip(format!("Insert Row ({})", shortcut_label(cx, "grid_add_row")))
+                                                .on_click(cx.listener(|this, _, _, cx| this.stage_add_row(cx))),
+                                        )
+                                        .child(
+                                            Button::new("grid-edit-cell")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Replace)
+                                                .label("Edit")
+                                                .disabled(!has_selection)
+                                                .tooltip(format!(
+                                                    "Edit selected cell ({})",
+                                                    shortcut_label(cx, "grid_edit_cell")
+                                                ))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.begin_edit_selection(window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("grid-set-null")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .label("NULL")
+                                                .disabled(!has_selection)
+                                                .tooltip(format!(
+                                                    "Set selected cells to NULL ({})",
+                                                    shortcut_label(cx, "grid_set_null")
+                                                ))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.set_selected_cells_null(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("grid-del-row")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Minus)
+                                                .label("Delete")
+                                                .disabled(!has_selection)
+                                                .tooltip(format!(
+                                                    "Mark selected rows for deletion ({})",
+                                                    shortcut_label(cx, "grid_delete_rows")
+                                                ))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.stage_delete_selected_rows(cx);
+                                                })),
+                                        ),
+                                )
+                                .child({
+                                    let pin_btn = Button::new("grid-pin-serial")
+                                        .compact()
                                         .tab_stop(false)
                                         .with_size(Size::XSmall)
-                                        .label("+ Row")
-                                        .tooltip(format!("Insert Row ({})", shortcut_label(cx, "grid_add_row")))
-                                        .on_click(cx.listener(|this, _, _, cx| this.stage_add_row(cx))),
-                                )
-                                .child(
-                                    Button::new("grid-del-row")
-                                        .ghost()
+                                        .icon(IconName::Hash)
+                                        .label(if self.pin_serial_column { "Pinned" } else { "Pin #" })
+                                        .tooltip("Freeze Sl. No. (#) column while scrolling horizontally");
+                                    let pin_btn = if self.pin_serial_column {
+                                        pin_btn.outline()
+                                    } else {
+                                        pin_btn.ghost()
+                                    };
+                                    let types_btn = Button::new("grid-show-types")
+                                        .compact()
                                         .tab_stop(false)
                                         .with_size(Size::XSmall)
-                                        .label("Delete")
-                                        .disabled(!has_selection)
-                                        .tooltip(format!("Delete Row ({})", shortcut_label(cx, "grid_delete_rows")))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.stage_delete_selected_rows(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("grid-edit-cell")
-                                        .ghost()
-                                        .tab_stop(false)
-                                        .with_size(Size::XSmall)
-                                        .label("Edit")
-                                        .disabled(!has_selection)
-                                        .tooltip(format!("Edit Cell ({})", shortcut_label(cx, "grid_edit_cell")))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.begin_edit_selection(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("grid-set-null")
-                                        .ghost()
-                                        .tab_stop(false)
-                                        .with_size(Size::XSmall)
-                                        .label("NULL")
-                                        .disabled(!has_selection)
-                                        .tooltip(format!("Set NULL ({})", shortcut_label(cx, "grid_set_null")))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_selected_cells_null(cx);
-                                        })),
-                                )
-                                .child(pin_btn.on_click(cx.listener(|this, _, _, cx| {
-                                    this.pin_serial_column = !this.pin_serial_column;
-                                    let pinned = this.pin_serial_column;
-                                    cx.emit(DataGridEvent::PinSerialChanged(pinned));
-                                    cx.notify();
-                                })))
-                                .child(types_btn.on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_column_types = !this.show_column_types;
-                                    let show = this.show_column_types;
-                                    cx.emit(DataGridEvent::ShowColumnTypesChanged(show));
-                                    cx.notify();
-                                })))
-                                .child(
-                                    Button::new("grid-type-colors")
-                                        .ghost()
-                                        .tab_stop(false)
-                                        .with_size(Size::XSmall)
-                                        .icon(IconName::Palette)
-                                        .label("Type Colors")
-                                        .tooltip("Configure Data Grid column type colors and alignment")
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(DataGridEvent::OpenTypeStyleConfig);
-                                        })),
-                                )
+                                        .icon(IconName::Tag)
+                                        .label("Types")
+                                        .tooltip("Toggle SQL/JSON data type labels inside column headers");
+                                    let types_btn = if self.show_column_types {
+                                        types_btn.outline()
+                                    } else {
+                                        types_btn.ghost()
+                                    };
+                                    h_flex()
+                                        .p(px(2.0))
+                                        .gap_0p5()
+                                        .items_center()
+                                        .rounded(r_sm(cx))
+                                        .bg(theme.bg_base.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(pin_btn.on_click(cx.listener(|this, _, _, cx| {
+                                            this.pin_serial_column = !this.pin_serial_column;
+                                            let pinned = this.pin_serial_column;
+                                            cx.emit(DataGridEvent::PinSerialChanged(pinned));
+                                            cx.notify();
+                                        })))
+                                        .child(types_btn.on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_column_types = !this.show_column_types;
+                                            let show = this.show_column_types;
+                                            cx.emit(DataGridEvent::ShowColumnTypesChanged(show));
+                                            cx.notify();
+                                        })))
+                                        .child(
+                                            Button::new("grid-type-colors")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Palette)
+                                                .label("Colors")
+                                                .tooltip("Customize per-type value colors and text alignment")
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    cx.emit(DataGridEvent::OpenTypeStyleConfig);
+                                                })),
+                                        )
+                                })
                             })
                             .when(
                                 self.view_mode != ResultViewMode::Table
                                     && !self.cached_viewer_scopes.is_empty(),
                                 |bar| {
                                     bar.child(
-                                        Button::new("grid-expand-all")
-                                            .ghost()
-                                            .tab_stop(false)
-                                            .with_size(Size::XSmall)
-                                            .label("Expand All")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.expand_all_scopes(cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("grid-collapse-all")
-                                            .ghost()
-                                            .tab_stop(false)
-                                            .with_size(Size::XSmall)
-                                            .label("Collapse All")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.collapse_all_scopes(cx);
-                                            })),
+                                        h_flex()
+                                            .p(px(2.0))
+                                            .gap_0p5()
+                                            .items_center()
+                                            .rounded(r_sm(cx))
+                                            .bg(theme.bg_base.opacity(0.65))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .child(
+                                                Button::new("grid-expand-all")
+                                                    .ghost()
+                                                    .compact()
+                                                    .tab_stop(false)
+                                                    .with_size(Size::XSmall)
+                                                    .label("Expand All")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.expand_all_scopes(cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("grid-collapse-all")
+                                                    .ghost()
+                                                    .compact()
+                                                    .tab_stop(false)
+                                                    .with_size(Size::XSmall)
+                                                    .label("Collapse All")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.collapse_all_scopes(cx);
+                                                    })),
+                                            ),
                                     )
                                 },
                             ),
@@ -2588,45 +2670,62 @@ impl Render for DataGridView {
                             .items_center()
                             .when(has_staged, |bar| {
                                 bar.child(
-                                    Button::new("grid-undo")
-                                        .ghost()
-                                        .tab_stop(false)
-                                        .with_size(Size::XSmall)
-                                        .label("Undo")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.undo_staged(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("grid-discard")
-                                        .ghost()
-                                        .tab_stop(false)
-                                        .with_size(Size::XSmall)
-                                        .label("Discard")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.discard_staged(cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("grid-commit")
-                                        .primary()
-                                        .tab_stop(false)
-                                        .with_size(Size::XSmall)
-                                        .label(format!("Commit ({})", self.staged.change_count()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.request_commit(cx);
-                                        })),
+                                    h_flex()
+                                        .p(px(2.0))
+                                        .gap_0p5()
+                                        .items_center()
+                                        .rounded(r_sm(cx))
+                                        .bg(theme.bg_base.opacity(0.65))
+                                        .border_1()
+                                        .border_color(theme.warning.opacity(0.6))
+                                        .child(
+                                            Button::new("grid-undo")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Undo2)
+                                                .label("Undo")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.undo_staged(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("grid-discard")
+                                                .ghost()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .label("Discard")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.discard_staged(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("grid-commit")
+                                                .primary()
+                                                .compact()
+                                                .tab_stop(false)
+                                                .with_size(Size::XSmall)
+                                                .icon(IconName::Check)
+                                                .label(format!("Commit ({})", self.staged.change_count()))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.request_commit(cx);
+                                                })),
+                                        ),
                                 )
                             })
                             .child(
                                 Button::new("grid-copy-as")
                                     .outline()
+                                    .compact()
                                     .tab_stop(false)
                                     .with_size(Size::XSmall)
+                                    .icon(IconName::Copy)
                                     .label("Copy as")
                                     .dropdown_caret(true)
                                     .disabled(vis_row_count == 0)
-                                    .tooltip("Copy selected or visible rows in various formats")
+                                    .tooltip("Copy selected or visible rows in TSV, CSV, JSON, Markdown, or SQL INSERT")
                                     .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
                                         let g1 = gv_copy.clone();
                                         let g2 = gv_copy.clone();
@@ -2681,6 +2780,12 @@ impl Render for DataGridView {
                             )
                             .child(
                                 div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(r_sm(cx))
+                                    .bg(theme.bg_base.opacity(0.65))
+                                    .border_1()
+                                    .border_color(theme.border)
                                     .text_xs()
                                     .text_color(theme.text_muted)
                                     .child(format!(
@@ -3090,6 +3195,7 @@ impl Render for DataGridView {
                             let row_gutter = div()
                                 .id(("row-gutter", r))
                                 .relative()
+                                .occlude()
                                 .w(px(GUTTER_WIDTH))
                                 .h_full()
                                 .flex_none()
@@ -3099,7 +3205,7 @@ impl Render for DataGridView {
                                 .border_r_1()
                                 .when(row_pinned, |g| g.border_b_1())
                                 .border_color(theme.border)
-                                // Always keep pinned `#` opaque so scrolled cells never show behind it
+                                // Always keep pinned `#` solid opaque so scrolled cells never bleed behind it
                                 .bg(if row_pinned {
                                     theme.bg_sticky
                                 } else {

@@ -26,7 +26,7 @@ use crate::workspace::KoshWorkspace;
 pub fn app_version() -> &'static str {
     option_env!("KOSH_VERSION")
         .filter(|v| !v.is_empty())
-        .unwrap_or("0.2.0-beta.2")
+        .unwrap_or("0.2.0-beta.3")
 }
 
 fn main() {

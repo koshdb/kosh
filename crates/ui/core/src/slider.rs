@@ -4,9 +4,14 @@ use crate::{h_flex, ActiveTheme, AxisExt, StyledExt};
 use gpui::{
     canvas, div, prelude::FluentBuilder as _, px, Along, App, AppContext as _, Axis, Background,
     Bounds, Context, Corners, DragMoveEvent, Empty, Entity, EntityId, EventEmitter, Hsla,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Render, RenderOnce, StatefulInteractiveElement as _, StyleRefinement, Styled, Window,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, RenderOnce, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window,
 };
+use crate::FocusableExt as _;
+
+const THUMB_SIZE_PX: f32 = 16.0;
+const THUMB_HALF_PX: f32 = THUMB_SIZE_PX * 0.5;
 
 #[derive(Clone)]
 struct DragThumb((EntityId, bool));
@@ -341,7 +346,8 @@ impl SliderState {
         cx: &mut Context<Self>,
     ) {
         let bounds = self.bounds;
-        let step = self.step;
+        let step = self.step.max(0.0001);
+        let thumb_half = px(THUMB_HALF_PX);
 
         let inner_pos = if axis.is_horizontal() {
             position.x - bounds.left()
@@ -349,7 +355,8 @@ impl SliderState {
             bounds.bottom() - position.y
         };
         let total_size = bounds.size.along(axis);
-        let percentage = inner_pos.clamp(px(0.), total_size) / total_size;
+        let usable = (total_size - thumb_half * 2.0).max(px(1.0));
+        let percentage = ((inner_pos - thumb_half).clamp(px(0.), usable)) / usable;
 
         let percentage = if is_start {
             percentage.clamp(0.0, self.percentage.end)
@@ -357,15 +364,57 @@ impl SliderState {
             percentage.clamp(self.percentage.start, 1.0)
         };
 
-        let value = self.percentage_to_value(percentage);
-        let value = (value / step).round() * step;
+        let raw_value = self.percentage_to_value(percentage);
+        let steps_from_min = ((raw_value - self.min) / step).round();
+        let value = (self.min + steps_from_min * step).clamp(self.min, self.max);
+        let snapped_pct = self.value_to_percentage(value);
 
         if is_start {
-            self.percentage.start = percentage;
+            let clamped = snapped_pct.clamp(0.0, self.percentage.end);
+            self.percentage.start = clamped;
             self.value.set_start(value);
         } else {
-            self.percentage.end = percentage;
+            let clamped = snapped_pct.clamp(self.percentage.start, 1.0);
+            self.percentage.end = clamped;
             self.value.set_end(value);
+        }
+        cx.emit(SliderEvent::Change(self.value));
+        cx.notify();
+    }
+
+    fn step_by(&mut self, step_multiplier: f32, cx: &mut Context<Self>) {
+        let step = self.step.max(0.0001);
+        let cur = if self.value.is_range() {
+            self.value.end()
+        } else {
+            self.value.start()
+        };
+        let target = cur + step * step_multiplier;
+        let steps_from_min = ((target - self.min) / step).round();
+        let next = (self.min + steps_from_min * step).clamp(self.min, self.max);
+        let pct = self.value_to_percentage(next);
+        if self.value.is_range() {
+            let clamped = pct.clamp(self.percentage.start, 1.0);
+            self.percentage.end = clamped;
+            self.value.set_end(next);
+        } else {
+            self.percentage = 0.0..pct;
+            self.value = SliderValue::Single(next);
+        }
+        cx.emit(SliderEvent::Change(self.value));
+        cx.notify();
+    }
+
+    fn set_to_extreme(&mut self, to_max: bool, cx: &mut Context<Self>) {
+        let next = if to_max { self.max } else { self.min };
+        let pct = self.value_to_percentage(next);
+        if self.value.is_range() {
+            let clamped = pct.clamp(self.percentage.start, 1.0);
+            self.percentage.end = clamped;
+            self.value.set_end(next);
+        } else {
+            self.percentage = 0.0..pct;
+            self.value = SliderValue::Single(next);
         }
         cx.emit(SliderEvent::Change(self.value));
         cx.notify();
@@ -420,17 +469,20 @@ impl Slider {
     #[allow(clippy::too_many_arguments)]
     fn render_thumb(
         &self,
-        start_pos: Pixels,
+        center_pos: Pixels,
         is_start: bool,
+        is_focused: bool,
         bar_color: Background,
         thumb_color: Hsla,
-        radius: Corners<Pixels>,
+        focus_handle: gpui::FocusHandle,
         window: &mut Window,
         cx: &mut App,
     ) -> impl gpui::IntoElement {
         let entity_id = self.state.entity_id();
         let axis = self.axis;
         let id = ("slider-thumb", is_start as u32);
+        let pill = Corners::all(px(999.));
+        let thumb_offset = (center_pos - px(THUMB_HALF_PX)).max(px(0.));
 
         if self.disabled {
             return div().id(id);
@@ -440,29 +492,48 @@ impl Slider {
             .id(id)
             .absolute()
             .when(axis.is_horizontal(), |this| {
-                this.top(px(-5.)).left(start_pos).ml(-px(8.))
+                // Vertically centered around the 6px track (-5px relative to track top)
+                this.top(px(-5.)).left(thumb_offset)
             })
             .when(axis.is_vertical(), |this| {
-                this.bottom(start_pos).left(px(-5.)).mb(-px(8.))
+                this.bottom(thumb_offset).left(px(-5.))
             })
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .corner_radii(radius)
-            .bg(bar_color.opacity(0.5))
+            .cursor_pointer()
+            .corner_radii(pill)
+            .bg(if is_focused {
+                cx.theme().primary.into()
+            } else {
+                bar_color.opacity(0.9)
+            })
             .when(cx.theme().shadow, |this| this.shadow_md())
-            .size_4()
-            .p(px(1.))
+            .size(px(THUMB_SIZE_PX))
+            .p(px(2.))
+            .hover(|this| this.bg(cx.theme().primary).size(px(THUMB_SIZE_PX + 1.0)))
             .child(
                 div()
                     .flex_shrink_0()
                     .size_full()
-                    .corner_radii(radius)
-                    .bg(thumb_color),
+                    .corner_radii(pill)
+                    .bg(thumb_color)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(is_focused, |this| {
+                        this.child(
+                            div()
+                                .size(px(5.))
+                                .rounded(px(999.))
+                                .bg(cx.theme().primary),
+                        )
+                    }),
             )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
+                window.focus(&focus_handle);
             })
             .on_drag(DragThumb((entity_id, is_start)), |drag, _, _, cx| {
                 cx.stop_propagation();
@@ -477,7 +548,6 @@ impl Slider {
                                 return;
                             }
 
-                            // set value by mouse position
                             view.update_value_by_position(
                                 axis,
                                 e.event.position,
@@ -502,11 +572,27 @@ impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         let axis = self.axis;
         let entity_id = self.state.entity_id();
+        let focus_handle = window
+            .use_keyed_state(("slider-focus", entity_id), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let is_focused = focus_handle.is_focused(window);
+
         let state = self.state.read(cx);
         let is_range = state.value().is_range();
         let bar_size = state.bounds.size.along(axis);
-        let bar_start = state.percentage.start * bar_size;
-        let bar_end = state.percentage.end * bar_size;
+        let thumb_half = px(THUMB_HALF_PX);
+        let usable = (bar_size - thumb_half * 2.0).max(px(1.0));
+        let center_start = if bar_size > px(0.) {
+            thumb_half + state.percentage.start * usable
+        } else {
+            thumb_half
+        };
+        let center_end = if bar_size > px(0.) {
+            thumb_half + state.percentage.end * usable
+        } else {
+            thumb_half
+        };
         let rem_size = window.rem_size();
 
         let bar_color = self
@@ -521,47 +607,76 @@ impl RenderOnce for Slider {
             .clone()
             .and_then(|text| text.color)
             .unwrap_or_else(|| cx.theme().slider_thumb);
-        let corner_radii = self.style.corner_radii.clone();
-        let default_radius = cx.theme().radius_pill();
-        let radius = Corners {
-            top_left: corner_radii
-                .top_left
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or(default_radius),
-            top_right: corner_radii
-                .top_right
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or(default_radius),
-            bottom_left: corner_radii
-                .bottom_left
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or(default_radius),
-            bottom_right: corner_radii
-                .bottom_right
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or(default_radius),
-        };
+        let _corner_radii = self.style.corner_radii.clone();
+        let pill_r = px(999.);
+        let pill_corners = Corners::all(pill_r);
+        let _ = rem_size;
 
         div()
             .id(("slider", self.state.entity_id()))
+            .when(!self.disabled, |this| {
+                this.track_focus(&focus_handle.clone().tab_stop(true))
+                    .on_key_down(window.listener_for(
+                        &self.state,
+                        move |state, ev: &KeyDownEvent, _, cx| {
+                            let mult = if ev.keystroke.modifiers.shift {
+                                10.0
+                            } else {
+                                1.0
+                            };
+                            match ev.keystroke.key.as_str() {
+                                "left" | "down" => {
+                                    state.step_by(-mult, cx);
+                                    cx.stop_propagation();
+                                }
+                                "right" | "up" => {
+                                    state.step_by(mult, cx);
+                                    cx.stop_propagation();
+                                }
+                                "pagedown" => {
+                                    state.step_by(-10.0, cx);
+                                    cx.stop_propagation();
+                                }
+                                "pageup" => {
+                                    state.step_by(10.0, cx);
+                                    cx.stop_propagation();
+                                }
+                                "home" => {
+                                    state.set_to_extreme(false, cx);
+                                    cx.stop_propagation();
+                                }
+                                "end" => {
+                                    state.set_to_extreme(true, cx);
+                                    cx.stop_propagation();
+                                }
+                                _ => {}
+                            }
+                        },
+                    ))
+            })
             .flex()
             .flex_1()
             .items_center()
             .justify_center()
+            .rounded(px(6.))
             .when(axis.is_vertical(), |this| this.h(px(120.)))
             .when(axis.is_horizontal(), |this| this.w_full())
             .refine_style(&self.style)
             .bg(cx.theme().transparent)
             .text_color(cx.theme().foreground)
+            .focus_ring(is_focused, px(1.), window, cx)
             .child(
                 h_flex()
                     .id("slider-bar-container")
+                    .cursor_pointer()
                     .when(!self.disabled, |this| {
+                        let fh_click = focus_handle.clone();
                         this.on_mouse_down(
                             MouseButton::Left,
                             window.listener_for(
                                 &self.state,
                                 move |state, e: &MouseDownEvent, window, cx| {
+                                    window.focus(&fh_click);
                                     let mut is_start = false;
                                     if is_range {
                                         let inner_pos = if axis.is_horizontal() {
@@ -569,8 +684,8 @@ impl RenderOnce for Slider {
                                         } else {
                                             state.bounds.bottom() - e.position.y
                                         };
-                                        let center = (bar_end - bar_start) / 2.0 + bar_start;
-                                        is_start = inner_pos < center;
+                                        let mid = (center_end - center_start) / 2.0 + center_start;
+                                        is_start = inner_pos < mid;
                                     }
 
                                     state.update_value_by_position(
@@ -618,38 +733,57 @@ impl RenderOnce for Slider {
                             .relative()
                             .when(axis.is_horizontal(), |this| this.w_full().h_1p5())
                             .when(axis.is_vertical(), |this| this.h_full().w_1p5())
-                            .bg(bar_color.opacity(0.2))
+                            .bg(cx.theme().border.opacity(0.65))
+                            .hover(|this| this.bg(cx.theme().border.opacity(0.95)))
                             .active(|this| this.bg(bar_color.opacity(0.4)))
-                            .corner_radii(radius)
+                            .corner_radii(pill_corners)
                             .child(
                                 div()
                                     .absolute()
                                     .when(axis.is_horizontal(), |this| {
-                                        this.h_full().left(bar_start).right(bar_size - bar_end)
+                                        if is_range {
+                                            this.h_full()
+                                                .left(center_start)
+                                                .w((center_end - center_start).max(px(0.)))
+                                        } else {
+                                            this.h_full()
+                                                .left(px(0.))
+                                                .w(center_end.min(bar_size).max(px(0.)))
+                                        }
                                     })
                                     .when(axis.is_vertical(), |this| {
-                                        this.w_full().bottom(bar_start).top(bar_size - bar_end)
+                                        if is_range {
+                                            this.w_full()
+                                                .bottom(center_start)
+                                                .h((center_end - center_start).max(px(0.)))
+                                        } else {
+                                            this.w_full()
+                                                .bottom(px(0.))
+                                                .h(center_end.min(bar_size).max(px(0.)))
+                                        }
                                     })
                                     .bg(bar_color)
-                                    .rounded(default_radius),
+                                    .rounded(pill_r),
                             )
                             .when(is_range, |this| {
                                 this.child(self.render_thumb(
-                                    bar_start,
+                                    center_start,
                                     true,
+                                    is_focused,
                                     bar_color,
                                     thumb_color,
-                                    radius,
+                                    focus_handle.clone(),
                                     window,
                                     cx,
                                 ))
                             })
                             .child(self.render_thumb(
-                                bar_end,
+                                center_end,
                                 false,
+                                is_focused,
                                 bar_color,
                                 thumb_color,
-                                radius,
+                                focus_handle.clone(),
                                 window,
                                 cx,
                             ))
