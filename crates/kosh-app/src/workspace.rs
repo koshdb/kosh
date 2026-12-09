@@ -11716,8 +11716,6 @@ impl KoshWorkspace {
                         version,
                         auto_relaunched,
                         staged_path,
-                        release_notes: _,
-                        html_url: _,
                         ..
                     }) => {
                         if auto_relaunched {

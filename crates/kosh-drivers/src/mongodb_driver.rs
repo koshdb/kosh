@@ -289,7 +289,7 @@ impl DatabaseSession for MongoSession {
         let mut databases = Vec::with_capacity(coll_lists.len());
         for ((db_name, _), (mut tables, mut views)) in coll_lists
             .into_iter()
-            .zip(per_db_colls.into_iter().zip(per_db_views.into_iter()))
+            .zip(per_db_colls.into_iter().zip(per_db_views))
         {
             tables.sort_by(|a, b| a.name.cmp(&b.name));
             views.sort_by(|a, b| a.name.cmp(&b.name));
