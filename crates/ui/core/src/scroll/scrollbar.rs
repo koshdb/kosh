@@ -737,27 +737,9 @@ impl Element for Scrollbar {
         let scrollbar_state = &prepaint.scrollbar_state;
         let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
         let view_id = window.current_view();
-        let hitbox_bounds = prepaint.hitbox.bounds;
         let is_visible = scrollbar_state.get().is_scrollbar_visible() || scrollbar_show.is_always();
         let is_hover_to_show = scrollbar_show.is_hover();
-
-        // Hide scrollbars on inactive/unfocused dock panels; show only inside focused panel (or modals/non-dock controls)
-        if let Some(region) = cx.try_global::<crate::dock::FocusedPanelRegion>()
-            && let Some(area) = region.dock_area_bounds
-        {
-            let center = hitbox_bounds.center();
-            let in_overlay = region
-                .overlay_bounds
-                .is_some_and(|ov| ov.contains(&center));
-            if area.contains(&center) && !in_overlay {
-                let in_focused = region
-                    .focused_panel_bounds
-                    .is_some_and(|pb| pb.contains(&center));
-                if !in_focused {
-                    return;
-                }
-            }
-        }
+        let _ = &prepaint.hitbox;
 
         // Update last_scroll_time when offset is changed.
         if self.scroll_handle.offset() != scrollbar_state.get().last_scroll_offset {
@@ -769,6 +751,7 @@ impl Element for Scrollbar {
             cx.notify(view_id);
         }
 
+        let hitbox_bounds = prepaint.hitbox.bounds;
         window.with_content_mask(
             Some(ContentMask {
                 bounds: hitbox_bounds,
@@ -882,6 +865,7 @@ impl Element for Scrollbar {
                                                 offset.y,
                                             ));
                                         }
+                                        cx.notify(view_id);
                                     }
                                 }
                             }
@@ -899,18 +883,15 @@ impl Element for Scrollbar {
                             // we need to update the hovered state and increase the last_scroll_time.
                             let need_hover_to_update = is_hover_to_show || is_visible;
                             // Update hovered state for scrollbar
+                            let was_hovered = state.get().hovered_axis == Some(axis);
                             if bounds.contains(&event.position) && need_hover_to_update {
-                                state.set(state.get().with_hovered(Some(axis)));
-
-                                if state.get().hovered_axis != Some(axis) {
+                                if !was_hovered {
+                                    state.set(state.get().with_hovered(Some(axis)));
                                     notify = true;
                                 }
-                            } else {
-                                if state.get().hovered_axis == Some(axis)
-                                    && state.get().hovered_axis.is_some() {
-                                        state.set(state.get().with_hovered(None));
-                                        notify = true;
-                                    }
+                            } else if was_hovered {
+                                state.set(state.get().with_hovered(None));
+                                notify = true;
                             }
 
                             // Update hovered state for scrollbar thumb
@@ -958,8 +939,8 @@ impl Element for Scrollbar {
                                     )
                                 };
 
-                                if (scroll_handle.offset().y - offset.y).abs() > px(1.)
-                                    || (scroll_handle.offset().x - offset.x).abs() > px(1.)
+                                if (scroll_handle.offset().y - offset.y).abs() > px(0.5)
+                                    || (scroll_handle.offset().x - offset.x).abs() > px(0.5)
                                 {
                                     // Limit update rate
                                     if state.get().last_update.elapsed() > max_fps_duration {

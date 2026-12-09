@@ -122,7 +122,9 @@ where
         *self.element.style() = StyleRefinement::default();
 
         let scroll_handle_auto = scroll_handle.clone();
-        let is_flex_fill = style.flex_grow.is_some();
+        let is_flex_fill = style.flex_grow.is_some()
+            || style.size.height.is_some()
+            || style.max_size.height.is_some();
         div()
             .id(self.id)
             .w_full()

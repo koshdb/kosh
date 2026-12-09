@@ -49,13 +49,21 @@ use crate::diagnostics::{
     CrashReport, DiagnosticSeverity, DiagnosticsStore, build_github_issue_url,
     format_crash_report_markdown, record_diag_error, record_diag_info, set_diag_active_engine,
 };
+use crate::layout_state::{
+    PersistedWindowBounds, WorkspaceLayoutSnapshot, dock_state_contains_required_panels,
+    save_workspace_layout,
+};
 use crate::modals::{
     ConnectionModalState, TableDesignerModalState, ThemeCreatorState, modal_backdrop, modal_card,
     render_engine_pills,
 };
 use crate::panels::{WorkspaceDockPanel, WorkspaceSection};
+use crate::saved_queries::{
+    AutoFormatMode, SavedQuery, auto_format_text, load_saved_queries, save_saved_queries,
+    suggest_query_name,
+};
 use crate::structured_viewer::{
-    build_json_tree_lines, build_syntax_folded_lines, render_fold_line_row,
+    build_json_tree_lines, build_syntax_folded_lines, render_fold_line_row_opts,
 };
 use crate::theme_bridge::{
     DataTypeCategory, GRID_COLOR_PRESETS, GlobalKeymap, ResolvedKoshTheme,
@@ -94,6 +102,9 @@ struct QueryTab {
     connection_id: Option<Uuid>,
     table_context: Option<(Uuid, Option<String>, String)>,
     file_path: Option<PathBuf>,
+    saved_query_id: Option<Uuid>,
+    saved_snapshot: String,
+    dirty: bool,
     engine: EngineKind,
     editor: Entity<InputState>,
     grid: Entity<DataGridView>,
@@ -102,6 +113,13 @@ struct QueryTab {
     diagnostic_ok: bool,
     last_error: Option<String>,
     _subs: Vec<Subscription>,
+}
+
+struct SaveQueryModalState {
+    existing_id: Option<Uuid>,
+    tab_idx: usize,
+    name_input: Entity<InputState>,
+    folder_input: Entity<InputState>,
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +157,9 @@ enum SearchAction {
     ApplyLayout(String),
     InsertSql(String),
     RevealSection(WorkspaceSection),
+    OpenSavedQuery(Uuid),
+    SaveQuery,
+    SaveQueryAs,
     FormatSql,
     RunQuery,
     NewConsole,
@@ -241,6 +262,12 @@ pub struct KoshWorkspace {
     // Native Docking Area & Dock Panels (react-dockable + DataGrip)
     dock_area: Entity<DockArea>,
     dock_panels: HashMap<&'static str, Arc<dyn PanelView>>,
+    last_window_bounds: Option<PersistedWindowBounds>,
+    layout_save_gen: u64,
+
+    // Saved Queries
+    saved_queries: Vec<SavedQuery>,
+    save_query_modal: Option<SaveQueryModalState>,
 
     // Inspector & DDL (syntax-highlighted + collapsible scopes)
     inspector_cell: Option<CellInspectorState>,
@@ -251,6 +278,7 @@ pub struct KoshWorkspace {
     ddl_editor: Entity<InputState>,
     ddl_fold_mode: bool,
     ddl_collapsed_scopes: HashSet<String>,
+    wrap_fold_lines: bool,
 
     // Appearance, Fonts & Theme Studio
     customize_tab: CustomizeTab,
@@ -277,6 +305,9 @@ pub struct KoshWorkspace {
     tools_subtab: ToolsSubTab,
     tool_input: Entity<InputState>,
     tool_output: String,
+    tool_format_mode: AutoFormatMode,
+    tool_format_badge: String,
+    tool_format_ok: bool,
     tool_uuid: String,
     tool_epoch: String,
     tool_iso: String,
@@ -335,6 +366,7 @@ impl KoshWorkspace {
         extensions: Arc<ExtensionHost>,
         diagnostics: Arc<DiagnosticsStore>,
         updater: Arc<AutoUpdater>,
+        saved_layout: Option<WorkspaceLayoutSnapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -562,6 +594,15 @@ impl KoshWorkspace {
         let mut subs = Vec::new();
         subs.push(cx.subscribe(&explorer_filter, |_, _, _: &InputEvent, cx| cx.notify()));
         subs.push(cx.subscribe(&font_filter_input, |_, _, _: &InputEvent, cx| cx.notify()));
+        subs.push(cx.subscribe(&tool_input, |this, ed, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) && this.tool_format_mode == AutoFormatMode::Auto {
+                let raw = ed.read(cx).value().to_string();
+                let probe = auto_format_text(&raw, AutoFormatMode::Auto);
+                this.tool_format_badge = probe.detected_label.to_string();
+                this.tool_format_ok = probe.ok;
+                cx.notify();
+            }
+        }));
         subs.push(cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_selected_idx = 0;
@@ -715,16 +756,80 @@ impl KoshWorkspace {
         let mut dock_panels: HashMap<&'static str, Arc<dyn PanelView>> = HashMap::new();
         for sec in sections {
             let panel = cx.new(|cx| WorkspaceDockPanel::new(sec, ws_weak.clone(), cx));
+            let reg_panel = panel.clone();
+            kosh_ui::dock::register_panel(cx, sec.panel_id_name(), move |_, _, _, _, _| {
+                Box::new(reg_panel.clone())
+            });
+            let legacy_name = sec.panel_id_name().replacen("Kosh", "DBSutra", 1);
+            let reg_legacy = panel.clone();
+            kosh_ui::dock::register_panel(cx, &legacy_name, move |_, _, _, _, _| {
+                Box::new(reg_legacy.clone())
+            });
             dock_panels.insert(sec.panel_id_name(), Arc::new(panel));
         }
 
         let dock_area = cx.new(|cx| {
             DockArea::new("kosh-main-dock", Some(1), window, cx).panel_style(PanelStyle::TabBar)
         });
-        Self::apply_layout_to_dock_area(&dock_area, &dock_panels, &prefs.layout_preset, window, cx);
-        dock_area.update(cx, |area, cx| {
-            area.focus_panel_by_name(WorkspaceSection::QueryEditor.panel_id_name(), window, cx);
+        let restored_dock = saved_layout
+            .as_ref()
+            .and_then(|s| s.dock_area.clone())
+            .filter(|state| {
+                dock_state_contains_required_panels(
+                    state,
+                    &[WorkspaceSection::QueryEditor.panel_id_name()],
+                )
+            })
+            .and_then(|state| {
+                dock_area
+                    .update(cx, |area, cx| area.load(state, window, cx))
+                    .ok()
+            })
+            .is_some();
+        if !restored_dock {
+            Self::apply_layout_to_dock_area(
+                &dock_area,
+                &dock_panels,
+                &prefs.layout_preset,
+                window,
+                cx,
+            );
+            dock_area.update(cx, |area, cx| {
+                area.focus_panel_by_name(WorkspaceSection::QueryEditor.panel_id_name(), window, cx);
+            });
+        }
+
+        let last_window_bounds = Some(PersistedWindowBounds::from(window.window_bounds()));
+        let ws_close = ws_weak.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = ws_close.update(cx, |this, cx| {
+                this.persist_workspace_layout_now(Some(window), cx);
+            });
+            true
         });
+        subs.push(cx.subscribe_in(
+            &dock_area,
+            window,
+            |this, _, ev: &kosh_ui::dock::DockEvent, window, cx| {
+                if matches!(ev, kosh_ui::dock::DockEvent::LayoutChanged) {
+                    this.schedule_layout_save(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.last_window_bounds = Some(PersistedWindowBounds::from(window.window_bounds()));
+            this.schedule_layout_save(window, cx);
+        }));
+        subs.push(cx.on_app_quit(|this, cx| {
+            this.persist_workspace_layout_now(None, cx);
+            async {}
+        }));
+
+        let saved_queries = load_saved_queries(extensions.config_dir());
+        let initial_probe = {
+            let raw = tool_input.read(cx).value().to_string();
+            auto_format_text(&raw, AutoFormatMode::Auto)
+        };
 
         let prev_crash = diagnostics.take_previous_crash();
         let post_update_notes = updater.check_post_update_notes();
@@ -762,6 +867,10 @@ impl KoshWorkspace {
             tab_anim_gen: 0,
             dock_area,
             dock_panels,
+            last_window_bounds,
+            layout_save_gen: 0,
+            saved_queries,
+            save_query_modal: None,
             inspector_cell: None,
             inspector_input,
             inspector_json_mode: false,
@@ -770,6 +879,7 @@ impl KoshWorkspace {
             ddl_editor,
             ddl_fold_mode: false,
             ddl_collapsed_scopes: HashSet::new(),
+            wrap_fold_lines: false,
             customize_tab: CustomizeTab::Appearance,
             expanded_type_style_cat: None,
             fonts_preloaded: false,
@@ -791,7 +901,10 @@ impl KoshWorkspace {
             needs_backdrop_sync: true,
             tools_subtab: ToolsSubTab::MicroTools,
             tool_input,
-            tool_output: String::new(),
+            tool_output: initial_probe.summary,
+            tool_format_mode: AutoFormatMode::Auto,
+            tool_format_badge: initial_probe.detected_label.to_string(),
+            tool_format_ok: initial_probe.ok,
             tool_uuid: Uuid::new_v4().to_string(),
             tool_epoch: now.timestamp().to_string(),
             tool_iso: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -828,6 +941,7 @@ impl KoshWorkspace {
             _subscriptions: subs,
         };
 
+        ws.expanded_nodes.insert("exp:saved-queries".to_string());
         if let Some(id) = initial_conn_id {
             ws.expanded_nodes.insert(format!("conn:{id}"));
             if ws.prefs.explorer_detailed {
@@ -843,6 +957,9 @@ impl KoshWorkspace {
 
         if auto_check_on_launch {
             ws.schedule_background_update_check(window, cx);
+        }
+        if saved_layout.is_none() {
+            ws.schedule_layout_save(window, cx);
         }
 
         ws
@@ -1051,6 +1168,42 @@ impl KoshWorkspace {
         });
     }
 
+    fn capture_layout_snapshot(&self, window: Option<&Window>, cx: &App) -> WorkspaceLayoutSnapshot {
+        let window_bounds = window
+            .map(|w| PersistedWindowBounds::from(w.window_bounds()))
+            .or(self.last_window_bounds);
+        let dock_area = Some(self.dock_area.read(cx).dump(cx));
+        WorkspaceLayoutSnapshot {
+            version: crate::layout_state::WORKSPACE_LAYOUT_VERSION,
+            window_bounds,
+            dock_area,
+        }
+    }
+
+    fn persist_workspace_layout_now(&mut self, window: Option<&Window>, cx: &App) {
+        if let Some(w) = window {
+            self.last_window_bounds = Some(PersistedWindowBounds::from(w.window_bounds()));
+        }
+        let snap = self.capture_layout_snapshot(window, cx);
+        let _ = save_workspace_layout(self.extensions.config_dir(), &snap);
+    }
+
+    fn schedule_layout_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout_save_gen = self.layout_save_gen.wrapping_add(1);
+        let gen_token = self.layout_save_gen;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.layout_save_gen == gen_token {
+                    this.persist_workspace_layout_now(Some(window), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn switch_layout_preset(&mut self, preset: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.layout_preset = preset.to_string();
         Self::apply_layout_to_dock_area(&self.dock_area, &self.dock_panels, preset, window, cx);
@@ -1058,6 +1211,7 @@ impl KoshWorkspace {
             area.focus_panel_by_name(WorkspaceSection::QueryEditor.panel_id_name(), window, cx);
         });
         let _ = self.extensions.save_preferences(&self.prefs);
+        self.persist_workspace_layout_now(Some(window), cx);
         self.status_notice = format!("Workspace layout: {preset}");
         cx.notify();
     }
@@ -1229,6 +1383,7 @@ impl KoshWorkspace {
                         let diag = validate_query_syntax(&tab.engine, text.as_str());
                         tab.diagnostic = diag.summary;
                         tab.diagnostic_ok = diag.valid;
+                        tab.dirty = text.as_str() != tab.saved_snapshot;
                         cx.notify();
                     }
                 }
@@ -1329,6 +1484,9 @@ impl KoshWorkspace {
             connection_id,
             table_context: None,
             file_path: None,
+            saved_query_id: None,
+            saved_snapshot: initial_sql.to_string(),
+            dirty: false,
             engine,
             editor,
             grid,
@@ -1773,14 +1931,218 @@ impl KoshWorkspace {
 
     fn format_active_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            let engine = tab.engine.clone();
+            let raw = tab.editor.read(cx).value().to_string();
+            let formatted = if engine.query_language() == kosh_core::QueryLanguage::MongoJson {
+                let res = auto_format_text(&raw, AutoFormatMode::Auto);
+                if res.ok { res.formatted } else { format_sql_pretty(&raw) }
+            } else {
+                format_sql_pretty(&raw)
+            };
             tab.editor.update(cx, |ed, cx| {
-                let raw = ed.value().to_string();
-                let formatted = format_sql_pretty(&raw);
                 ed.set_value(formatted, window, cx);
             });
             self.status_notice = "Formatted query SQL / JSON.".to_string();
             cx.notify();
         }
+    }
+
+    fn save_active_query(&mut self, force_modal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let tab_idx = self.active_tab_idx;
+        let sql = tab.editor.read(cx).value().to_string();
+        let existing_id = if force_modal { None } else { tab.saved_query_id };
+
+        if let Some(qid) = existing_id
+            && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == qid)
+        {
+            entry.sql = sql.clone();
+            entry.engine = tab.engine.clone();
+            entry.connection_id = tab.connection_id;
+            entry.updated_at = chrono::Utc::now()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let name = entry.name.clone();
+            let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+            if let Some(tab) = self.tabs.get_mut(tab_idx) {
+                tab.title = name.clone();
+                tab.saved_snapshot = sql;
+                tab.dirty = false;
+            }
+            self.status_notice = format!("Saved query \"{name}\".");
+            cx.notify();
+            return;
+        }
+
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let existing_entry = tab
+            .saved_query_id
+            .and_then(|id| self.saved_queries.iter().find(|q| q.id == id));
+        let default_name = existing_entry
+            .map(|q| q.name.clone())
+            .unwrap_or_else(|| suggest_query_name(&sql, &tab.title));
+        let default_folder = existing_entry
+            .map(|q| q.folder.clone())
+            .unwrap_or_else(|| "General".to_string());
+
+        let name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Query name (e.g. Active Users Last 7d)")
+                .default_value(default_name)
+        });
+        let folder_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Folder / Group (e.g. Analytics, Billing)")
+                .default_value(default_folder)
+        });
+        let focus_target = name_input.clone();
+        self.save_query_modal = Some(SaveQueryModalState {
+            existing_id,
+            tab_idx,
+            name_input,
+            folder_input,
+        });
+        focus_target.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
+    fn confirm_save_query_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.save_query_modal.take() else {
+            return;
+        };
+        let raw_name = modal.name_input.read(cx).value().trim().to_string();
+        let raw_folder = modal.folder_input.read(cx).value().trim().to_string();
+        let tab_idx = modal.tab_idx.min(self.tabs.len().saturating_sub(1));
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            self.close_all_modals(window, cx);
+            return;
+        };
+        let sql = tab.editor.read(cx).value().to_string();
+        let name = if raw_name.is_empty() {
+            suggest_query_name(&sql, &tab.title)
+        } else {
+            raw_name
+        };
+        let folder = if raw_folder.is_empty() {
+            "General".to_string()
+        } else {
+            raw_folder
+        };
+        let engine = tab.engine.clone();
+        let connection_id = tab.connection_id;
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+        let saved_id = if let Some(eid) = modal.existing_id
+            && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == eid)
+        {
+            entry.name = name.clone();
+            entry.folder = folder;
+            entry.engine = engine;
+            entry.connection_id = connection_id;
+            entry.sql = sql.clone();
+            entry.updated_at = now;
+            eid
+        } else {
+            let entry = SavedQuery {
+                id: Uuid::new_v4(),
+                name: name.clone(),
+                folder,
+                engine,
+                connection_id,
+                sql: sql.clone(),
+                updated_at: now,
+            };
+            let id = entry.id;
+            self.saved_queries.insert(0, entry);
+            id
+        };
+
+        let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+        if let Some(tab) = self.tabs.get_mut(tab_idx) {
+            tab.saved_query_id = Some(saved_id);
+            tab.title = name.clone();
+            tab.saved_snapshot = sql;
+            tab.dirty = false;
+        }
+        self.expanded_nodes.insert("exp:saved-queries".to_string());
+        self.status_notice = format!("Saved query \"{name}\".");
+        if let Some(prev) = self.previous_focus.take() {
+            prev.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn open_saved_query_in_tab(&mut self, query_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(q) = self.saved_queries.iter().find(|q| q.id == query_id).cloned() else {
+            return;
+        };
+        if let Some(existing_ix) = self.tabs.iter().position(|t| t.saved_query_id == Some(q.id)) {
+            self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
+            self.activate_console_tab(existing_ix, true, window, cx);
+            self.status_notice = format!("Focused saved query \"{}\".", q.name);
+            cx.notify();
+            return;
+        }
+
+        let conn_id = q
+            .connection_id
+            .filter(|cid| self.profiles.iter().any(|p| p.id == *cid))
+            .or(self.active_connection_id);
+        let mut tab = Self::build_tab(
+            q.name.clone(),
+            conn_id,
+            q.engine.clone(),
+            &q.sql,
+            &self.theme,
+            &self.prefs,
+            &self.completion_provider,
+            window,
+            cx,
+        );
+        tab.saved_query_id = Some(q.id);
+        tab.saved_snapshot = q.sql.clone();
+        tab.dirty = false;
+        self.tabs.push(tab);
+        let ix = self.tabs.len() - 1;
+        self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
+        self.activate_console_tab(ix, true, window, cx);
+        self.status_notice = format!("Opened saved query \"{}\".", q.name);
+        cx.notify();
+    }
+
+    fn delete_saved_query(&mut self, query_id: Uuid, cx: &mut Context<Self>) {
+        let Some(pos) = self.saved_queries.iter().position(|q| q.id == query_id) else {
+            return;
+        };
+        let removed = self.saved_queries.remove(pos);
+        for tab in &mut self.tabs {
+            if tab.saved_query_id == Some(query_id) {
+                tab.saved_query_id = None;
+                tab.dirty = true;
+            }
+        }
+        let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+        self.status_notice = format!("Deleted saved query \"{}\".", removed.name);
+        cx.notify();
+    }
+
+    fn run_tool_formatter(&mut self, mode: AutoFormatMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool_format_mode = mode;
+        let raw = self.tool_input.read(cx).value().to_string();
+        let outcome = auto_format_text(&raw, mode);
+        self.tool_format_badge = outcome.detected_label.to_string();
+        self.tool_format_ok = outcome.ok;
+        self.tool_output = outcome.summary.clone();
+        if outcome.ok {
+            self.tool_input.update(cx, |ed, cx| {
+                ed.set_value(outcome.formatted, window, cx);
+            });
+        }
+        self.status_notice = outcome.summary;
+        cx.notify();
     }
 
     fn explain_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2745,7 +3107,33 @@ impl KoshWorkspace {
             }
         }
 
-        // 4. Cached Workspace Files (QuickOpen)
+        // 4. Saved Queries & Cached Workspace Files (QuickOpen & Everything)
+        if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            for q in &self.saved_queries {
+                let conn_hint = q
+                    .connection_id
+                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Unbound");
+                let sub = format!(
+                    "{} · {} · {}",
+                    q.folder,
+                    q.engine.short_badge(),
+                    conn_hint
+                );
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("sq-{}", q.id),
+                        "Saved Query",
+                        q.name.clone(),
+                        sub,
+                    ),
+                    action: SearchAction::OpenSavedQuery(q.id),
+                });
+            }
+        }
+
+        // 5. Cached Workspace Files (QuickOpen)
         if self.search_mode == SearchMode::QuickOpen {
             for path in &self.cached_workspace_files {
                 let title = path
@@ -2767,6 +3155,14 @@ impl KoshWorkspace {
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-run", "Command", "Run Query", "Execute SQL / query in active console").shortcut("cmd-enter"),
                     action: SearchAction::RunQuery,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-save", "Command", "Save Active Query", "Save current console query cleanly to Explorer").shortcut("cmd-s"),
+                    action: SearchAction::SaveQuery,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-save-as", "Command", "Save Query As...", "Save a copy under a new name or folder").shortcut("cmd-shift-s"),
+                    action: SearchAction::SaveQueryAs,
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-fmt", "Command", "Format SQL / JSON", "Prettify current query editor text").shortcut("cmd-shift-f"),
@@ -2919,6 +3315,15 @@ impl KoshWorkspace {
             SearchAction::ApplyLayout(pid) => self.switch_layout_preset(&pid, window, cx),
             SearchAction::InsertSql(sql) => self.insert_snippet_into_active(&sql, window, cx),
             SearchAction::RevealSection(sec) => self.reveal_section(sec, window, cx),
+            SearchAction::OpenSavedQuery(qid) => self.open_saved_query_in_tab(qid, window, cx),
+            SearchAction::SaveQuery => {
+                self.save_active_query(false, window, cx);
+                return;
+            }
+            SearchAction::SaveQueryAs => {
+                self.save_active_query(true, window, cx);
+                return;
+            }
             SearchAction::FormatSql => self.format_active_sql(window, cx),
             SearchAction::RunQuery => self.run_active_query(window, cx),
             SearchAction::NewConsole => self.new_console_tab(window, cx),
@@ -2980,6 +3385,7 @@ impl KoshWorkspace {
             || self.post_update_notes_modal.is_some()
             || self.crash_report_modal.is_some()
             || self.connection_modal.is_some()
+            || self.save_query_modal.is_some()
             || self.table_designer_modal.is_some()
             || self.commit_diff_modal.is_some()
     }
@@ -3186,6 +3592,7 @@ impl KoshWorkspace {
         self.post_update_notes_modal = None;
         self.crash_report_modal = None;
         self.connection_modal = None;
+        self.save_query_modal = None;
         self.table_designer_modal = None;
         self.commit_diff_modal = None;
         self.context_menu = None;
@@ -3209,6 +3616,10 @@ impl KoshWorkspace {
             || self.tool_input.read(cx).focus_handle(cx).is_focused(window)
             || self.script_console_input.read(cx).focus_handle(cx).is_focused(window)
             || self.search_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.save_query_modal.as_ref().is_some_and(|m| {
+                m.name_input.read(cx).focus_handle(cx).is_focused(window)
+                    || m.folder_input.read(cx).focus_handle(cx).is_focused(window)
+            })
         {
             return true;
         }
@@ -3284,6 +3695,11 @@ impl KoshWorkspace {
             }
             if shortcut_matches(cx, "cancel_or_close", &ev.keystroke) || key == "escape" {
                 self.close_all_modals(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.save_query_modal.is_some() && key == "enter" {
+                self.confirm_save_query_modal(window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -3529,6 +3945,16 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
+        if shortcut_matches(cx, "save_query_as", &ev.keystroke) {
+            self.save_active_query(true, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "save_query", &ev.keystroke) {
+            self.save_active_query(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if shortcut_matches(cx, "search_everywhere", &ev.keystroke) {
             self.open_search_with_mode(SearchMode::Everything, window, cx);
             cx.stop_propagation();
@@ -3761,6 +4187,16 @@ impl KoshWorkspace {
                                     .gap_1()
                                     .items_center()
                                     .child(
+                                        Button::new("plan-wrap-btn")
+                                            .with_size(Size::XSmall)
+                                            .label("Wrap")
+                                            .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.wrap_fold_lines = !this.wrap_fold_lines;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("plan-run-btn")
                                             .ghost()
                                             .with_size(Size::XSmall)
@@ -3789,18 +4225,36 @@ impl KoshWorkspace {
                                     }),
                             ),
                     )
-                    .child(
+                    .child({
+                        let wrap = self.wrap_fold_lines;
                         v_flex()
                             .id("plan-scroll")
                             .flex_1()
                             .min_h_0()
+                            .w_full()
                             .py_1()
                             .pb_4()
-                            .overflow_y_scrollbar()
+                            .pr_3()
+                            .map(|el| {
+                                if wrap {
+                                    el.overflow_y_scrollbar()
+                                } else {
+                                    el.overflow_scrollbar()
+                                }
+                            })
                             .children(lines.iter().enumerate().map(|(ix, line)| {
-                                render_fold_line_row(line, ix, &theme, mono.clone(), cx.theme().mono_font_size, r_b, |_, _, _| {})
-                            })),
-                    )
+                                render_fold_line_row_opts(
+                                    line,
+                                    ix,
+                                    &theme,
+                                    mono.clone(),
+                                    cx.theme().mono_font_size,
+                                    r_b,
+                                    wrap,
+                                    |_, _, _| {},
+                                )
+                            }))
+                    })
                     .into_any_element()
             }
             WorkspaceSection::SqlDiff => {
@@ -3929,18 +4383,36 @@ impl KoshWorkspace {
                                 ),
                         )
                     })
-                    .child(
+                    .child({
+                        let wrap = self.wrap_fold_lines;
                         v_flex()
                             .id("diff-scroll")
                             .flex_1()
                             .min_h_0()
+                            .w_full()
                             .py_1()
                             .pb_4()
-                            .overflow_y_scrollbar()
+                            .pr_3()
+                            .map(|el| {
+                                if wrap {
+                                    el.overflow_y_scrollbar()
+                                } else {
+                                    el.overflow_scrollbar()
+                                }
+                            })
                             .children(lines.iter().enumerate().map(|(ix, line)| {
-                                render_fold_line_row(line, ix, &theme, mono.clone(), cx.theme().mono_font_size, r_b, |_, _, _| {})
-                            })),
-                    )
+                                render_fold_line_row_opts(
+                                    line,
+                                    ix,
+                                    &theme,
+                                    mono.clone(),
+                                    cx.theme().mono_font_size,
+                                    r_b,
+                                    wrap,
+                                    |_, _, _| {},
+                                )
+                            }))
+                    })
                     .into_any_element()
             }
             WorkspaceSection::History => {
@@ -4130,6 +4602,7 @@ impl KoshWorkspace {
                                 h_flex()
                                     .gap_1()
                                     .items_center()
+                                    .flex_wrap()
                                     .child(
                                         Button::new("ddl-mode-edit")
                                             .with_size(Size::XSmall)
@@ -4153,6 +4626,16 @@ impl KoshWorkspace {
                                     .when(self.ddl_fold_mode, |bar| {
                                         let all_s = all_scopes.clone();
                                         bar.child(
+                                            Button::new("ddl-wrap-btn")
+                                                .with_size(Size::XSmall)
+                                                .label("Wrap")
+                                                .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.wrap_fold_lines = !this.wrap_fold_lines;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
                                             Button::new("ddl-exp-all")
                                                 .ghost()
                                                 .with_size(Size::XSmall)
@@ -4176,14 +4659,39 @@ impl KoshWorkspace {
                                     }),
                             )
                             .child(
-                                Button::new("ddl-to-console")
-                                    .ghost()
-                                    .with_size(Size::XSmall)
-                                    .label("Copy to Console")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let ddl = this.ddl_editor.read(cx).value().to_string();
-                                        this.insert_snippet_into_active(&ddl, window, cx);
-                                    })),
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        Button::new("ddl-format-btn")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label("Format")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let raw = this.ddl_editor.read(cx).value().to_string();
+                                                let out = auto_format_text(&raw, AutoFormatMode::Auto);
+                                                let formatted = if out.ok {
+                                                    out.formatted
+                                                } else {
+                                                    format_sql_pretty(&raw)
+                                                };
+                                                this.ddl_editor.update(cx, |ed, cx| {
+                                                    ed.set_value(formatted, window, cx);
+                                                });
+                                                this.status_notice = "Formatted DDL / Schema view.".to_string();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ddl-to-console")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label("Copy to Console")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let ddl = this.ddl_editor.read(cx).value().to_string();
+                                                this.insert_snippet_into_active(&ddl, window, cx);
+                                            })),
+                                    ),
                             ),
                     )
                     .when(!self.ddl_fold_mode, |col| {
@@ -4202,6 +4710,7 @@ impl KoshWorkspace {
                     })
                     .when(self.ddl_fold_mode, |col| {
                         let ws_ent = cx.entity().clone();
+                        let wrap = self.wrap_fold_lines;
                         col.child(
                             v_flex()
                                 .id("ddl-fold-scroll")
@@ -4210,17 +4719,33 @@ impl KoshWorkspace {
                                 .w_full()
                                 .py_1()
                                 .pb_4()
-                                .overflow_y_scrollbar()
+                                .pr_3()
+                                .map(|el| {
+                                    if wrap {
+                                        el.overflow_y_scrollbar()
+                                    } else {
+                                        el.overflow_scrollbar()
+                                    }
+                                })
                                 .children(fold_lines.iter().enumerate().map(|(ix, line)| {
                                     let we = ws_ent.clone();
-                                    render_fold_line_row(line, ix, &theme, mono.clone(), cx.theme().mono_font_size, r_b, move |sid, _, cx| {
-                                        we.update(cx, |this, cx| {
-                                            if !this.ddl_collapsed_scopes.insert(sid.clone()) {
-                                                this.ddl_collapsed_scopes.remove(&sid);
-                                            }
-                                            cx.notify();
-                                        });
-                                    })
+                                    render_fold_line_row_opts(
+                                        line,
+                                        ix,
+                                        &theme,
+                                        mono.clone(),
+                                        cx.theme().mono_font_size,
+                                        r_b,
+                                        wrap,
+                                        move |sid, _, cx| {
+                                            we.update(cx, |this, cx| {
+                                                if !this.ddl_collapsed_scopes.insert(sid.clone()) {
+                                                    this.ddl_collapsed_scopes.remove(&sid);
+                                                }
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
                                 })),
                         )
                     })
@@ -4260,19 +4785,28 @@ impl Render for KoshWorkspace {
             .and_then(|id| self.profiles.iter().find(|p| p.id == id))
             .cloned();
 
-        let (active_diag, active_diag_ok, active_sel_summary, active_staged_n, active_latency) =
-            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                let grid = tab.grid.read(cx);
-                (
-                    tab.diagnostic.clone(),
-                    tab.diagnostic_ok,
-                    grid.selection_summary(),
-                    grid.staged_change_count(),
-                    grid.result().execution_time_ms,
-                )
-            } else {
-                (String::new(), true, String::new(), 0, 0.0)
-            };
+        let (
+            active_diag,
+            active_diag_ok,
+            active_sel_summary,
+            active_staged_n,
+            active_rows,
+            active_cols,
+            active_latency,
+        ) = if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            let grid = tab.grid.read(cx);
+            (
+                tab.diagnostic.clone(),
+                tab.diagnostic_ok,
+                grid.selection_summary(),
+                grid.staged_change_count(),
+                grid.visible_row_count(),
+                grid.col_count(),
+                grid.result().execution_time_ms,
+            )
+        } else {
+            (String::new(), true, String::new(), 0, 0, 0, 0.0)
+        };
 
         let chrome_r = cx.theme().panel_radius;
         let chrome_gap = px(self.prefs.panel_gap.clamp(0.0, 12.0));
@@ -4300,6 +4834,8 @@ impl Render for KoshWorkspace {
             .size_full()
             .text_color(theme.text_primary)
             .on_action(cx.listener(|this, _: &NewQueryTab, win, cx| this.new_console_tab(win, cx)))
+            .on_action(cx.listener(|this, _: &SaveQuery, win, cx| this.save_active_query(false, win, cx)))
+            .on_action(cx.listener(|this, _: &SaveQueryAs, win, cx| this.save_active_query(true, win, cx)))
             .on_action(cx.listener(|this, _: &NewConnectionModal, win, cx| {
                 this.open_connection_modal_focused(win, cx);
             }))
@@ -4857,11 +5393,16 @@ impl Render for KoshWorkspace {
                                     })
                                     .child(active_diag),
                             )
-                            .when(active_latency > 0.0, |h| {
+                            .when(active_cols > 0 || active_latency > 0.0, |h| {
+                                let label = if active_cols > 0 {
+                                    format!("{active_rows} rows · {active_cols} cols · {active_latency:.1} ms")
+                                } else {
+                                    format!("{active_latency:.1} ms")
+                                };
                                 h.child(
                                     div()
                                         .text_color(theme.text_muted)
-                                        .child(format!("{active_latency:.1} ms")),
+                                        .child(label),
                                 )
                             })
                             .child(
@@ -4950,6 +5491,9 @@ impl Render for KoshWorkspace {
             })
             .when(self.connection_modal.is_some(), |root| {
                 root.child(self.render_connection_modal(&theme, window, cx))
+            })
+            .when(self.save_query_modal.is_some(), |root| {
+                root.child(self.render_save_query_modal(&theme, cx))
             })
             .when(self.table_designer_modal.is_some(), |root| {
                 root.child(self.render_table_designer_modal(&theme, cx))
@@ -5397,6 +5941,186 @@ impl KoshWorkspace {
                     .into_any_element(),
             );
         }
+
+        // Saved Queries library inside Explorer
+        let sq_group_key = "exp:saved-queries".to_string();
+        let sq_expanded = self.expanded_nodes.contains(&sq_group_key) || !filter_text.is_empty();
+        let matching_queries: Vec<SavedQuery> = self
+            .saved_queries
+            .iter()
+            .filter(|q| {
+                filter_text.is_empty()
+                    || fuzzy_matches(&filter_text, &q.name)
+                    || fuzzy_matches(&filter_text, &q.folder)
+                    || fuzzy_matches(&filter_text, &q.sql)
+            })
+            .cloned()
+            .collect();
+        if !self.saved_queries.is_empty() || filter_text.is_empty() {
+            row_pos.insert(sq_group_key.clone(), flat_items.len());
+            let sq_count = matching_queries.len();
+            flat_items.push(
+                h_flex()
+                    .id("exp-saved-queries-hdr")
+                    .w_full()
+                    .pl(px(6.0))
+                    .pr_2()
+                    .py_1()
+                    .mt_1()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.65))
+                    .gap_1p5()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.bg_elevated))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let key = "exp:saved-queries".to_string();
+                        if !this.expanded_nodes.insert(key.clone()) {
+                            this.expanded_nodes.remove(&key);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Icon::new(if sq_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(12.0))
+                                .text_color(theme.text_muted),
+                            )
+                            .child(
+                                Icon::new(IconName::BookOpen)
+                                    .size(px(13.0))
+                                    .text_color(theme.accent),
+                            )
+                            .child(
+                                div()
+                                    .text_size(rems(0.84))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_secondary)
+                                    .truncate()
+                                    .child(format!("Saved Queries ({sq_count})")),
+                            ),
+                    )
+                    .child(
+                        Button::new("exp-save-active-query")
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .icon(IconName::Plus)
+                            .label("Save")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.save_active_query(true, window, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+
+            if sq_expanded {
+                if matching_queries.is_empty() {
+                    flat_items.push(
+                        div()
+                            .w_full()
+                            .pl(px(26.0))
+                            .pr_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child("No saved queries yet. Press Save or Cmd/Ctrl+S.")
+                            .into_any_element(),
+                    );
+                } else {
+                    for q in matching_queries {
+                        let qid = q.id;
+                        let eng_col = engine_color(&q.engine);
+                        let badge = q.engine.short_badge().to_string();
+                        let qname = q.name.clone();
+                        let qfolder = q.folder.clone();
+                        let is_open = self
+                            .tabs
+                            .get(self.active_tab_idx)
+                            .and_then(|t| t.saved_query_id)
+                            == Some(qid);
+                        flat_items.push(
+                            h_flex()
+                                .id(("exp-sq", qid.as_u128() as u64))
+                                .w_full()
+                                .pl(px(22.0))
+                                .pr_2()
+                                .py_1()
+                                .gap_1p5()
+                                .rounded(r_xs(cx))
+                                .items_center()
+                                .justify_between()
+                                .bg(if is_open {
+                                    theme.accent_muted
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .hover(|s| s.bg(theme.bg_elevated))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_saved_query_in_tab(qid, window, cx);
+                                }))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .rounded(r_xs(cx))
+                                                .bg(eng_col.opacity(0.16))
+                                                .text_size(rems(0.72))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(eng_col)
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(rems(0.84))
+                                                .text_color(theme.text_primary)
+                                                .child(qname),
+                                        )
+                                        .when(!qfolder.is_empty() && qfolder != "General", |h| {
+                                            h.child(
+                                                div()
+                                                    .text_size(rems(0.72))
+                                                    .text_color(theme.text_muted)
+                                                    .child(qfolder),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    Button::new(("exp-sq-del", qid.as_u128() as u64))
+                                        .ghost()
+                                        .with_size(Size::XSmall)
+                                        .icon(IconName::Delete)
+                                        .tooltip("Delete saved query")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_saved_query(qid, cx);
+                                        })),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
         *self.explorer_row_positions.borrow_mut() = row_pos;
 
         v_flex()
@@ -5497,7 +6221,8 @@ impl KoshWorkspace {
                             .track_scroll(&self.explorer_scroll)
                             .py_1()
                             .pb_4()
-                            .px_0()
+                            .pl_0()
+                            .pr_3()
                             .gap_0()
                             .children(flat_items),
                     )
@@ -7483,19 +8208,33 @@ impl KoshWorkspace {
                                         )
                                     })
                                     .child(
-                                        div()
-                                            .text_size(rems(0.88))
-                                            .font_weight(if is_cur {
-                                                gpui::FontWeight::SEMIBOLD
-                                            } else {
-                                                gpui::FontWeight::NORMAL
-                                            })
-                                            .text_color(if is_cur {
-                                                theme.selection_border
-                                            } else {
-                                                theme.text_muted
-                                            })
-                                            .child(title),
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(rems(0.88))
+                                                    .font_weight(if is_cur {
+                                                        gpui::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui::FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if is_cur {
+                                                        theme.selection_border
+                                                    } else {
+                                                        theme.text_muted
+                                                    })
+                                                    .child(title),
+                                            )
+                                            .when(tab.dirty, |h| {
+                                                h.child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded(r_pill(cx))
+                                                        .bg(theme.accent),
+                                                )
+                                            }),
                                     )
                                     .when(tabs_count > 1, |h| {
                                         h.child(
@@ -7559,6 +8298,25 @@ impl KoshWorkspace {
                                     })),
                             )
                             .child(
+                                Button::new("save-query-btn")
+                                    .with_size(Size::XSmall)
+                                    .label(if active_tab.is_some_and(|t| t.dirty) {
+                                        "Save*"
+                                    } else {
+                                        "Save"
+                                    })
+                                    .map(|b| {
+                                        if active_tab.is_some_and(|t| t.dirty) {
+                                            b.outline()
+                                        } else {
+                                            b.ghost()
+                                        }
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_active_query(false, window, cx);
+                                    })),
+                            )
+                            .child(
                                 Button::new("format-sql-btn")
                                     .ghost()
                                     .with_size(Size::XSmall)
@@ -7594,8 +8352,9 @@ impl KoshWorkspace {
                             .text_xs()
                             .text_color(theme.text_muted)
                             .child(format!(
-                                "{} run · {} format",
+                                "{} run · {} save · {} format",
                                 shortcut_label(cx, "run_query"),
+                                shortcut_label(cx, "save_query"),
                                 shortcut_label(cx, "format_sql"),
                             )),
                     ),
@@ -7728,6 +8487,16 @@ impl KoshWorkspace {
                             .when(self.inspector_json_mode, |h| {
                                 let all_s = insp_scopes.clone();
                                 h.child(
+                                    Button::new("insp-wrap-btn")
+                                        .with_size(Size::XSmall)
+                                        .label("Wrap")
+                                        .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.wrap_fold_lines = !this.wrap_fold_lines;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
                                     Button::new("insp-exp-all")
                                         .ghost()
                                         .with_size(Size::XSmall)
@@ -7819,6 +8588,7 @@ impl KoshWorkspace {
             })
             .when(self.inspector_json_mode, |col| {
                 let ws_ent = cx.entity().clone();
+                let wrap = self.wrap_fold_lines;
                 col.child(
                     v_flex()
                         .id("insp-scope-scroll")
@@ -7827,17 +8597,33 @@ impl KoshWorkspace {
                         .w_full()
                         .py_1()
                         .pb_4()
-                        .overflow_y_scrollbar()
+                        .pr_3()
+                        .map(|el| {
+                            if wrap {
+                                el.overflow_y_scrollbar()
+                            } else {
+                                el.overflow_scrollbar()
+                            }
+                        })
                         .children(insp_lines.iter().enumerate().map(|(ix, line)| {
                             let we = ws_ent.clone();
-                            render_fold_line_row(line, ix, theme, mono.clone(), cx.theme().mono_font_size, r_b, move |sid, _, cx| {
-                                we.update(cx, |this, cx| {
-                                    if !this.inspector_collapsed_scopes.insert(sid.clone()) {
-                                        this.inspector_collapsed_scopes.remove(&sid);
-                                    }
-                                    cx.notify();
-                                });
-                            })
+                            render_fold_line_row_opts(
+                                line,
+                                ix,
+                                theme,
+                                mono.clone(),
+                                cx.theme().mono_font_size,
+                                r_b,
+                                wrap,
+                                move |sid, _, cx| {
+                                    we.update(cx, |this, cx| {
+                                        if !this.inspector_collapsed_scopes.insert(sid.clone()) {
+                                            this.inspector_collapsed_scopes.remove(&sid);
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )
                         })),
                 )
             })
@@ -9621,17 +10407,16 @@ impl KoshWorkspace {
             )
             .child(match self.tools_subtab {
                 ToolsSubTab::MicroTools => v_flex()
-                    .id("micro-tools-scroll")
                     .flex_1()
                     .min_h_0()
-                    .pb_6()
-                    .overflow_y_scrollbar()
+                    .w_full()
+                    .overflow_hidden()
                     .child(
-                        h_flex()
-                            .flex_wrap()
+                        v_flex()
+                            .flex_shrink_0()
                             .gap_1()
                             .px_2()
-                            .py_1()
+                            .py_1p5()
                             .border_b_1()
                             .border_color(theme.border)
                             .child(
@@ -9676,49 +10461,94 @@ impl KoshWorkspace {
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .flex_wrap()
                             .px_2()
-                            .py_1()
+                            .py_1p5()
                             .gap_1()
                             .border_b_1()
                             .border_color(theme.border)
                             .justify_between()
                             .items_center()
-                            .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("JSON / SQL FORMATTER"))
                             .child(
                                 h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("AUTO FORMATTER"))
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(r_xs(cx))
+                                            .bg(if self.tool_format_ok { theme.accent.opacity(0.18) } else { theme.warning.opacity(0.18) })
+                                            .text_size(rems(0.72))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(if self.tool_format_ok { theme.selection_border } else { theme.warning })
+                                            .child(self.tool_format_badge.clone()),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
                                     .gap_1()
+                                    .items_center()
+                                    .child(
+                                        Button::new("tool-fmt-auto")
+                                            .with_size(Size::XSmall)
+                                            .label("Auto Format")
+                                            .map(|b| if self.tool_format_mode == AutoFormatMode::Auto { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_tool_formatter(AutoFormatMode::Auto, window, cx);
+                                            })),
+                                    )
                                     .child(
                                         Button::new("tool-fmt-json")
-                                            .primary()
                                             .with_size(Size::XSmall)
-                                            .label("Format JSON")
+                                            .label("JSON")
+                                            .map(|b| if self.tool_format_mode == AutoFormatMode::Json { b.primary() } else { b.ghost() })
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                let raw = this.tool_input.read(cx).value().to_string();
-                                                match serde_json::from_str::<serde_json::Value>(&raw) {
-                                                    Ok(v) => {
-                                                        let pretty = serde_json::to_string_pretty(&v).unwrap_or(raw);
-                                                        this.tool_input.update(cx, |i, cx| i.set_value(pretty.clone(), window, cx));
-                                                        this.tool_output = "Valid JSON formatted cleanly.".to_string();
-                                                    }
-                                                    Err(err) => {
-                                                        this.tool_output = format!("JSON Error: {err}");
-                                                    }
-                                                }
-                                                cx.notify();
+                                                this.run_tool_formatter(AutoFormatMode::Json, window, cx);
                                             })),
                                     )
                                     .child(
                                         Button::new("tool-fmt-sql")
+                                            .with_size(Size::XSmall)
+                                            .label("SQL")
+                                            .map(|b| if self.tool_format_mode == AutoFormatMode::Sql { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_tool_formatter(AutoFormatMode::Sql, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tool-fmt-min")
+                                            .with_size(Size::XSmall)
+                                            .label("Minify")
+                                            .map(|b| if self.tool_format_mode == AutoFormatMode::Minify { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_tool_formatter(AutoFormatMode::Minify, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tool-fmt-copy")
                                             .ghost()
                                             .with_size(Size::XSmall)
-                                            .label("Format SQL")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let raw = this.tool_input.read(cx).value().to_string();
-                                                let pretty = format_sql_pretty(&raw);
-                                                this.tool_input.update(cx, |i, cx| i.set_value(pretty, window, cx));
-                                                this.tool_output = "SQL formatted cleanly.".to_string();
+                                            .icon(IconName::Copy)
+                                            .tooltip("Copy formatted output")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let txt = this.tool_input.read(cx).value().to_string();
+                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt));
+                                                this.status_notice = "Copied formatted payload to clipboard.".to_string();
                                                 cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tool-fmt-console")
+                                            .ghost()
+                                            .with_size(Size::XSmall)
+                                            .label("To Console")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let txt = this.tool_input.read(cx).value().to_string();
+                                                this.insert_snippet_into_active(&txt, window, cx);
                                             })),
                                     ),
                             ),
@@ -9726,8 +10556,9 @@ impl KoshWorkspace {
                     .child(
                         div()
                             .flex_1()
-                            .min_h(px(140.0))
+                            .min_h(px(260.0))
                             .w_full()
+                            .overflow_hidden()
                             .child(
                                 Input::new(&self.tool_input)
                                     .appearance(false)
@@ -9736,7 +10567,17 @@ impl KoshWorkspace {
                             ),
                     )
                     .when(!self.tool_output.is_empty(), |col| {
-                        col.child(div().px_2().py_1().border_t_1().border_color(theme.border).text_xs().text_color(theme.success).child(self.tool_output.clone()))
+                        col.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_2p5()
+                                .py_1()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .text_xs()
+                                .text_color(if self.tool_format_ok { theme.success } else { theme.warning })
+                                .child(self.tool_output.clone()),
+                        )
                     })
                     .into_any_element(),
 
@@ -10297,7 +11138,7 @@ impl KoshWorkspace {
                                 .w(px(12.0))
                                 .child(
                                     Scrollbar::vertical(&self.search_scroll)
-                                        .scrollbar_show(ScrollbarShow::Hover),
+                                        .scrollbar_show(ScrollbarShow::Always),
                                 ),
                         ),
                 )
@@ -10336,6 +11177,7 @@ impl KoshWorkspace {
             .min_h_0()
             .overflow_y_scrollbar()
             .p_0()
+            .pr_4()
             .pb_6()
             .gap_0()
             .child(
@@ -11015,7 +11857,8 @@ impl KoshWorkspace {
                         .max_h(px(body_max_h))
                         .min_h_0()
                         .overflow_y_scrollbar()
-                        .pr_1()
+                        .pr_4()
+                        .pb_3()
                         .gap_2p5()
                         .child(
                             v_flex()
@@ -11527,8 +12370,9 @@ impl KoshWorkspace {
                 .child(
                     div()
                         .p_2()
+                        .pr_4()
                         .max_h(px(220.0))
-                        .overflow_y_scrollbar()
+                        .overflow_scrollbar()
                         .rounded(r_sm(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -12230,6 +13074,7 @@ impl KoshWorkspace {
                                     .max_h(px(180.0))
                                     .overflow_y_scrollbar()
                                     .p_2()
+                                    .pr_4()
                                     .rounded(r_sm(cx))
                                     .bg(theme.bg_base)
                                     .text_xs()
@@ -12359,6 +13204,7 @@ impl KoshWorkspace {
                         .max_h(px(280.0))
                         .overflow_y_scrollbar()
                         .p_3()
+                        .pr_4()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -12451,6 +13297,7 @@ impl KoshWorkspace {
                         .max_h(px(300.0))
                         .overflow_y_scrollbar()
                         .p_2p5()
+                        .pr_4()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -12530,8 +13377,9 @@ impl KoshWorkspace {
                 .child(
                     div()
                         .p_2p5()
+                        .pr_4()
                         .max_h(px(300.0))
-                        .overflow_y_scrollbar()
+                        .overflow_scrollbar()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -12563,6 +13411,92 @@ impl KoshWorkspace {
                                 .label("Execute Transaction")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.execute_commit_statements(stmts_exec.clone(), window, cx);
+                                })),
+                        ),
+                ),
+        ))
+        .into_any_element()
+    }
+
+    fn render_save_query_modal(
+        &self,
+        theme: &ResolvedKoshTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(m) = &self.save_query_modal else {
+            return div().into_any_element();
+        };
+        let is_rename = m.existing_id.is_some();
+        modal_backdrop(modal_card(
+            theme.bg_modal,
+            theme.border,
+            460.0,
+            v_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(kosh_app_icon_badge(24.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(if is_rename {
+                                            "Save Query As..."
+                                        } else {
+                                            "Save Query to Workspace"
+                                        }),
+                                ),
+                        )
+                        .child(
+                            Button::new("close-sq-modal")
+                                .outline()
+                                .with_size(Size::XSmall)
+                                .icon(IconName::Close)
+                                .label("Esc")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_all_modals(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().text_color(theme.text_muted).child("Query Name"))
+                        .child(Input::new(&m.name_input).with_size(Size::Small)),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_xs().text_color(theme.text_muted).child("Folder / Group"))
+                        .child(Input::new(&m.folder_input).with_size(Size::Small)),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("sq-cancel")
+                                .outline()
+                                .with_size(Size::Small)
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_all_modals(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("sq-confirm")
+                                .primary()
+                                .with_size(Size::Small)
+                                .icon(IconName::Check)
+                                .label("Save Query")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_save_query_modal(window, cx);
                                 })),
                         ),
                 ),

@@ -207,7 +207,11 @@ struct WindowControls {
 
 impl RenderOnce for WindowControls {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        if cfg!(target_os = "macos") {
+        // Native OS decorations (macOS traffic lights, or Linux/WM server decorations)
+        // already provide close/minimize/maximize controls — never draw duplicates.
+        if cfg!(target_os = "macos")
+            || !matches!(window.window_decorations(), Decorations::Client { .. })
+        {
             return div().id("window-controls");
         }
 
@@ -254,6 +258,7 @@ impl RenderOnce for TitleBar {
         let is_client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
         let is_linux = cfg!(target_os = "linux");
         let is_macos = cfg!(target_os = "macos");
+        let handles_window_drag = is_macos || is_client_decorated;
 
         let state = window.use_state(cx, |_, _| TitleBarState { should_move: false });
 
@@ -271,37 +276,41 @@ impl RenderOnce for TitleBar {
                 .bg(cx.theme().title_bar)
                 .overflow_hidden()
                 .refine_style(&self.style)
-                .when(is_linux, |this| {
+                .when(is_linux && is_client_decorated, |this| {
                     this.on_double_click(|_, window, _| window.zoom_window())
                 })
                 .when(is_macos, |this| {
                     this.on_double_click(|_, window, _| window.titlebar_double_click())
                 })
-                .on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
-                    state.should_move = false;
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    window.listener_for(&state, |state, _, _, _| {
-                        state.should_move = true;
-                    }),
-                )
-                .on_mouse_up(
-                    MouseButton::Left,
-                    window.listener_for(&state, |state, _, _, _| {
+                .when(handles_window_drag, |this| {
+                    this.on_mouse_down_out(window.listener_for(&state, |state, _, _, _| {
                         state.should_move = false;
-                    }),
-                )
-                .on_mouse_move(window.listener_for(&state, |state, _, window, _| {
-                    if state.should_move {
-                        state.should_move = false;
-                        window.start_window_move();
-                    }
-                }))
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        window.listener_for(&state, |state, _, _, _| {
+                            state.should_move = true;
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        window.listener_for(&state, |state, _, _, _| {
+                            state.should_move = false;
+                        }),
+                    )
+                    .on_mouse_move(window.listener_for(&state, |state, _, window, _| {
+                        if state.should_move {
+                            state.should_move = false;
+                            window.start_window_move();
+                        }
+                    }))
+                })
                 .child(
                     h_flex()
                         .id("bar")
-                        .window_control_area(WindowControlArea::Drag)
+                        .when(handles_window_drag, |this| {
+                            this.window_control_area(WindowControlArea::Drag)
+                        })
                         .when(window.is_fullscreen(), |this| this.pl_3())
                         .h_full()
                         .justify_between()

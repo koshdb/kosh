@@ -262,6 +262,9 @@ impl Dock {
         cx.defer_in(window, move |_, window, cx| {
             item.set_collapsed(!open, window, cx);
         });
+        let _ = self.dock_area.update(cx, |_, cx| {
+            cx.emit(super::DockEvent::LayoutChanged);
+        });
         cx.notify();
     }
 
@@ -359,8 +362,13 @@ impl Dock {
         cx.notify();
     }
 
-    fn done_resizing(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.resizing = false;
+    fn done_resizing(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.resizing {
+            self.resizing = false;
+            let _ = self.dock_area.update(cx, |_, cx| {
+                cx.emit(super::DockEvent::LayoutChanged);
+            });
+        }
     }
 }
 

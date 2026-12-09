@@ -498,7 +498,7 @@ pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &m
         theme.panel_radius = px(prefs.border_radius);
         theme.show_focus_indicator = prefs.show_focus_indicator;
         theme.focus_border_width = px(prefs.focus_border_width);
-        theme.scrollbar_show = ScrollbarShow::Hover;
+        theme.scrollbar_show = ScrollbarShow::Always;
         theme.shadow = spec.is_dark;
 
         theme.colors.background = resolved.bg_base;
@@ -540,6 +540,18 @@ pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &m
         theme.colors.success = resolved.success;
         theme.colors.warning = resolved.warning;
         theme.colors.danger = resolved.danger;
+        theme.colors.scrollbar = Hsla {
+            a: 0.06,
+            ..resolved.border
+        };
+        theme.colors.scrollbar_thumb = Hsla {
+            a: if spec.is_dark { 0.45 } else { 0.38 },
+            ..resolved.text_muted
+        };
+        theme.colors.scrollbar_thumb_hover = Hsla {
+            a: 0.85,
+            ..resolved.accent
+        };
         theme.colors.slider_bar = resolved.accent;
         theme.colors.slider_thumb = resolved.text_primary;
         theme.colors.drag_border = resolved.accent;

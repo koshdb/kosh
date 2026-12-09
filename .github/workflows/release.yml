@@ -256,11 +256,12 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **< 100 MB Footprint & Near-Zero Idle CPU**: Re-architected catalog snapshots around `Arc<CatalogSnapshot>` with lazy per-connection disk caching (`catalog_cache/<id>.json`), lazy on-demand bundled font registration, narrowed binary release optimization (`opt-level = "s"`, symbol stripping), and zero-clone Explorer rendering (`95.4 MB` physical footprint, `0.0%` idle CPU).
-            - **Flattened, Clutter-Free Native UI**: Removed nested card-in-card containers across Appearance, Grid, Fonts, Shortcuts, and Themes; deduplicated Font Studio into one unified searchable list; compactified Grid type color presets with expandable swatch trays; and replaced bordered DataGrid toolbar groups with hairline dividers.
-            - **Complete Keyboard (`Tab` / `Shift+Tab`) & Autoscroll Navigation**: Fixed single-line `Input` Tab trapping so `Tab`/`Shift+Tab` flows cleanly through every modal, setting, slider, switch, color swatch, theme row, and toolbar control—with automatic scroll-into-view and top-layer unclipped focus rings.
-            - **Clean Startup & Zero Warnings**: Engine-aware starter playground avoids running SQL against MongoDB/Redis at launch, fixed embedded `kosh-app-icon.png` resource loading, and resolved all compiler, packaging, and Clippy warnings under `-D warnings`.
-            - **Auto-Updater & Post-Update Notes**: Seamless cross-platform update download progress, SHA-256 checksum verification, atomic binary/bundle replacement, and automatic Release Notes modal on relaunch.
+            - **Workspace Window & Layout Memory (`workspace_layout.json`)**: Automatically remembers window position, size, maximized/fullscreen state, split sizes, dock open/collapsed states, and active panel tabs across restarts.
+            - **Saved Queries Library (`saved_queries.json`)**: Save (`Cmd/Ctrl+S` / `Cmd/Ctrl+Shift+S`), organize by folder, browse directly in Explorer & Search Everywhere, and reopen saved queries with dirty-tab `•` tracking.
+            - **Native Windows & Linux Desktop Packaging**: Eliminates the extra Windows console window via `windows_subsystem = "windows"`, removes duplicate Linux titlebar controls in favor of native OS server decorations, and bundles valid AppStream metadata (`cd.cc.kosh.Kosh.appdata.xml`) for zero-warning Linux AppImages.
+            - **Scroll-Synced DataGrid & Crisp Scrollbars**: Locks header horizontal scroll and pinned `#` column 100% with grid body scrolling, cleans up toolbar groups with row/col/latency stats moved to the bottom StatusBar, and keeps high-contrast scrollbars reliably visible on top across modals and panels.
+            - **Auto-Detecting Micro-Tools & Horizontal Scope View**: Auto-detects JSON, escaped JSON literals, JWTs, XML, URL query strings, and SQL inside a roomy formatter viewport, plus adds horizontal scrolling & toggleable line wrap across Execution Plan, SQL Diff, DDL & Routines, and Cell Inspector Scope View.
+            - **Zero Warnings & Auto-Updater**: Passes strict `rustc` & `clippy --all-targets -- -D warnings` with automatic post-update Release Notes and sanitized crash diagnostics.
 
             ### Downloads
             | Platform | Architecture | Packages |

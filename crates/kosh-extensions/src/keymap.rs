@@ -108,6 +108,18 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+Shift+F",
     },
     ShortcutDescriptor {
+        id: "save_query",
+        label: "Save Active Query",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+S",
+    },
+    ShortcutDescriptor {
+        id: "save_query_as",
+        label: "Save Active Query As...",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+Shift+S",
+    },
+    ShortcutDescriptor {
         id: "new_query_tab",
         label: "New SQL Query Tab",
         category: ShortcutCategory::Navigation,

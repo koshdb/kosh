@@ -14,10 +14,10 @@
     <p>
       Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI.
       It supports PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey,
-      ClickHouse, and SQL Server, plus community extensions in native Lua and out-of-process driver plugins.
+      ClickHouse, and SQL Server, plus Pure-Rust Rhai extensions and out-of-process driver plugins.
     </p>
   </description>
   <releases>
-    <release version="0.1.0" date="2026-12-05" />
+    <release version="0.2.0-beta.5" date="2026-12-09" />
   </releases>
 </component>

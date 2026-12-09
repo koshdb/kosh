@@ -1,18 +1,24 @@
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 #![allow(unexpected_cfgs)]
 
 mod app_menus;
 mod completion;
 mod data_grid;
 mod diagnostics;
+mod layout_state;
 mod modals;
 mod panels;
+mod saved_queries;
 mod structured_viewer;
 mod theme_bridge;
 mod updater;
 mod vault;
 mod workspace;
 
-use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{AppContext, Application, WindowOptions, px, size};
 use std::sync::Arc;
 use kosh_drivers::ConnectionManager;
 use kosh_extensions::ExtensionHost;
@@ -26,7 +32,7 @@ use crate::workspace::KoshWorkspace;
 pub fn app_version() -> &'static str {
     option_env!("KOSH_VERSION")
         .filter(|v| !v.is_empty())
-        .unwrap_or("0.2.0-beta.4")
+        .unwrap_or("0.2.0-beta.5")
 }
 
 fn main() {
@@ -64,11 +70,19 @@ fn main() {
         app_menus::register_app_menus_and_hints(cx, diag_on_close.clone());
 
         let initial_backdrop = theme_bridge::window_background_for_prefs(&initial_prefs);
+        let saved_layout = layout_state::load_workspace_layout(extensions.config_dir());
+        let initial_window_bounds = layout_state::resolve_initial_window_bounds(
+            saved_layout.as_ref().and_then(|s| s.window_bounds.as_ref()),
+            cx,
+        );
 
-        let bounds = Bounds::centered(None, size(px(1420.0), px(900.0)), cx);
         let mut opts = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
+            window_bounds: Some(initial_window_bounds),
+            titlebar: if cfg!(target_os = "linux") {
+                None
+            } else {
+                Some(TitleBar::title_bar_options())
+            },
             window_background: initial_backdrop,
             ..Default::default()
         };
@@ -80,7 +94,12 @@ fn main() {
         let upd = updater.clone();
 
         cx.open_window(opts, |window, cx| {
-            let view = cx.new(|cx| KoshWorkspace::new(mgr, ext, diag, upd, window, cx));
+            #[cfg(target_os = "linux")]
+            {
+                window.set_window_title("Kosh");
+                window.request_decorations(gpui::WindowDecorations::Server);
+            }
+            let view = cx.new(|cx| KoshWorkspace::new(mgr, ext, diag, upd, saved_layout, window, cx));
             cx.new(|cx| Root::new(view, window, cx))
         })
         .expect("Failed opening main window");

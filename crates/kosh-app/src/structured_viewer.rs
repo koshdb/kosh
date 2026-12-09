@@ -670,13 +670,16 @@ pub fn token_color(kind: TokenKind, theme: &ResolvedKoshTheme) -> Hsla {
 }
 
 /// Render a single `FoldLine` with line number, interactive fold chevron icon, and highlighted spans.
-pub fn render_fold_line_row(
+/// Supports both horizontal non-wrapping scroll (`wrap_lines = false`) and wrapped multi-line display.
+#[allow(clippy::too_many_arguments)]
+pub fn render_fold_line_row_opts(
     line: &FoldLine,
     row_id: usize,
     theme: &ResolvedKoshTheme,
     mono_font: SharedString,
     mono_size: gpui::Pixels,
     badge_radius: gpui::Pixels,
+    wrap_lines: bool,
     on_toggle_scope: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     let scope_opt = line.scope_id.clone();
@@ -684,13 +687,22 @@ pub fn render_fold_line_row(
     let indent_px = (line.indent as f32) * 16.0;
     let line_num_size = gpui::px((f32::from(mono_size) - 1.5).max(10.0));
 
+    let code_spans = line.spans.iter().map(|sp| {
+        div()
+            .text_size(mono_size)
+            .font_family(mono_font.clone())
+            .text_color(token_color(sp.kind, theme))
+            .when(!wrap_lines, |s| s.flex_none().whitespace_nowrap())
+            .child(sp.text.clone())
+    });
+
     div()
         .id(("fold-line", row_id))
-        .w_full()
-        .h(gpui::px(22.0))
+        .when(wrap_lines, |d| d.w_full().min_h(gpui::px(22.0)).py_0p5())
+        .when(!wrap_lines, |d| d.min_w_full().flex_shrink_0().h(gpui::px(22.0)))
         .px_2()
         .flex()
-        .items_center()
+        .map(|d| if wrap_lines { d.items_start() } else { d.items_center() })
         .gap_1p5()
         .hover(|s| s.bg(theme.bg_surface))
         .child(
@@ -733,25 +745,57 @@ pub fn render_fold_line_row(
                 }),
         )
         .child(div().w(gpui::px(indent_px)).flex_shrink_0())
-        .children(line.spans.iter().map(|sp| {
-            div()
-                .text_size(mono_size)
-                .font_family(mono_font.clone())
-                .text_color(token_color(sp.kind, theme))
-                .child(sp.text.clone())
-        }))
-        .when_some(line.collapsed_summary.as_ref(), |d, summary| {
-            d.child(
+        .map(|row| {
+            let summary_badge = line.collapsed_summary.as_ref().map(|summary| {
                 div()
                     .ml_2()
                     .px_1p5()
+                    .flex_none()
+                    .whitespace_nowrap()
                     .rounded(badge_radius)
                     .bg(theme.accent_muted)
                     .text_size(line_num_size)
                     .text_color(theme.selection_border)
-                    .child(summary.clone()),
-            )
+                    .child(summary.clone())
+            });
+            if wrap_lines {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .children(code_spans)
+                        .when_some(summary_badge, |d, b| d.child(b)),
+                )
+            } else {
+                row.children(code_spans)
+                    .when_some(summary_badge, |d, b| d.child(b))
+            }
         })
+}
+
+/// Render a single `FoldLine` with horizontal scrollability by default.
+pub fn render_fold_line_row(
+    line: &FoldLine,
+    row_id: usize,
+    theme: &ResolvedKoshTheme,
+    mono_font: SharedString,
+    mono_size: gpui::Pixels,
+    badge_radius: gpui::Pixels,
+    on_toggle_scope: impl Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    render_fold_line_row_opts(
+        line,
+        row_id,
+        theme,
+        mono_font,
+        mono_size,
+        badge_radius,
+        false,
+        on_toggle_scope,
+    )
 }
 
 #[cfg(test)]

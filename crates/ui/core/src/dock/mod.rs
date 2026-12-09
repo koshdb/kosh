@@ -1460,7 +1460,9 @@ impl DockArea {
             self.bottom_dock = Some(bottom_dock_state.to_dock(weak_self.clone(), window, cx));
         }
 
-        self.items = state.center.to_item(weak_self, window, cx);
+        let items = state.center.to_item(weak_self, window, cx);
+        self.subscribe_item(&items, window, cx);
+        self.items = items;
         self.update_toggle_button_tab_panels(window, cx);
         Ok(())
     }

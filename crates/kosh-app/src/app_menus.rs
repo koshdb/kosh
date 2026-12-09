@@ -8,6 +8,8 @@ actions!(
     [
         QuitKosh,
         NewQueryTab,
+        SaveQuery,
+        SaveQueryAs,
         NewConnectionModal,
         OpenTableDesigner,
         ReloadExtensions,
@@ -81,6 +83,8 @@ pub fn register_app_menus_and_hints(cx: &mut App, diagnostics: Arc<DiagnosticsSt
         KeyBinding::new("cmd--", ZoomOut, Some("Workspace")),
         KeyBinding::new("cmd-0", ResetZoom, Some("Workspace")),
         KeyBinding::new("cmd-t", NewQueryTab, Some("Workspace")),
+        KeyBinding::new("cmd-s", SaveQuery, Some("Workspace")),
+        KeyBinding::new("cmd-shift-s", SaveQueryAs, Some("Workspace")),
         KeyBinding::new("cmd-shift-o", NewConnectionModal, Some("Workspace")),
         KeyBinding::new("cmd-w", CloseActiveQueryTab, Some("Workspace")),
         KeyBinding::new("cmd-shift-f", FormatActiveSql, Some("Workspace")),
@@ -126,6 +130,8 @@ pub fn register_app_menus_and_hints(cx: &mut App, diagnostics: Arc<DiagnosticsSt
             name: "File".into(),
             items: vec![
                 MenuItem::action("New Query Console", NewQueryTab),
+                MenuItem::action("Save Active Query", SaveQuery),
+                MenuItem::action("Save Query As...", SaveQueryAs),
                 MenuItem::action("New Database Connection...", NewConnectionModal),
                 MenuItem::action("Visual DDL Table Designer...", OpenTableDesigner),
                 MenuItem::separator(),
