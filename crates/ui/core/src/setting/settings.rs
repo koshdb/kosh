@@ -91,7 +91,7 @@ impl Settings {
                         group.items = group
                             .items
                             .iter()
-                            .filter(|item| item.is_match(&query))
+                            .filter(|item| item.is_match(query))
                             .cloned()
                             .collect();
                         if group.items.is_empty() {
@@ -115,28 +115,28 @@ impl Settings {
     fn render_active_page(
         &self,
         state: &Entity<SettingsState>,
-        pages: &Vec<SettingPage>,
+        pages: &[SettingPage],
         options: &RenderOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
         let selected_index = state.read(cx).selected_index;
 
-        for (ix, page) in pages.into_iter().enumerate() {
+        for (ix, page) in pages.iter().enumerate() {
             if selected_index.page_ix == ix {
                 return page
-                    .render(ix, state, &options, window, cx)
+                    .render(ix, state, options, window, cx)
                     .into_any_element();
             }
         }
 
-        return div().into_any_element();
+        div().into_any_element()
     }
 
     fn render_sidebar(
         &self,
         state: &Entity<SettingsState>,
-        pages: &Vec<SettingPage>,
+        pages: &[SettingPage],
         _: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {

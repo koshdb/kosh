@@ -104,26 +104,24 @@ impl DatabaseSession for DuckDbSession {
                  FROM information_schema.columns
                  WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
                  ORDER BY table_schema, table_name, ordinal_position",
-            ) {
-                if let Ok(citer) = cstmt.query_map([], |cr| {
-                    Ok((
-                        cr.get::<_, String>(0)?,
-                        cr.get::<_, String>(1)?,
-                        ColumnInfo {
-                            name: cr.get(2)?,
-                            data_type: cr.get(3)?,
-                            nullable: cr.get::<_, String>(4)? == "YES",
-                            default_value: cr.get(5).ok(),
-                            is_primary_key: false,
-                            is_unique: false,
-                            auto_increment: false,
-                            comment: None,
-                        },
-                    ))
-                }) {
-                    for (sname, tname, col) in citer.filter_map(|r| r.ok()) {
-                        cols_by_table.entry((sname, tname)).or_default().push(col);
-                    }
+            ) && let Ok(citer) = cstmt.query_map([], |cr| {
+                Ok((
+                    cr.get::<_, String>(0)?,
+                    cr.get::<_, String>(1)?,
+                    ColumnInfo {
+                        name: cr.get(2)?,
+                        data_type: cr.get(3)?,
+                        nullable: cr.get::<_, String>(4)? == "YES",
+                        default_value: cr.get(5).ok(),
+                        is_primary_key: false,
+                        is_unique: false,
+                        auto_increment: false,
+                        comment: None,
+                    },
+                ))
+            }) {
+                for (sname, tname, col) in citer.filter_map(|r| r.ok()) {
+                    cols_by_table.entry((sname, tname)).or_default().push(col);
                 }
             }
 
@@ -132,47 +130,45 @@ impl DatabaseSession for DuckDbSession {
                  FROM information_schema.tables
                  WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
                  ORDER BY table_schema, table_name",
-            ) {
-                if let Ok(iter) = stmt.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                }) {
-                    for (schema_name, table_name, table_type) in iter.filter_map(|r| r.ok()) {
-                        let cols = cols_by_table
-                            .remove(&(schema_name.clone(), table_name.clone()))
-                            .unwrap_or_default();
+            ) && let Ok(iter) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            }) {
+                for (schema_name, table_name, table_type) in iter.filter_map(|r| r.ok()) {
+                    let cols = cols_by_table
+                        .remove(&(schema_name.clone(), table_name.clone()))
+                        .unwrap_or_default();
 
-                        let schema_entry = schemas_map
-                            .entry(schema_name.clone())
-                            .or_insert_with(|| SchemaInfo {
-                                name: schema_name.clone(),
-                                ..Default::default()
-                            });
+                    let schema_entry = schemas_map
+                        .entry(schema_name.clone())
+                        .or_insert_with(|| SchemaInfo {
+                            name: schema_name.clone(),
+                            ..Default::default()
+                        });
 
-                        let is_view = table_type.to_ascii_uppercase().contains("VIEW");
-                        let info = TableInfo {
-                            schema: Some(schema_name),
-                            name: table_name,
-                            kind: if is_view {
-                                TableKind::View
-                            } else {
-                                TableKind::Table
-                            },
-                            row_count_estimate: None,
-                            columns: cols,
-                            indexes: Vec::new(),
-                            foreign_keys: Vec::new(),
-                            triggers: Vec::new(),
-                            ddl: None,
-                        };
-                        if is_view {
-                            schema_entry.views.push(info);
+                    let is_view = table_type.to_ascii_uppercase().contains("VIEW");
+                    let info = TableInfo {
+                        schema: Some(schema_name),
+                        name: table_name,
+                        kind: if is_view {
+                            TableKind::View
                         } else {
-                            schema_entry.tables.push(info);
-                        }
+                            TableKind::Table
+                        },
+                        row_count_estimate: None,
+                        columns: cols,
+                        indexes: Vec::new(),
+                        foreign_keys: Vec::new(),
+                        triggers: Vec::new(),
+                        ddl: None,
+                    };
+                    if is_view {
+                        schema_entry.views.push(info);
+                    } else {
+                        schema_entry.tables.push(info);
                     }
                 }
             }
@@ -182,37 +178,35 @@ impl DatabaseSession for DuckDbSession {
                  FROM duckdb_functions()
                  WHERE internal = false AND function_type IN ('macro', 'aggregate')
                  LIMIT 200",
-            ) {
-                if let Ok(miter) = mstmt.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                    ))
-                }) {
-                    for (sname, fname, ftype, def) in miter.filter_map(|r| r.ok()) {
-                        let schema_entry = schemas_map
-                            .entry(sname.clone())
-                            .or_insert_with(|| SchemaInfo {
-                                name: sname.clone(),
-                                ..Default::default()
-                            });
-                        let kind = if ftype == "aggregate" {
-                            RoutineKind::Aggregate
-                        } else {
-                            RoutineKind::Macro
-                        };
-                        schema_entry.routines.push(RoutineInfo {
-                            schema: Some(sname),
-                            name: fname,
-                            kind,
-                            language: Some("SQL".to_string()),
-                            return_type: None,
-                            params: Vec::new(),
-                            definition: def,
+            ) && let Ok(miter) = mstmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            }) {
+                for (sname, fname, ftype, def) in miter.filter_map(|r| r.ok()) {
+                    let schema_entry = schemas_map
+                        .entry(sname.clone())
+                        .or_insert_with(|| SchemaInfo {
+                            name: sname.clone(),
+                            ..Default::default()
                         });
-                    }
+                    let kind = if ftype == "aggregate" {
+                        RoutineKind::Aggregate
+                    } else {
+                        RoutineKind::Macro
+                    };
+                    schema_entry.routines.push(RoutineInfo {
+                        schema: Some(sname),
+                        name: fname,
+                        kind,
+                        language: Some("SQL".to_string()),
+                        return_type: None,
+                        params: Vec::new(),
+                        definition: def,
+                    });
                 }
             }
 
@@ -220,29 +214,27 @@ impl DatabaseSession for DuckDbSession {
                 "SELECT schema_name, sequence_name, start_value, increment_by
                  FROM duckdb_sequences()
                  LIMIT 200",
-            ) {
-                if let Ok(siter) = sstmt.query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2).ok(),
-                        r.get::<_, i64>(3).ok(),
-                    ))
-                }) {
-                    for (sname, seq_name, start_value, increment) in siter.filter_map(|r| r.ok()) {
-                        let schema_entry = schemas_map
-                            .entry(sname.clone())
-                            .or_insert_with(|| SchemaInfo {
-                                name: sname,
-                                ..Default::default()
-                            });
-                        schema_entry.sequences.push(SequenceInfo {
-                            name: seq_name,
-                            data_type: Some("BIGINT".to_string()),
-                            start_value,
-                            increment,
+            ) && let Ok(siter) = sstmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2).ok(),
+                    r.get::<_, i64>(3).ok(),
+                ))
+            }) {
+                for (sname, seq_name, start_value, increment) in siter.filter_map(|r| r.ok()) {
+                    let schema_entry = schemas_map
+                        .entry(sname.clone())
+                        .or_insert_with(|| SchemaInfo {
+                            name: sname,
+                            ..Default::default()
                         });
-                    }
+                    schema_entry.sequences.push(SequenceInfo {
+                        name: seq_name,
+                        data_type: Some("BIGINT".to_string()),
+                        start_value,
+                        increment,
+                    });
                 }
             }
 

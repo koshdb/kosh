@@ -219,7 +219,7 @@ impl ListDelegate for ContextMenuDelegate {
         };
 
         self.menu.update(cx, |this, cx| {
-            this.select_item(&item, window, cx);
+            this.select_item(item, window, cx);
         });
     }
 }
@@ -261,11 +261,8 @@ impl CompletionMenu {
             let _subscriptions =
                 vec![
                     cx.subscribe(&list, |this: &mut Self, _, ev: &ListEvent, cx| {
-                        match ev {
-                            ListEvent::Confirm(_) => {
-                                this.hide(cx);
-                            }
-                            _ => {}
+                        if let ListEvent::Confirm(_) = ev {
+                            this.hide(cx);
                         }
                         cx.notify();
                     }),
@@ -437,12 +434,8 @@ impl CompletionMenu {
 
     fn origin(&self, cx: &App) -> Option<Point<Pixels>> {
         let editor = self.editor.read(cx);
-        let Some(last_layout) = editor.last_layout.as_ref() else {
-            return None;
-        };
-        let Some(cursor_origin) = last_layout.cursor_bounds.map(|b| b.origin) else {
-            return None;
-        };
+        let last_layout = editor.last_layout.as_ref()?;
+        let cursor_origin = last_layout.cursor_bounds.map(|b| b.origin)?;
 
         let scroll_origin = self.editor.read(cx).scroll_handle.offset();
 

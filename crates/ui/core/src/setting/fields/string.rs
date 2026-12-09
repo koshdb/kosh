@@ -56,12 +56,9 @@ where
                 |window, cx| {
                     let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
                     let _subscription = cx.subscribe(&input, {
-                        move |_, input, event: &InputEvent, cx| match event {
-                            InputEvent::Change => {
-                                let value = input.read(cx).value();
-                                set_value(value.into(), cx);
-                            }
-                            _ => {}
+                        move |_, input, event: &InputEvent, cx| if let InputEvent::Change = event {
+                            let value = input.read(cx).value();
+                            set_value(value.into(), cx);
                         }
                     });
 

@@ -752,9 +752,7 @@ where
             return None;
         }
 
-        let Some(sort) = col_group.column.sort else {
-            return None;
-        };
+        let sort = col_group.column.sort?;
 
         let (icon, is_on) = match sort {
             ColumnSort::Ascending => (IconName::SortAscending, true),
@@ -816,7 +814,7 @@ where
                                     self.options.size.table_cell_padding().right - paddings.right;
                                 this.pr(offset_pr.max(px(0.)))
                             })
-                            .children(self.render_sort_icon(col_ix, &col_group, window, cx)),
+                            .children(self.render_sort_icon(col_ix, col_group, window, cx)),
                     )
                     .when(movable, |this| {
                         this.on_drag(
@@ -971,7 +969,7 @@ where
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let horizontal_scroll_handle = self.horizontal_scroll_handle.clone();
-        let is_stripe_row = self.options.stripe && row_ix % 2 != 0;
+        let is_stripe_row = self.options.stripe && !row_ix.is_multiple_of(2);
         let is_selected = self.selected_row == Some(row_ix);
         let view = cx.entity().clone();
         let row_height = self.options.size.table_row_height();
@@ -1182,7 +1180,7 @@ where
         }
 
         // Print avg measure time of each td
-        if self._measure.len() > 0 {
+        if !self._measure.is_empty() {
             let total = self
                 ._measure
                 .iter()

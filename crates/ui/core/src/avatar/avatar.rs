@@ -149,8 +149,8 @@ mod tests {
 
     #[test]
     fn test_avatar_text_initials() {
-        assert_eq!(extract_text_initials(&"Jason Lee"), "JL".to_string());
-        assert_eq!(extract_text_initials(&"Foo Bar Dar"), "FB".to_string());
-        assert_eq!(extract_text_initials(&"huacnlee"), "HU".to_string());
+        assert_eq!(extract_text_initials("Jason Lee"), "JL".to_string());
+        assert_eq!(extract_text_initials("Foo Bar Dar"), "FB".to_string());
+        assert_eq!(extract_text_initials("huacnlee"), "HU".to_string());
     }
 }

@@ -6,7 +6,7 @@ use gpui::{
 };
 
 /// Standard cubic Bézier handle ratio approximating a 90-degree circular arc.
-pub(super) const KAPPA: f32 = 0.552_284_75;
+pub(super) const KAPPA: f32 = 0.552_284_8;
 
 /// Shared per-frame layout metrics populated during GPUI `prepaint` and consumed during `paint`.
 #[derive(Clone, Copy, Default)]

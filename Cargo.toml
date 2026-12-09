@@ -22,7 +22,6 @@ description = "Kosh — High-performance native cross-platform database IDE buil
 [workspace.dependencies]
 anyhow = "1"
 async-trait = "0.1"
-base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 compact_str = { version = "0.9", features = ["serde"] }
@@ -53,7 +52,7 @@ sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
 sysinfo = "0.38"
 tar = "0.4"
 thiserror = "2"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "time", "sync", "macros", "process"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 toml = "1"
@@ -78,10 +77,10 @@ tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_j
 tokio-postgres-rustls = { version = "0.14", features = ["ring", "webpki-roots"] }
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "thin"
-codegen-units = 1
-strip = "debuginfo"
+codegen-units = 4
+strip = "symbols"
 panic = "abort"
 
 [profile.dev.package."*"]

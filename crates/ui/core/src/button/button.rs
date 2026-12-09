@@ -544,8 +544,10 @@ impl RenderOnce for Button {
                     return;
                 }
 
-                // Avoid focus on mouse down.
-                window.prevent_default();
+                // Avoid focus on mouse down only when this button is not a keyboard tab stop.
+                if !self.tab_stop {
+                    window.prevent_default();
+                }
             })
             .when_some(self.on_click, |this, on_click| {
                 let on_click_kb = on_click.clone();
@@ -746,10 +748,7 @@ impl ButtonVariant {
     }
 
     fn underline(&self, _: &App) -> bool {
-        match self {
-            ButtonVariant::Link => true,
-            _ => false,
-        }
+        matches!(self, ButtonVariant::Link)
     }
 
     fn shadow(&self, outline: bool, _: &App) -> bool {

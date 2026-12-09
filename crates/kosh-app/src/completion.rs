@@ -14,7 +14,7 @@ use kosh_core::{
 #[derive(Clone)]
 pub struct CompletionSnapshot {
     pub engine: EngineKind,
-    pub catalog: Option<CatalogSnapshot>,
+    pub catalog: Option<Arc<CatalogSnapshot>>,
     pub extra_snippets: Vec<(String, String, String)>,
 }
 
@@ -58,7 +58,7 @@ impl CompletionProvider for KoshCompletionProvider {
         cx.background_spawn(async move {
             let suggestions = suggest_completions(
                 &snap.engine,
-                snap.catalog.as_ref(),
+                snap.catalog.as_deref(),
                 &full_text,
                 safe_offset,
                 &snap.extra_snippets,

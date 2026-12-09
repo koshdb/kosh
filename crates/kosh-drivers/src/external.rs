@@ -60,7 +60,7 @@ impl ExternalProcessSession {
 
         session
             .call(DriverRpcRequest::Connect {
-                profile: profile.clone(),
+                profile: Box::new(profile.clone()),
             })
             .await?;
 

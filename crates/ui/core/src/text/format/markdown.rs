@@ -22,7 +22,7 @@ pub(crate) fn parse(
     cx: &mut NodeContext,
     highlight_theme: &HighlightTheme,
 ) -> Result<node::Node, SharedString> {
-    markdown::to_mdast(&raw, &ParseOptions::gfm())
+    markdown::to_mdast(raw, &ParseOptions::gfm())
         .map(|n| ast_to_node(n, style, cx, highlight_theme))
         .map_err(|e| e.to_string().into())
 }
@@ -30,11 +30,8 @@ pub(crate) fn parse(
 fn parse_table_row(table: &mut Table, node: &mdast::TableRow, cx: &mut NodeContext) {
     let mut row = TableRow::default();
     node.children.iter().for_each(|c| {
-        match c {
-            Node::TableCell(cell) => {
-                parse_table_cell(&mut row, cell, cx);
-            }
-            _ => {}
+        if let Node::TableCell(cell) = c {
+            parse_table_cell(&mut row, cell, cx);
         };
     });
     table.children.push(row);
@@ -76,7 +73,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::Emphasis(val) => {
             let mut child_paragraph = Paragraph::default();
             for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx));
             }
             paragraph.push(
                 InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().italic())]),
@@ -85,7 +82,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::Strong(val) => {
             let mut child_paragraph = Paragraph::default();
             for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx));
             }
             paragraph.push(
                 InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().bold())]),
@@ -94,7 +91,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
         Node::Delete(val) => {
             let mut child_paragraph = Paragraph::default();
             for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx));
             }
             paragraph.push(
                 InlineNode::new(&text)
@@ -116,7 +113,7 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
 
             let mut child_paragraph = Paragraph::default();
             for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
+                text.push_str(&parse_paragraph(&mut child_paragraph, child, cx));
             }
 
             // FIXME: GPUI InteractiveText does not support inline images yet.

@@ -214,6 +214,26 @@ pub struct DataGridView {
 
 impl EventEmitter<DataGridEvent> for DataGridView {}
 
+#[derive(Clone, Debug)]
+pub struct GridMetricsConfig {
+    pub theme: ResolvedKoshTheme,
+    pub row_height: f32,
+    pub show_null_badges: bool,
+    pub pin_serial_column: bool,
+    pub show_column_types: bool,
+    pub type_styles: GridTypeStyles,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NavKeyFlags {
+    shift: bool,
+    plain_nav: bool,
+    mod_or_ctrl: bool,
+    alt: bool,
+}
+
+type GridMenuAction = Box<dyn Fn(&mut DataGridView, &mut Window, &mut Context<DataGridView>) + 'static>;
+
 impl Focusable for DataGridView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -223,12 +243,7 @@ impl Focusable for DataGridView {
 impl DataGridView {
     pub fn new(
         engine: EngineKind,
-        theme: ResolvedKoshTheme,
-        row_height: f32,
-        show_null_badges: bool,
-        pin_serial_column: bool,
-        show_column_types: bool,
-        type_styles: GridTypeStyles,
+        metrics: GridMetricsConfig,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -285,11 +300,11 @@ impl DataGridView {
             staged: StagedChanges::default(),
             col_widths: Vec::new(),
             scroll_handle: UniformListScrollHandle::new(),
-            row_height,
-            show_null_badges,
-            pin_serial_column,
-            show_column_types,
-            type_styles,
+            row_height: metrics.row_height,
+            show_null_badges: metrics.show_null_badges,
+            pin_serial_column: metrics.pin_serial_column,
+            show_column_types: metrics.show_column_types,
+            type_styles: metrics.type_styles,
             table_viewport_bounds: None,
             is_dragging_selection: false,
             is_dragging_rows: false,
@@ -315,27 +330,18 @@ impl DataGridView {
             collapsed_scopes: HashSet::new(),
             cached_viewer_lines: Vec::new(),
             cached_viewer_scopes: Vec::new(),
-            theme,
+            theme: metrics.theme,
             _subs: vec![sub_enter, sub_filter, sub_cal],
         }
     }
 
-    pub fn set_theme_and_metrics(
-        &mut self,
-        theme: ResolvedKoshTheme,
-        row_height: f32,
-        show_null_badges: bool,
-        pin_serial_column: bool,
-        show_column_types: bool,
-        type_styles: GridTypeStyles,
-        cx: &mut Context<Self>,
-    ) {
-        self.theme = theme;
-        self.row_height = row_height;
-        self.show_null_badges = show_null_badges;
-        self.pin_serial_column = pin_serial_column;
-        self.show_column_types = show_column_types;
-        self.type_styles = type_styles;
+    pub fn set_theme_and_metrics(&mut self, metrics: GridMetricsConfig, cx: &mut Context<Self>) {
+        self.theme = metrics.theme;
+        self.row_height = metrics.row_height;
+        self.show_null_badges = metrics.show_null_badges;
+        self.pin_serial_column = metrics.pin_serial_column;
+        self.show_column_types = metrics.show_column_types;
+        self.type_styles = metrics.type_styles;
         cx.notify();
     }
 
@@ -1279,7 +1285,7 @@ impl DataGridView {
         let start = self
             .selection
             .active
-            .or_else(|| self.selection.anchor)
+            .or(self.selection.anchor)
             .unwrap_or(CellCoord::new(0, 0));
         self.staged
             .stage_paste_tsv(start, &text, &self.result.columns, &self.result.grid);
@@ -1407,10 +1413,7 @@ impl DataGridView {
         display_rows: &[usize],
         col_count: usize,
         key: &str,
-        shift: bool,
-        plain_nav: bool,
-        mod_or_ctrl: bool,
-        alt: bool,
+        flags: NavKeyFlags,
     ) -> Option<(usize, usize, CellCoord)> {
         let vis_count = display_rows.len();
         if col_count == 0 || vis_count == 0 {
@@ -1435,23 +1438,23 @@ impl DataGridView {
         let mut preserve_row_mode = false;
 
         match key {
-            "up" | "arrowup" if plain_nav => {
+            "up" | "arrowup" if flags.plain_nav => {
                 next_vis_row = cur_vis_row.saturating_sub(1);
                 preserve_row_mode = row_only_selected;
             }
-            "down" | "arrowdown" if plain_nav => {
+            "down" | "arrowdown" if flags.plain_nav => {
                 next_vis_row = (cur_vis_row + 1).min(vis_count - 1);
                 preserve_row_mode = row_only_selected;
             }
-            "left" | "arrowleft" if plain_nav => {
+            "left" | "arrowleft" if flags.plain_nav => {
                 next_col = cur.col.saturating_sub(1);
                 preserve_row_mode = row_only_selected && cur.col == 0;
             }
-            "right" | "arrowright" if plain_nav => {
+            "right" | "arrowright" if flags.plain_nav => {
                 next_col = (cur.col + 1).min(col_count - 1);
             }
-            "tab" if plain_nav => {
-                if shift {
+            "tab" if flags.plain_nav => {
+                if flags.shift {
                     if cur.col > 0 {
                         next_col = cur.col - 1;
                     } else if cur_vis_row > 0 {
@@ -1465,23 +1468,23 @@ impl DataGridView {
                     next_col = 0;
                 }
             }
-            "pageup" if plain_nav => {
+            "pageup" if flags.plain_nav => {
                 next_vis_row = cur_vis_row.saturating_sub(20);
                 preserve_row_mode = row_only_selected;
             }
-            "pagedown" if plain_nav => {
+            "pagedown" if flags.plain_nav => {
                 next_vis_row = (cur_vis_row + 20).min(vis_count - 1);
                 preserve_row_mode = row_only_selected;
             }
-            "home" if !alt => {
-                if mod_or_ctrl {
+            "home" if !flags.alt => {
+                if flags.mod_or_ctrl {
                     next_vis_row = 0;
                 }
                 next_col = 0;
                 preserve_row_mode = row_only_selected && cur.col == 0;
             }
-            "end" if !alt => {
-                if mod_or_ctrl {
+            "end" if !flags.alt => {
+                if flags.mod_or_ctrl {
                     next_vis_row = vis_count - 1;
                 }
                 next_col = col_count - 1;
@@ -1492,12 +1495,12 @@ impl DataGridView {
         let next_row = display_rows[next_vis_row];
         let next_coord = CellCoord::new(next_row, next_col);
         if preserve_row_mode {
-            if shift {
+            if flags.shift {
                 selection.extend_row_range(next_row);
             } else {
                 selection.select_single_row(next_row);
             }
-        } else if shift {
+        } else if flags.shift {
             selection.extend_cell_range(next_coord);
         } else {
             selection.select_single_cell(next_coord);
@@ -1591,23 +1594,27 @@ impl DataGridView {
                 | "end"
                 | "tab"
         );
-        if col_count > 0 && vis_count > 0 && plain_or_shift_nav && is_arrow_or_nav_key {
-            if let Some((next_vis_row, cur_vis_row, next_coord)) = Self::apply_navigation_key(
+        if col_count > 0
+            && vis_count > 0
+            && plain_or_shift_nav
+            && is_arrow_or_nav_key
+            && let Some((next_vis_row, cur_vis_row, next_coord)) = Self::apply_navigation_key(
                 &mut self.selection,
                 &self.display_rows,
                 col_count,
                 key,
-                mods.shift,
-                true,
-                false,
-                false,
-            ) {
-                self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
-                self.emit_inspect(next_coord, cx);
-                cx.notify();
-                cx.stop_propagation();
-                return;
-            }
+                NavKeyFlags {
+                    shift: mods.shift,
+                    plain_nav: true,
+                    ..Default::default()
+                },
+            )
+        {
+            self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
+            self.emit_inspect(next_coord, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
         }
 
         if shortcut_matches(cx, "grid_focus_filter", &ev.keystroke) {
@@ -1701,14 +1708,14 @@ impl DataGridView {
             CellCoord::new(fallback_row, 0)
         });
 
-        if shortcut_matches(cx, "grid_jump_fk", &ev.keystroke) {
-            if let Some(fk) = self.fk_for_column(cur.col).cloned() {
-                let val = self.effective_cell_value(cur.row, cur.col);
-                if !val.is_null() {
-                    cx.emit(DataGridEvent::NavigateForeignKey { fk, value: val });
-                    cx.stop_propagation();
-                    return;
-                }
+        if shortcut_matches(cx, "grid_jump_fk", &ev.keystroke)
+            && let Some(fk) = self.fk_for_column(cur.col).cloned()
+        {
+            let val = self.effective_cell_value(cur.row, cur.col);
+            if !val.is_null() {
+                cx.emit(DataGridEvent::NavigateForeignKey { fk, value: val });
+                cx.stop_propagation();
+                return;
             }
         }
         if shortcut_matches(cx, "grid_edit_cell", &ev.keystroke) {
@@ -1723,10 +1730,12 @@ impl DataGridView {
             &self.display_rows,
             col_count,
             key,
-            mods.shift,
-            plain_nav,
-            mods.platform || mods.control,
-            mods.alt,
+            NavKeyFlags {
+                shift: mods.shift,
+                plain_nav,
+                mod_or_ctrl: mods.platform || mods.control,
+                alt: mods.alt,
+            },
         ) {
             self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
             self.emit_inspect(next_coord, cx);
@@ -2098,7 +2107,7 @@ impl DataGridView {
                         label: SharedString,
                         hint: String,
                         danger: bool,
-                        action: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static>| {
+                        action: GridMenuAction| {
             let v = view.clone();
             h_flex()
                 .id(id)
@@ -2455,16 +2464,11 @@ impl Render for DataGridView {
                                             .cleanable(true),
                                     ),
                             )
-                            // Segmented view mode group
+                            // Flat view mode controls
                             .child(
                                 h_flex()
-                                    .p(px(2.0))
                                     .gap_0p5()
                                     .items_center()
-                                    .rounded(r_sm(cx))
-                                    .bg(theme.bg_base.opacity(0.65))
-                                    .border_1()
-                                    .border_color(theme.border)
                                     .children(
                                         [
                                             (ResultViewMode::Table, "Table", IconName::Table2, "Spreadsheet table view"),
@@ -2475,7 +2479,6 @@ impl Render for DataGridView {
                                         .map(|(mode, lbl, ic, tip)| {
                                             let active = self.view_mode == mode;
                                             let b = Button::new(SharedString::from(format!("grid-vm-{lbl}")))
-                                                .tab_stop(false)
                                                 .compact()
                                                 .with_size(Size::XSmall)
                                                 .icon(ic)
@@ -2489,22 +2492,17 @@ impl Render for DataGridView {
                                         }),
                                     ),
                             )
-                            // Row & cell editing group (Table view)
+                            // Row & cell editing controls (Table view)
                             .when(self.view_mode == ResultViewMode::Table, |bar| {
-                                bar.child(
+                                bar.child(div().w(px(1.0)).h(px(14.0)).mx_0p5().flex_shrink_0().bg(theme.border))
+                                    .child(
                                     h_flex()
-                                        .p(px(2.0))
                                         .gap_0p5()
                                         .items_center()
-                                        .rounded(r_sm(cx))
-                                        .bg(theme.bg_base.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.border)
                                         .child(
                                             Button::new("grid-add-row")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .icon(IconName::Plus)
                                                 .label("Row")
@@ -2515,7 +2513,6 @@ impl Render for DataGridView {
                                             Button::new("grid-edit-cell")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .icon(IconName::Replace)
                                                 .label("Edit")
@@ -2532,7 +2529,6 @@ impl Render for DataGridView {
                                             Button::new("grid-set-null")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .label("NULL")
                                                 .disabled(!has_selection)
@@ -2548,7 +2544,6 @@ impl Render for DataGridView {
                                             Button::new("grid-del-row")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .icon(IconName::Minus)
                                                 .label("Delete")
@@ -2562,10 +2557,10 @@ impl Render for DataGridView {
                                                 })),
                                         ),
                                 )
+                                .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().flex_shrink_0().bg(theme.border))
                                 .child({
                                     let pin_btn = Button::new("grid-pin-serial")
                                         .compact()
-                                        .tab_stop(false)
                                         .with_size(Size::XSmall)
                                         .icon(IconName::Hash)
                                         .label(if self.pin_serial_column { "Pinned" } else { "Pin #" })
@@ -2577,7 +2572,6 @@ impl Render for DataGridView {
                                     };
                                     let types_btn = Button::new("grid-show-types")
                                         .compact()
-                                        .tab_stop(false)
                                         .with_size(Size::XSmall)
                                         .icon(IconName::Tag)
                                         .label("Types")
@@ -2588,13 +2582,8 @@ impl Render for DataGridView {
                                         types_btn.ghost()
                                     };
                                     h_flex()
-                                        .p(px(2.0))
                                         .gap_0p5()
                                         .items_center()
-                                        .rounded(r_sm(cx))
-                                        .bg(theme.bg_base.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.border)
                                         .child(pin_btn.on_click(cx.listener(|this, _, _, cx| {
                                             this.pin_serial_column = !this.pin_serial_column;
                                             let pinned = this.pin_serial_column;
@@ -2611,7 +2600,6 @@ impl Render for DataGridView {
                                             Button::new("grid-type-colors")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .icon(IconName::Palette)
                                                 .label("Colors")
@@ -2626,20 +2614,15 @@ impl Render for DataGridView {
                                 self.view_mode != ResultViewMode::Table
                                     && !self.cached_viewer_scopes.is_empty(),
                                 |bar| {
-                                    bar.child(
+                                    bar.child(div().w(px(1.0)).h(px(14.0)).mx_0p5().flex_shrink_0().bg(theme.border))
+                                        .child(
                                         h_flex()
-                                            .p(px(2.0))
                                             .gap_0p5()
                                             .items_center()
-                                            .rounded(r_sm(cx))
-                                            .bg(theme.bg_base.opacity(0.65))
-                                            .border_1()
-                                            .border_color(theme.border)
                                             .child(
                                                 Button::new("grid-expand-all")
                                                     .ghost()
                                                     .compact()
-                                                    .tab_stop(false)
                                                     .with_size(Size::XSmall)
                                                     .label("Expand All")
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2650,7 +2633,6 @@ impl Render for DataGridView {
                                                 Button::new("grid-collapse-all")
                                                     .ghost()
                                                     .compact()
-                                                    .tab_stop(false)
                                                     .with_size(Size::XSmall)
                                                     .label("Collapse All")
                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2666,23 +2648,17 @@ impl Render for DataGridView {
                         h_flex()
                             .flex_shrink_0()
                             .flex_wrap()
-                            .gap_1p5()
+                            .gap_1()
                             .items_center()
                             .when(has_staged, |bar| {
                                 bar.child(
                                     h_flex()
-                                        .p(px(2.0))
                                         .gap_0p5()
                                         .items_center()
-                                        .rounded(r_sm(cx))
-                                        .bg(theme.bg_base.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.warning.opacity(0.6))
                                         .child(
                                             Button::new("grid-undo")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .icon(IconName::Undo2)
                                                 .label("Undo")
@@ -2694,7 +2670,6 @@ impl Render for DataGridView {
                                             Button::new("grid-discard")
                                                 .ghost()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .label("Discard")
                                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2705,7 +2680,6 @@ impl Render for DataGridView {
                                             Button::new("grid-commit")
                                                 .primary()
                                                 .compact()
-                                                .tab_stop(false)
                                                 .with_size(Size::XSmall)
                                                 .icon(IconName::Check)
                                                 .label(format!("Commit ({})", self.staged.change_count()))
@@ -2714,12 +2688,12 @@ impl Render for DataGridView {
                                                 })),
                                         ),
                                 )
+                                .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().flex_shrink_0().bg(theme.border))
                             })
                             .child(
                                 Button::new("grid-copy-as")
                                     .outline()
                                     .compact()
-                                    .tab_stop(false)
                                     .with_size(Size::XSmall)
                                     .icon(IconName::Copy)
                                     .label("Copy as")
@@ -3314,7 +3288,7 @@ impl Render for DataGridView {
                                         .unwrap_or("");
                                     let val_cat = classify_data_type(col_type_str, Some(&val));
                                     let val_style = style_for_category(&view.type_styles, val_cat).clone();
-                                    let value_fg = resolve_grid_color(&val_style.color, &theme);
+                                    let value_fg = resolve_grid_color(&val_style.color, theme);
 
                                     let cell_bg = if is_editing_here {
                                         theme.bg_elevated
@@ -3848,8 +3822,7 @@ fn format_ascii_box_table(
     let clean_cell = |raw: &str, max_w: Option<usize>| -> String {
         let s = raw
             .replace("\r\n", " ")
-            .replace('\n', " ")
-            .replace('\r', " ")
+            .replace(['\n', '\r'], " ")
             .replace('\t', "  ");
         if let Some(limit) = max_w
             && s.chars().count() > limit
@@ -4000,23 +3973,47 @@ mod tests {
         sel.select_single_row(0);
 
         // Up/Down keep full-row selection
-        let (_, _, c1) =
-            DataGridView::apply_navigation_key(&mut sel, &display_rows, 4, "down", false, true, false, false)
-                .unwrap();
+        let (_, _, c1) = DataGridView::apply_navigation_key(
+            &mut sel,
+            &display_rows,
+            4,
+            "down",
+            NavKeyFlags {
+                plain_nav: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(c1, CellCoord::new(1, 0));
         assert!(sel.is_row_selected(1));
 
         // Left at col 0 keeps row selection
-        let (_, _, c2) =
-            DataGridView::apply_navigation_key(&mut sel, &display_rows, 4, "left", false, true, false, false)
-                .unwrap();
+        let (_, _, c2) = DataGridView::apply_navigation_key(
+            &mut sel,
+            &display_rows,
+            4,
+            "left",
+            NavKeyFlags {
+                plain_nav: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(c2, CellCoord::new(1, 0));
         assert!(sel.is_row_selected(1));
 
         // Right transitions cleanly from selected row to column 1 without adding any row
-        let (_, _, c3) =
-            DataGridView::apply_navigation_key(&mut sel, &display_rows, 4, "right", false, true, false, false)
-                .unwrap();
+        let (_, _, c3) = DataGridView::apply_navigation_key(
+            &mut sel,
+            &display_rows,
+            4,
+            "right",
+            NavKeyFlags {
+                plain_nav: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(c3, CellCoord::new(1, 1));
         assert!(!sel.is_row_selected(1));
         assert!(sel.is_active(CellCoord::new(1, 1)));

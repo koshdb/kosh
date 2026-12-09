@@ -18,7 +18,7 @@ use crate::{
     v_flex,
 };
 
-const CONTEXT: &'static str = "ColorPicker";
+const CONTEXT: &str = "ColorPicker";
 pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("escape", Cancel, Some(CONTEXT))])
 }

@@ -27,7 +27,8 @@ use kosh_extensions::{
     SHORTCUT_DESCRIPTORS, ShortcutCategory, UiPreferences, canonical_from_event_with_ctrl,
 };
 use kosh_ui::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, Size, TitleBar,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
+    TitleBar,
     button::{Button, ButtonVariants as _},
     command_palette::{PaletteEntry, fuzzy_match_score, fuzzy_matches, score_palette_match, shortcut_badge},
     Placement,
@@ -43,7 +44,7 @@ use kosh_ui::{
 
 use crate::app_menus::*;
 use crate::completion::{CompletionSnapshot, KoshCompletionProvider};
-use crate::data_grid::{DataGridEvent, DataGridView};
+use crate::data_grid::{DataGridEvent, DataGridView, GridMetricsConfig};
 use crate::diagnostics::{
     CrashReport, DiagnosticSeverity, DiagnosticsStore, build_github_issue_url,
     format_crash_report_markdown, record_diag_error, record_diag_info, set_diag_active_engine,
@@ -66,7 +67,9 @@ use crate::updater::{AutoUpdater, PostUpdateNotes, ReleaseInfo, UpdateStatus};
 
 /// Render the embedded metallic Kosh application icon badge inside native modals.
 fn kosh_app_icon_badge(size_px: f32) -> impl IntoElement {
-    img("kosh-app-icon.png")
+    img(gpui::ImageSource::Resource(gpui::Resource::Embedded(
+        "kosh-app-icon.png".into(),
+    )))
         .size(px(size_px))
         .rounded(px(size_px * 0.22))
         .flex_shrink_0()
@@ -219,7 +222,7 @@ pub struct KoshWorkspace {
     profiles: Vec<ConnectionProfile>,
     active_connection_id: Option<Uuid>,
     active_table_context: Option<(Uuid, Option<String>, String)>,
-    catalogs: HashMap<Uuid, CatalogSnapshot>,
+    catalogs: HashMap<Uuid, Arc<CatalogSnapshot>>,
     table_cache: HashMap<(Uuid, Option<String>, String), CachedTablePage>,
     loading_tabs: HashSet<Uuid>,
     connecting_ids: HashSet<Uuid>,
@@ -251,6 +254,8 @@ pub struct KoshWorkspace {
 
     // Appearance, Fonts & Theme Studio
     customize_tab: CustomizeTab,
+    expanded_type_style_cat: Option<DataTypeCategory>,
+    fonts_preloaded: bool,
     available_fonts: Vec<String>,
     font_filter_input: Entity<InputState>,
     theme_creator: ThemeCreatorState,
@@ -394,11 +399,12 @@ impl KoshWorkspace {
         }));
         let completion_provider = Rc::new(KoshCompletionProvider::new(completion_snapshot.clone()));
 
+        let (starter_title, starter_query) = starter_tab_for_engine(&initial_engine);
         let tab1 = Self::build_tab(
-            "Playground.sql",
+            starter_title,
             initial_conn_id,
             initial_engine,
-            "-- Press Cmd/Ctrl+Enter to execute · Cmd/Ctrl+K Search Everywhere\n-- Click any table in Explorer or FK links to navigate relations!\nSELECT\n    o.id AS order_id,\n    o.customer_id,\n    c.full_name,\n    o.status,\n    o.total_amount,\n    o.ordered_at\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nORDER BY o.total_amount DESC;",
+            starter_query,
             &theme,
             &prefs,
             &completion_provider,
@@ -741,7 +747,7 @@ impl KoshWorkspace {
             profiles,
             active_connection_id: initial_conn_id,
             active_table_context: None,
-            catalogs: load_cached_catalogs(extensions.config_dir()),
+            catalogs: load_initial_cached_catalogs(extensions.config_dir(), initial_conn_id),
             table_cache: HashMap::new(),
             loading_tabs: HashSet::new(),
             connecting_ids: HashSet::new(),
@@ -765,6 +771,8 @@ impl KoshWorkspace {
             ddl_fold_mode: false,
             ddl_collapsed_scopes: HashSet::new(),
             customize_tab: CustomizeTab::Appearance,
+            expanded_type_style_cat: None,
+            fonts_preloaded: false,
             available_fonts,
             font_filter_input,
             theme_creator,
@@ -825,7 +833,12 @@ impl KoshWorkspace {
             if ws.prefs.explorer_detailed {
                 ws.expand_default_detailed_nodes(id);
             }
-            ws.connect_profile(id, true, window, cx);
+            let is_sample_sqlite = ws
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .is_some_and(|p| p.engine == EngineKind::Sqlite && p.name.contains("Sample"));
+            ws.connect_profile(id, is_sample_sqlite, window, cx);
         }
 
         if auto_check_on_launch {
@@ -1193,12 +1206,14 @@ impl KoshWorkspace {
         let grid = cx.new(|cx| {
             DataGridView::new(
                 engine.clone(),
-                theme.clone(),
-                prefs.grid_row_height,
-                prefs.show_null_badges,
-                prefs.pin_serial_column,
-                prefs.show_column_types,
-                prefs.grid_type_styles.clone(),
+                GridMetricsConfig {
+                    theme: theme.clone(),
+                    row_height: prefs.grid_row_height,
+                    show_null_badges: prefs.show_null_badges,
+                    pin_serial_column: prefs.pin_serial_column,
+                    show_column_types: prefs.show_column_types,
+                    type_styles: prefs.grid_type_styles.clone(),
+                },
                 window,
                 cx,
             )
@@ -1477,12 +1492,14 @@ impl KoshWorkspace {
             let type_styles = self.prefs.grid_type_styles.clone();
             tab.grid.update(cx, |g, cx| {
                 g.set_theme_and_metrics(
-                    theme,
-                    row_h,
-                    show_null,
-                    pin_serial,
-                    show_types,
-                    type_styles,
+                    GridMetricsConfig {
+                        theme,
+                        row_height: row_h,
+                        show_null_badges: show_null,
+                        pin_serial_column: pin_serial,
+                        show_column_types: show_types,
+                        type_styles,
+                    },
                     cx,
                 );
             });
@@ -1504,15 +1521,48 @@ impl KoshWorkspace {
     }
 
     fn select_ui_font(&mut self, font_name: &str, cx: &mut Context<Self>) {
+        kosh_ui_assets::Assets::ensure_font_family_registered(font_name, cx);
         self.prefs.ui_font_family = font_name.to_string();
         self.prefs.fonts_customized = true;
         self.apply_preferences(cx);
     }
 
     fn select_mono_font(&mut self, font_name: &str, cx: &mut Context<Self>) {
+        kosh_ui_assets::Assets::ensure_font_family_registered(font_name, cx);
         self.prefs.mono_font_family = font_name.to_string();
         self.prefs.fonts_customized = true;
         self.apply_preferences(cx);
+    }
+
+    fn ensure_all_fonts_registered(&mut self, cx: &mut Context<Self>) {
+        if self.fonts_preloaded {
+            return;
+        }
+        self.fonts_preloaded = true;
+        for f in &self.available_fonts {
+            kosh_ui_assets::Assets::ensure_font_family_registered(f, cx);
+        }
+    }
+
+    fn ensure_catalog_loaded(&mut self, cid: Uuid) {
+        if self.catalogs.contains_key(&cid) {
+            return;
+        }
+        if let Some(cat) = load_single_cached_catalog(self.extensions.config_dir(), cid) {
+            self.catalogs.insert(cid, cat);
+        }
+    }
+
+    fn ensure_all_cached_catalogs_loaded(&mut self) {
+        let dir = self.extensions.config_dir();
+        let ids: Vec<Uuid> = self.profiles.iter().map(|p| p.id).collect();
+        for cid in ids {
+            if !self.catalogs.contains_key(&cid)
+                && let Some(cat) = load_single_cached_catalog(dir, cid)
+            {
+                self.catalogs.insert(cid, cat);
+            }
+        }
     }
 
     fn sync_keymap(&mut self, cx: &mut Context<Self>) {
@@ -1571,9 +1621,12 @@ impl KoshWorkspace {
                 this.connecting_ids.remove(&profile_id);
                 match outcome {
                     Ok(catalog) => {
-                        this.catalogs.insert(profile_id, catalog.clone());
-                        save_cached_catalogs(this.extensions.config_dir(), &this.catalogs);
-                        if let Some(db) = catalog.databases.first() {
+                        let summary_product = catalog.server_product.clone();
+                        let summary_version = catalog.server_version.clone();
+                        let arc_cat = Arc::new(catalog);
+                        this.catalogs.insert(profile_id, arc_cat.clone());
+                        save_single_cached_catalog(this.extensions.config_dir(), profile_id, &arc_cat);
+                        if let Some(db) = arc_cat.databases.first() {
                             this.expanded_nodes.insert(format!("db:{profile_id}:{}", db.name));
                             if let Some(sc) = db.schemas.first() {
                                 this.expanded_nodes
@@ -1587,7 +1640,7 @@ impl KoshWorkspace {
                         this.rss_mb = read_process_rss_mb();
                         this.status_notice = format!(
                             "Connected: {} ({} {})",
-                            profile.name, catalog.server_product, catalog.server_version
+                            profile.name, summary_product, summary_version
                         );
                         if run_active_tab_after {
                             this.run_active_query(window, cx);
@@ -2185,15 +2238,14 @@ impl KoshWorkspace {
                     Ok(res) => {
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
-                        if this.table_cache.len() >= 24 {
-                            if let Some(oldest_k) = this
+                        if this.table_cache.len() >= 24
+                            && let Some(oldest_k) = this
                                 .table_cache
                                 .iter()
                                 .min_by_key(|(_, v)| v.cached_at)
                                 .map(|(k, _)| k.clone())
-                            {
-                                this.table_cache.remove(&oldest_k);
-                            }
+                        {
+                            this.table_cache.remove(&oldest_k);
                         }
                         this.table_cache.insert(
                             cache_key.clone(),
@@ -2510,6 +2562,7 @@ impl KoshWorkspace {
         self.search_scroll.set_offset(Point::default());
 
         if matches!(mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            self.ensure_all_cached_catalogs_loaded();
             let needs_scan = self
                 .cached_workspace_files_at
                 .is_none_or(|t| t.elapsed() > Duration::from_secs(12));
@@ -2944,6 +2997,7 @@ impl KoshWorkspace {
                     let _ = mgr_async.disconnect(id).await;
                 });
                 self.catalogs.remove(&id);
+                remove_single_cached_catalog(self.extensions.config_dir(), id);
             } else {
                 self.profiles.push(profile);
             }
@@ -3038,7 +3092,7 @@ impl KoshWorkspace {
         self.connecting_ids.remove(&profile_id);
         self.catalogs.remove(&profile_id);
         self.expanded_nodes.remove(&format!("conn:{profile_id}"));
-        save_cached_catalogs(self.extensions.config_dir(), &self.catalogs);
+        remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
         save_profiles(self.extensions.config_dir(), &self.profiles);
         if self.active_connection_id == Some(profile_id) {
             self.active_connection_id = self
@@ -3319,9 +3373,7 @@ impl KoshWorkspace {
                     return;
                 }
             }
-            if let Some(stmts) = self.commit_diff_modal.clone()
-                && ((cmd_or_ctrl && key == "enter") || key == "enter")
-            {
+            if let Some(stmts) = self.commit_diff_modal.clone() && key == "enter" {
                 self.execute_commit_statements(stmts, window, cx);
                 cx.stop_propagation();
                 return;
@@ -3612,22 +3664,23 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
-        if cmd_or_ctrl && !mods.shift && !mods.alt {
-            if let Ok(digit) = key.parse::<usize>()
-                && (1..=9).contains(&digit)
-            {
-                let ix = digit - 1;
-                let switched = self
-                    .dock_area
-                    .update(cx, |d, cx| d.select_tab_in_focused_panel(ix, window, cx));
-                if !switched && ix < self.tabs.len() {
-                    self.activate_console_tab(ix, true, window, cx);
-                }
-                cx.stop_propagation();
-                return;
+        if cmd_or_ctrl
+            && !mods.shift
+            && !mods.alt
+            && let Ok(digit) = key.parse::<usize>()
+            && (1..=9).contains(&digit)
+        {
+            let ix = digit - 1;
+            let switched = self
+                .dock_area
+                .update(cx, |d, cx| d.select_tab_in_focused_panel(ix, window, cx));
+            if !switched && ix < self.tabs.len() {
+                self.activate_console_tab(ix, true, window, cx);
             }
+            cx.stop_propagation();
+            return;
         }
-        if (cmd_or_ctrl && key == "/") || (cmd_or_ctrl && key == "i") {
+        if cmd_or_ctrl && matches!(key, "/" | "i") {
             if key == "i" {
                 self.reveal_section(WorkspaceSection::Inspector, window, cx);
             } else {
@@ -3649,7 +3702,7 @@ impl KoshWorkspace {
     ) -> gpui::AnyElement {
         let theme = self.theme.clone();
         match section {
-            WorkspaceSection::Explorer => self.render_explorer_pane(&theme, cx).into_any_element(),
+            WorkspaceSection::Explorer => self.render_explorer_pane(&theme, window, cx).into_any_element(),
             WorkspaceSection::QueryEditor => self.render_editor_pane(&theme, window, cx).into_any_element(),
             WorkspaceSection::DataGrid => {
                 if let Some(tab) = self.tabs.get(self.active_tab_idx) {
@@ -4173,7 +4226,12 @@ impl KoshWorkspace {
                     })
                     .into_any_element()
             }
-            WorkspaceSection::Customize => self.render_customize_panel(&theme, cx).into_any_element(),
+            WorkspaceSection::Customize => {
+                if self.customize_tab == CustomizeTab::Fonts {
+                    self.ensure_all_fonts_registered(cx);
+                }
+                self.render_customize_panel(&theme, window, cx).into_any_element()
+            }
             WorkspaceSection::Tools => self.render_tools_and_extensions_panel(&theme, cx).into_any_element(),
         }
     }
@@ -4912,6 +4970,7 @@ impl KoshWorkspace {
     fn render_explorer_pane(
         &self,
         theme: &ResolvedKoshTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let filter_text = self
@@ -4937,15 +4996,29 @@ impl KoshWorkspace {
             let is_hovered_row = self.hovered_connection_id == Some(cid);
             let conn_key = format!("conn:{cid}");
             let is_expanded = self.expanded_nodes.contains(&conn_key);
-            let catalog = self.catalogs.get(&cid).cloned();
+            let catalog = if is_expanded || !filter_text.is_empty() {
+                self.catalogs.get(&cid).cloned()
+            } else {
+                None
+            };
             let env_col = hex_hsla(prof.environment.accent_hex());
             let badge_label = prof.engine.short_badge().to_string();
             let prof_name = prof.name.clone();
+            let conn_fh = window
+                .use_keyed_state(("exp-conn-fh", cid.as_u128() as u64), cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
+                .read(cx)
+                .clone();
+            let conn_focused = conn_fh.is_focused(window);
+            let conn_fh_click = conn_fh.clone();
+            let conn_key_kb = conn_key.clone();
 
             row_pos.insert(conn_key.clone(), flat_items.len());
             flat_items.push(
                 h_flex()
                     .id(("conn-row", cid.as_u128() as u64))
+                    .track_focus(&conn_fh)
                     .w_full()
                     .pl(px(4.0))
                     .pr_1p5()
@@ -4955,6 +5028,7 @@ impl KoshWorkspace {
                     .when(is_hidden_prof, |row| row.opacity(0.65))
                     .bg(if is_active { theme.accent_muted } else { gpui::transparent_black() })
                     .hover(|s| s.bg(theme.bg_elevated))
+                    .focus_ring(conn_focused, px(0.), window, cx)
                     .cursor_pointer()
                     .items_center()
                     .justify_between()
@@ -4969,7 +5043,27 @@ impl KoshWorkspace {
                             cx.notify();
                         }
                     }))
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.ensure_catalog_loaded(cid);
+                            if this.manager.is_connected(cid) || this.catalogs.contains_key(&cid) {
+                                this.active_connection_id = Some(cid);
+                                if !this.expanded_nodes.insert(conn_key_kb.clone()) {
+                                    this.expanded_nodes.remove(&conn_key_kb);
+                                } else if this.prefs.explorer_detailed {
+                                    this.expand_default_detailed_nodes(cid);
+                                }
+                                this.sync_completion_context();
+                                cx.notify();
+                            } else {
+                                this.connect_profile(cid, false, window, cx);
+                            }
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&conn_fh_click);
+                        this.ensure_catalog_loaded(cid);
                         if this.manager.is_connected(cid) {
                             this.active_connection_id = Some(cid);
                             if !this.expanded_nodes.insert(conn_key.clone()) {
@@ -5158,7 +5252,7 @@ impl KoshWorkspace {
                 if self.prefs.explorer_detailed {
                     self.push_detailed_explorer_for_profile(
                         prof,
-                        cat,
+                        &cat,
                         &filter_text,
                         theme,
                         cx,
@@ -5180,8 +5274,8 @@ impl KoshWorkspace {
                     let eng_col = engine_color(&prof.engine);
                     let eng_ico = engine_icon(&prof.engine);
                     let multi_schema = prof.engine.explorer_uses_schemas();
-                    for db in cat.databases {
-                        for sc in db.schemas {
+                    for db in &cat.databases {
+                        for sc in &db.schemas {
                             let heading = if prof.engine == EngineKind::MongoDb {
                                 db.name.clone()
                             } else if multi_schema || sc.name != db.name {
@@ -5215,7 +5309,7 @@ impl KoshWorkspace {
                                     .into_any_element(),
                             );
 
-                            for tbl in sc.tables {
+                            for tbl in &sc.tables {
                                 if !filter_text.is_empty()
                                     && !fuzzy_matches(&filter_text, &tbl.name)
                                     && !fuzzy_matches(&filter_text, &format!("{}.{}", sc.name, tbl.name))
@@ -5228,7 +5322,7 @@ impl KoshWorkspace {
                                     cx,
                                     cid,
                                     &sc.name,
-                                    &tbl,
+                                    tbl,
                                     2,
                                     false,
                                     None,
@@ -5237,7 +5331,7 @@ impl KoshWorkspace {
                                 ));
                             }
 
-                            for vw in sc.views {
+                            for vw in &sc.views {
                                 if !filter_text.is_empty()
                                     && !fuzzy_matches(&filter_text, &vw.name)
                                     && !fuzzy_matches(&filter_text, &format!("{}.{}", sc.name, vw.name))
@@ -5250,14 +5344,14 @@ impl KoshWorkspace {
                                     cx,
                                     cid,
                                     &sc.name,
-                                    &vw,
+                                    vw,
                                     2,
                                     &mut row_pos,
                                     idx,
                                 ));
                             }
 
-                            for rtn in sc.routines {
+                            for rtn in &sc.routines {
                                 if !filter_text.is_empty()
                                     && !fuzzy_matches(&filter_text, &rtn.name)
                                     && !fuzzy_matches(&filter_text, &format!("{}.{}", sc.name, rtn.name))
@@ -5269,7 +5363,7 @@ impl KoshWorkspace {
                                     cx,
                                     cid,
                                     &sc.name,
-                                    &rtn,
+                                    rtn,
                                     2,
                                 ));
                             }
@@ -6199,7 +6293,7 @@ impl KoshWorkspace {
     fn push_detailed_explorer_for_profile(
         &self,
         prof: &ConnectionProfile,
-        cat: CatalogSnapshot,
+        cat: &CatalogSnapshot,
         filter_text: &str,
         theme: &ResolvedKoshTheme,
         cx: &mut Context<Self>,
@@ -6212,7 +6306,7 @@ impl KoshWorkspace {
         let eng_ico = engine_icon(engine);
 
         if matches!(engine, EngineKind::Redis | EngineKind::Valkey) {
-            self.push_redis_keyspaces(cid, engine, &cat, filter_text, theme, cx, flat_items, true);
+            self.push_redis_keyspaces(cid, engine, cat, filter_text, theme, cx, flat_items, true);
             if !filter_text.is_empty() {
                 return;
             }
@@ -7263,16 +7357,16 @@ impl KoshWorkspace {
     ) -> impl IntoElement {
         let active_tab = self.tabs.get(self.active_tab_idx);
         let breadcrumb = active_tab
-            .and_then(|t| {
+            .map(|t| {
                 let conn_name = t
                     .connection_id
                     .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "Unbound".to_string());
                 match &self.active_table_context {
-                    Some((_, Some(sc), tbl)) => Some(format!("{conn_name}  >  {sc}  >  {tbl}")),
-                    Some((_, None, tbl)) => Some(format!("{conn_name}  >  {tbl}")),
-                    None => Some(format!("{conn_name}  >  {}", t.title)),
+                    Some((_, Some(sc), tbl)) => format!("{conn_name}  >  {sc}  >  {tbl}"),
+                    Some((_, None, tbl)) => format!("{conn_name}  >  {tbl}"),
+                    None => format!("{conn_name}  >  {}", t.title),
                 }
             })
             .unwrap_or_else(|| "Kosh SQL Console".to_string());
@@ -7937,6 +8031,7 @@ impl KoshWorkspace {
     fn render_customize_panel(
         &self,
         theme: &ResolvedKoshTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let themes = self.extensions.themes();
@@ -7976,6 +8071,7 @@ impl KoshWorkspace {
                         cx.notify();
                     })))
                     .child(self.subtab_button("ct-font", "Fonts", self.customize_tab == CustomizeTab::Fonts, cx.listener(|this, _, _, cx| {
+                        this.ensure_all_fonts_registered(cx);
                         this.customize_tab = CustomizeTab::Fonts;
                         cx.notify();
                     })))
@@ -7994,9 +8090,9 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .p_2p5()
+                    .p_0()
                     .pb_6()
-                    .gap_2p5()
+                    .gap_0()
                     .child(self.setting_card(
                         "Workspace Layout",
                         "Arrange docked Explorer, Editor, Grid, and Inspector panels in one click.",
@@ -8271,109 +8367,9 @@ impl KoshWorkspace {
                     ))
                     .into_any_element(),
 
-                CustomizeTab::DataGrid => v_flex()
-                    .id("cust-grid-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .p_2p5()
-                    .pb_6()
-                    .gap_2p5()
-                    .child(self.setting_card(
-                        "Data Grid Layout & Display",
-                        "Control table density, paging size, pinned serial gutter, and NULL styling.",
-                        theme,
-                        cx,
-                        |card| {
-                            card.child(self.slider_row(
-                                "Grid Row Height",
-                                "Vertical height of each spreadsheet row in the Data Grid",
-                                format!("{:.0} px", self.prefs.grid_row_height),
-                                &self.row_height_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.slider_row(
-                                "Page Limit",
-                                "Default rows loaded per table preview or pagination fetch",
-                                format!("{} rows", self.prefs.page_size),
-                                &self.page_size_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-col-types",
-                                "Show Column Types in Header",
-                                "Display SQL/BSON data type badge directly beneath column names",
-                                self.prefs.show_column_types,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.show_column_types = *checked;
-                                    this.apply_preferences(cx);
-                                }),
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-pin-serial",
-                                "Pin Sl. No. (#) Column",
-                                "Keep row numbers frozen with a solid opaque backing while scrolling right",
-                                self.prefs.pin_serial_column,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.pin_serial_column = *checked;
-                                    this.apply_preferences(cx);
-                                }),
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-null-badges",
-                                "NULL Pill Badges",
-                                "Render SQL NULL cells as subtle high-contrast pill tags",
-                                self.prefs.show_null_badges,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.show_null_badges = *checked;
-                                    this.apply_preferences(cx);
-                                }),
-                            ))
-                        },
-                    ))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .pt_1()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(theme.text_primary)
-                                            .child("Column Type Alignment & Colors"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(0.74))
-                                            .text_color(theme.text_muted)
-                                            .child("Pick text alignment and highlight color per value category."),
-                                    ),
-                            )
-                            .child(
-                                Button::new("reset-grid-types")
-                                    .outline()
-                                    .compact()
-                                    .with_size(Size::XSmall)
-                                    .icon(IconName::Undo2)
-                                    .label("Reset Defaults")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.prefs.grid_type_styles = GridTypeStyles::default();
-                                        this.apply_preferences(cx);
-                                    })),
-                            ),
-                    )
-                    .children(DataTypeCategory::all().iter().copied().map(|cat| {
+                CustomizeTab::DataGrid => {
+                    let mut type_rows: Vec<gpui::AnyElement> = Vec::new();
+                    for cat in DataTypeCategory::all().iter().copied() {
                         let st = style_for_category(&self.prefs.grid_type_styles, cat).clone();
                         let (cat_icon, cat_col) = column_type_visual(
                             cat.id(),
@@ -8381,215 +8377,436 @@ impl KoshWorkspace {
                             theme,
                             &self.prefs.grid_type_styles,
                         );
-                        v_flex()
-                            .id(SharedString::from(format!("gtype-{}", cat.id())))
-                            .p_2()
-                            .gap_1p5()
-                            .rounded(r_sm(cx))
-                            .bg(theme.bg_surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .gap_1p5()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_color(cat_col)
-                                                    .child(Icon::new(cat_icon).size(px(13.5))),
-                                            )
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text_primary)
-                                                    .child(cat.label()),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex().flex_shrink_0().gap_0p5().children(
-                                            [
-                                                GridTextAlign::Left,
-                                                GridTextAlign::Center,
-                                                GridTextAlign::Right,
-                                            ]
-                                            .into_iter()
-                                            .map(|align| {
-                                                let active = st.align == align;
-                                                let btn = Button::new(SharedString::from(format!(
-                                                    "ga-{}-{}",
-                                                    cat.id(),
-                                                    align.label()
-                                                )))
-                                                .with_size(Size::XSmall)
-                                                .label(align.label());
-                                                (if active { btn.primary() } else { btn.outline() })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        style_for_category_mut(
-                                                            &mut this.prefs.grid_type_styles,
-                                                            cat,
-                                                        )
-                                                        .align = align;
-                                                        this.apply_preferences(cx);
-                                                    }))
-                                            }),
-                                        ),
-                                    ),
+                        let is_color_tray_open = self.expanded_type_style_cat == Some(cat);
+                        let is_custom_hex = st.color.trim().starts_with('#');
+                        let resolved_col = resolve_grid_color(&st.color, theme);
+                        let initial_hex = hsla_to_hex(resolved_col);
+                        let active_color_name: String = if is_custom_hex {
+                            st.color.trim().to_ascii_uppercase()
+                        } else {
+                            GRID_COLOR_PRESETS
+                                .iter()
+                                .find(|&&(tok, _, _)| st.color.eq_ignore_ascii_case(tok))
+                                .map(|&(_, lbl, _)| lbl.to_string())
+                                .unwrap_or_else(|| "Auto".to_string())
+                        };
+                        let sw_fh = window
+                            .use_keyed_state(
+                                SharedString::from(format!("fh-gc-trig-{}", cat.id())),
+                                cx,
+                                |_, cx| cx.focus_handle().tab_stop(true),
                             )
-                            .child(
-                                h_flex().flex_wrap().gap_1().items_center().children(
-                                    GRID_COLOR_PRESETS.iter().map(|&(tok, lbl, swatch_hex)| {
-                                        let active = st.color.eq_ignore_ascii_case(tok);
-                                        let dot = if tok == "auto" {
-                                            theme.text_primary
-                                        } else {
-                                            hex_hsla(swatch_hex)
-                                        };
-                                        let tok_s = tok.to_string();
-                                        h_flex()
-                                            .id(SharedString::from(format!(
-                                                "gc-{}-{tok}",
-                                                cat.id()
-                                            )))
-                                            .h(px(20.0))
-                                            .px_1p5()
-                                            .gap_1()
-                                            .items_center()
-                                            .rounded(r_xs(cx))
-                                            .cursor_pointer()
-                                            .bg(if active {
-                                                dot.opacity(0.18)
-                                            } else {
-                                                theme.bg_base.opacity(0.75)
-                                            })
-                                            .border_1()
-                                            .border_color(if active { dot } else { theme.border })
-                                            .hover(|s| s.border_color(dot.opacity(0.7)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                style_for_category_mut(
-                                                    &mut this.prefs.grid_type_styles,
-                                                    cat,
-                                                )
-                                                .color = tok_s.clone();
-                                                this.apply_preferences(cx);
-                                            }))
-                                            .child(
-                                                div()
-                                                    .size(px(8.0))
-                                                    .rounded(r_pill(cx))
-                                                    .bg(dot),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(rems(0.82))
-                                                    .text_color(if active {
-                                                        theme.text_primary
-                                                    } else {
-                                                        theme.text_muted
-                                                    })
-                                                    .child(lbl),
-                                            )
-                                    }),
-                                )
-                                .child({
-                                    let is_custom_hex = st.color.trim().starts_with('#');
-                                    let resolved_col = resolve_grid_color(&st.color, theme);
-                                    let initial_hex = hsla_to_hex(resolved_col);
-                                    let custom_label = if is_custom_hex {
-                                        st.color.trim().to_ascii_uppercase()
-                                    } else {
-                                        "Pick...".to_string()
-                                    };
+                            .read(cx)
+                            .clone();
+                        let sw_focused = sw_fh.is_focused(window);
+                        let sw_fh_click = sw_fh.clone();
+
+                        let mut tray_presets: Vec<gpui::AnyElement> = Vec::new();
+                        if is_color_tray_open {
+                            for &(tok, lbl, swatch_hex) in GRID_COLOR_PRESETS {
+                                let active = st.color.eq_ignore_ascii_case(tok);
+                                let dot = if tok == "auto" {
+                                    theme.text_primary
+                                } else {
+                                    hex_hsla(swatch_hex)
+                                };
+                                let tok_s = tok.to_string();
+                                let pfh = window
+                                    .use_keyed_state(
+                                        SharedString::from(format!(
+                                            "fh-gc-{}-{tok}",
+                                            cat.id()
+                                        )),
+                                        cx,
+                                        |_, cx| cx.focus_handle().tab_stop(true),
+                                    )
+                                    .read(cx)
+                                    .clone();
+                                let pf_focused = pfh.is_focused(window);
+                                let pfh_click = pfh.clone();
+                                let tok_kb = tok_s.clone();
+
+                                tray_presets.push(
                                     h_flex()
-                                        .id(SharedString::from(format!("gc-pick-{}", cat.id())))
+                                        .id(SharedString::from(format!(
+                                            "gc-{}-{tok}",
+                                            cat.id()
+                                        )))
+                                        .track_focus(&pfh)
                                         .h(px(20.0))
                                         .px_1p5()
                                         .gap_1()
                                         .items_center()
                                         .rounded(r_xs(cx))
                                         .cursor_pointer()
-                                        .bg(if is_custom_hex {
-                                            resolved_col.opacity(0.18)
+                                        .bg(if active {
+                                            dot.opacity(0.18)
                                         } else {
                                             theme.bg_base.opacity(0.75)
                                         })
                                         .border_1()
-                                        .border_color(if is_custom_hex {
-                                            resolved_col
-                                        } else {
-                                            theme.border
-                                        })
-                                        .hover(|s| s.border_color(theme.accent))
-                                        .tooltip(|window, cx| {
-                                            Tooltip::new("Open Visual Color Picker or Enter Hex")
-                                                .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        .border_color(if active { dot } else { theme.border })
+                                        .hover(|s| s.border_color(dot.opacity(0.7)))
+                                        .focus_ring(pf_focused, px(0.), window, cx)
+                                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
                                                 cx.stop_propagation();
-                                                this.open_color_picker(
-                                                    ColorPickerTarget::GridTypeColor(cat),
-                                                    cat.label(),
-                                                    &initial_hex,
-                                                    ev.position,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }),
+                                                style_for_category_mut(
+                                                    &mut this.prefs.grid_type_styles,
+                                                    cat,
+                                                )
+                                                .color = tok_kb.clone();
+                                                this.apply_preferences(cx);
+                                            }
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            window.focus(&pfh_click);
+                                            style_for_category_mut(
+                                                &mut this.prefs.grid_type_styles,
+                                                cat,
+                                            )
+                                            .color = tok_s.clone();
+                                            this.apply_preferences(cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(8.0))
+                                                .rounded(r_pill(cx))
+                                                .bg(dot),
                                         )
                                         .child(
                                             div()
-                                                .size(px(9.0))
-                                                .rounded(r_xs(cx))
-                                                .border_1()
-                                                .border_color(theme.border)
-                                                .bg(resolved_col),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(rems(0.82))
-                                                .text_color(if is_custom_hex {
+                                                .text_size(rems(0.78))
+                                                .text_color(if active {
                                                     theme.text_primary
                                                 } else {
                                                     theme.text_muted
                                                 })
-                                                .child(custom_label),
+                                                .child(lbl),
                                         )
-                                }),
-                            )
-                    }))
-                    .into_any_element(),
+                                        .into_any_element(),
+                                );
+                            }
+                        }
+
+                        type_rows.push(
+                            v_flex()
+                                .id(SharedString::from(format!("gtype-{}", cat.id())))
+                                .w_full()
+                                .px_3()
+                                .py_1p5()
+                                .gap_1p5()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.5))
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w(px(96.0))
+                                                .gap_1p5()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_color(cat_col)
+                                                        .child(Icon::new(cat_icon).size(px(13.5))),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(theme.text_primary)
+                                                        .child(cat.label()),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .flex_wrap()
+                                                .gap_1()
+                                                .items_center()
+                                                .child(
+                                                    h_flex().flex_shrink_0().gap_0p5().children(
+                                                        [
+                                                            (GridTextAlign::Left, "L", "Align Left"),
+                                                            (GridTextAlign::Center, "C", "Align Center"),
+                                                            (GridTextAlign::Right, "R", "Align Right"),
+                                                        ]
+                                                        .into_iter()
+                                                        .map(|(align, short_lbl, tip)| {
+                                                            let active = st.align == align;
+                                                            let btn = Button::new(SharedString::from(format!(
+                                                                "ga-{}-{}",
+                                                                cat.id(),
+                                                                align.label()
+                                                            )))
+                                                            .compact()
+                                                            .with_size(Size::XSmall)
+                                                            .label(short_lbl)
+                                                            .tooltip(tip);
+                                                            (if active { btn.primary() } else { btn.outline() })
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    style_for_category_mut(
+                                                                        &mut this.prefs.grid_type_styles,
+                                                                        cat,
+                                                                    )
+                                                                    .align = align;
+                                                                    this.apply_preferences(cx);
+                                                                }))
+                                                        }),
+                                                    ),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .id(SharedString::from(format!("gc-trig-{}", cat.id())))
+                                                        .track_focus(&sw_fh)
+                                                        .h(px(22.0))
+                                                        .px_1p5()
+                                                        .gap_1()
+                                                        .items_center()
+                                                        .rounded(r_xs(cx))
+                                                        .cursor_pointer()
+                                                        .bg(if is_color_tray_open {
+                                                            resolved_col.opacity(0.18)
+                                                        } else {
+                                                            theme.bg_surface.opacity(0.75)
+                                                        })
+                                                        .border_1()
+                                                        .border_color(if is_color_tray_open {
+                                                            resolved_col
+                                                        } else {
+                                                            theme.border
+                                                        })
+                                                        .hover(|s| s.border_color(theme.accent))
+                                                        .focus_ring(sw_focused, px(0.), window, cx)
+                                                        .tooltip(|window, cx| {
+                                                            Tooltip::new("Toggle color presets (Enter/Space)")
+                                                                .build(window, cx)
+                                                        })
+                                                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                                                cx.stop_propagation();
+                                                                this.expanded_type_style_cat =
+                                                                    if this.expanded_type_style_cat == Some(cat) {
+                                                                        None
+                                                                    } else {
+                                                                        Some(cat)
+                                                                    };
+                                                                cx.notify();
+                                                            }
+                                                        }))
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            window.focus(&sw_fh_click);
+                                                            this.expanded_type_style_cat =
+                                                                if this.expanded_type_style_cat == Some(cat) {
+                                                                    None
+                                                                } else {
+                                                                    Some(cat)
+                                                                };
+                                                            cx.notify();
+                                                        }))
+                                                        .child(
+                                                            div()
+                                                                .size(px(8.0))
+                                                                .rounded(r_pill(cx))
+                                                                .bg(resolved_col),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(rems(0.78))
+                                                                .text_color(theme.text_primary)
+                                                                .child(active_color_name),
+                                                        )
+                                                        .child(
+                                                            Icon::new(if is_color_tray_open {
+                                                                IconName::ChevronUp
+                                                            } else {
+                                                                IconName::ChevronDown
+                                                            })
+                                                            .size(px(10.0))
+                                                            .text_color(theme.text_muted),
+                                                        ),
+                                                )
+                                                .child({
+                                                    let init_h = initial_hex.clone();
+                                                    Button::new(SharedString::from(format!("gc-pick-{}", cat.id())))
+                                                        .outline()
+                                                        .compact()
+                                                        .with_size(Size::XSmall)
+                                                        .icon(IconName::Palette)
+                                                        .tooltip("Open Visual Color Picker or Enter Hex")
+                                                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                                                            let p = ev.position();
+                                                            let pos = if f32::from(p.x) <= 1.0 && f32::from(p.y) <= 1.0 {
+                                                                let vp = window.viewport_size();
+                                                                gpui::point(vp.width * 0.5 - px(138.0), vp.height * 0.4)
+                                                            } else {
+                                                                p
+                                                            };
+                                                            this.open_color_picker(
+                                                                ColorPickerTarget::GridTypeColor(cat),
+                                                                cat.label(),
+                                                                &init_h,
+                                                                pos,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }))
+                                                }),
+                                        ),
+                                )
+                                .when(is_color_tray_open, |col| {
+                                    col.child(
+                                        h_flex()
+                                            .flex_wrap()
+                                            .gap_1()
+                                            .pt_1()
+                                            .items_center()
+                                            .children(tray_presets),
+                                    )
+                                })
+                                .into_any_element(),
+                        );
+                    }
+
+                    v_flex()
+                        .id("cust-grid-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .p_0()
+                        .pb_6()
+                        .gap_0()
+                        .child(self.setting_card(
+                            "Data Grid Layout & Display",
+                            "Control table density, paging size, pinned serial gutter, and NULL styling.",
+                            theme,
+                            cx,
+                            |card| {
+                                card.child(self.slider_row(
+                                    "Grid Row Height",
+                                    "Vertical height of each spreadsheet row in the Data Grid",
+                                    format!("{:.0} px", self.prefs.grid_row_height),
+                                    &self.row_height_slider,
+                                    theme,
+                                    cx,
+                                ))
+                                .child(self.slider_row(
+                                    "Page Limit",
+                                    "Default rows loaded per table preview or pagination fetch",
+                                    format!("{} rows", self.prefs.page_size),
+                                    &self.page_size_slider,
+                                    theme,
+                                    cx,
+                                ))
+                                .child(self.toggle_setting_row(
+                                    "sw-col-types",
+                                    "Show Column Types in Header",
+                                    "Display SQL/BSON data type badge directly beneath column names",
+                                    self.prefs.show_column_types,
+                                    theme,
+                                    cx.listener(|this, checked, _, cx| {
+                                        this.prefs.show_column_types = *checked;
+                                        this.apply_preferences(cx);
+                                    }),
+                                ))
+                                .child(self.toggle_setting_row(
+                                    "sw-pin-serial",
+                                    "Pin Sl. No. (#) Column",
+                                    "Keep row numbers frozen with a solid opaque backing while scrolling right",
+                                    self.prefs.pin_serial_column,
+                                    theme,
+                                    cx.listener(|this, checked, _, cx| {
+                                        this.prefs.pin_serial_column = *checked;
+                                        this.apply_preferences(cx);
+                                    }),
+                                ))
+                                .child(self.toggle_setting_row(
+                                    "sw-null-badges",
+                                    "NULL Pill Badges",
+                                    "Render SQL NULL cells as subtle high-contrast pill tags",
+                                    self.prefs.show_null_badges,
+                                    theme,
+                                    cx.listener(|this, checked, _, cx| {
+                                        this.prefs.show_null_badges = *checked;
+                                        this.apply_preferences(cx);
+                                    }),
+                                ))
+                            },
+                        ))
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_1p5()
+                                .px_3()
+                                .pt_2p5()
+                                .pb_1p5()
+                                .justify_between()
+                                .items_center()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.65))
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(rems(0.76))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(theme.text_secondary)
+                                                .child("COLUMN TYPE ALIGNMENT & COLORS"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(rems(0.74))
+                                                .text_color(theme.text_muted)
+                                                .child("Pick alignment and expand presets or open custom color picker."),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("reset-grid-types")
+                                        .outline()
+                                        .compact()
+                                        .with_size(Size::XSmall)
+                                        .icon(IconName::Undo2)
+                                        .label("Reset Defaults")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.prefs.grid_type_styles = GridTypeStyles::default();
+                                            this.apply_preferences(cx);
+                                        })),
+                                ),
+                        )
+                        .children(type_rows)
+                        .into_any_element()
+                }
 
                 CustomizeTab::Fonts => v_flex()
                     .id("cust-font-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .p_3()
+                    .p_0()
                     .pb_6()
-                    .gap_2p5()
+                    .gap_0()
                     .child(
                         v_flex()
-                            .p_2()
+                            .w_full()
+                            .px_3()
+                            .py_2p5()
                             .gap_1()
-                            .rounded(r_sm(cx))
-                            .bg(theme.bg_surface)
-                            .border_1()
-                            .border_color(theme.border)
+                            .border_b_1()
+                            .border_color(theme.border.opacity(0.65))
                             .text_xs()
                             .child(
                                 div()
                                     .font_family(SharedString::from(self.prefs.ui_font_family.clone()))
+                                    .truncate()
                                     .child(format!(
                                         "Active UI: {}",
                                         if self.prefs.ui_font_family == ".SystemUIFont" {
@@ -8603,77 +8820,31 @@ impl KoshWorkspace {
                                 div()
                                     .font_family(SharedString::from(self.prefs.mono_font_family.clone()))
                                     .text_color(theme.accent)
+                                    .truncate()
                                     .child(format!(
-                                        "Active Code/Mono ({}): SELECT id, 'UTF-8 +/- alpha' FROM shifts;",
+                                        "Code/Mono ({}): SELECT id, 'UTF-8 +/- alpha' FROM shifts;",
                                         self.prefs.mono_font_family
                                     )),
                             ),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.text_secondary)
-                            .child("BUNDLED UI SANS & INTERFACE FONTS"),
+                        v_flex()
+                            .w_full()
+                            .px_3()
+                            .pt_2p5()
+                            .pb_2()
+                            .gap_1p5()
+                            .border_b_1()
+                            .border_color(theme.border.opacity(0.65))
+                            .child(
+                                div()
+                                    .text_size(rems(0.76))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme.text_secondary)
+                                    .child("BUILT-IN FONTS (PREVIEW & ASSIGN)"),
+                            )
+                            .child(Input::new(&self.font_filter_input).with_size(Size::XSmall)),
                     )
-                    .child(
-                        h_flex().flex_wrap().gap_1().children(
-                            kosh_ui_assets::BUNDLED_UI_FONTS
-                                .iter()
-                                .chain(kosh_ui_assets::BUNDLED_MONO_FONTS.iter())
-                                .enumerate()
-                                .map(|(ix, &fname)| {
-                                    let active = self.prefs.ui_font_family == fname;
-                                    let f_owned = fname.to_string();
-                                    let label = if fname == ".SystemUIFont" {
-                                        "System Native"
-                                    } else {
-                                        fname
-                                    };
-                                    let btn = Button::new(SharedString::from(format!("f-ui-{ix}-{fname}")))
-                                        .with_size(Size::XSmall)
-                                        .label(label);
-                                    (if active { btn.primary() } else { btn.ghost() }).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.select_ui_font(&f_owned, cx);
-                                        }),
-                                    )
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.text_secondary)
-                            .child("BUNDLED MONOSPACE CODE FONTS (NORMAL UTF-8)"),
-                    )
-                    .child(
-                        h_flex().flex_wrap().gap_1().children(
-                            kosh_ui_assets::BUNDLED_MONO_FONTS.iter().map(|&fname| {
-                                let active = self.prefs.mono_font_family == fname;
-                                let f_owned = fname.to_string();
-                                let btn = Button::new(SharedString::from(format!("f-mono-{fname}")))
-                                    .with_size(Size::XSmall)
-                                    .label(fname);
-                                (if active { btn.primary() } else { btn.ghost() }).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.select_mono_font(&f_owned, cx);
-                                    }),
-                                )
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .pt_1()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.text_secondary)
-                            .child("BUILT-IN KOSH FONTS (PREVIEW & ASSIGN)"),
-                    )
-                    .child(Input::new(&self.font_filter_input).with_size(Size::XSmall))
                     .children(matching_fonts.into_iter().enumerate().map(|(ix, fname)| {
                         let f_ui = fname.clone();
                         let f_mono = fname.clone();
@@ -8687,24 +8858,25 @@ impl KoshWorkspace {
                             fname.as_str()
                         };
                         let preview_sample = if is_mono_built_in {
-                            format!("{preview_name} · SELECT 123, 'UTF-8 Sample'")
+                            format!("{preview_name} · SELECT 123, 'UTF-8'")
                         } else {
-                            format!("{preview_name} · Crisp Native Interface")
+                            format!("{preview_name} · Crisp Native UI")
                         };
                         h_flex()
                             .id(("kosh-font", ix))
+                            .w_full()
                             .flex_wrap()
-                            .px_2()
-                            .py_1()
+                            .px_3()
+                            .py_1p5()
                             .justify_between()
                             .items_center()
                             .gap_1p5()
-                            .rounded(r_xs(cx))
-                            .bg(theme.bg_surface)
+                            .border_b_1()
+                            .border_color(theme.border.opacity(0.45))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(120.0))
+                                    .min_w(px(110.0))
                                     .text_xs()
                                     .font_family(SharedString::from(fname.clone()))
                                     .truncate()
@@ -8716,9 +8888,10 @@ impl KoshWorkspace {
                                     .gap_1()
                                     .child({
                                         let b = Button::new(("set-ui-f", ix))
+                                            .compact()
                                             .with_size(Size::XSmall)
                                             .label("UI");
-                                        (if ui_active { b.primary() } else { b.ghost() })
+                                        (if ui_active { b.primary() } else { b.outline() })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.select_ui_font(&f_ui, cx);
                                             }))
@@ -8726,9 +8899,10 @@ impl KoshWorkspace {
                                     .when(is_mono_built_in, |row| {
                                         row.child({
                                             let b = Button::new(("set-mo-f", ix))
+                                                .compact()
                                                 .with_size(Size::XSmall)
                                                 .label("Mono");
-                                            (if mono_active { b.primary() } else { b.ghost() })
+                                            (if mono_active { b.primary() } else { b.outline() })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.select_mono_font(&f_mono, cx);
                                                 }))
@@ -8747,44 +8921,57 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
-                    .p_3()
+                    .p_0()
                     .pb_6()
-                    .gap_2()
-                    .child(self.render_theme_gallery_group("DARK & OLED DISPLAYS", &themes, true, theme, cx))
-                    .child(self.render_theme_gallery_group("LIGHT & DAYLIGHT DISPLAYS", &themes, false, theme, cx))
-                    .child(div().pt_2().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("THEME CREATOR STUDIO (LIVE PREVIEW)"))
+                    .gap_0()
+                    .child(self.render_theme_gallery_group("DARK & OLED DISPLAYS", &themes, true, theme, window, cx))
+                    .child(self.render_theme_gallery_group("LIGHT & DAYLIGHT DISPLAYS", &themes, false, theme, window, cx))
                     .child(
-                        h_flex()
-                            .gap_1p5()
-                            .child(div().flex_1().child(Input::new(&self.theme_creator.name_input).with_size(Size::XSmall)))
+                        v_flex()
+                            .w_full()
+                            .px_3()
+                            .py_2p5()
+                            .gap_2()
                             .child(
-                                Switch::new("tc-dark-sw")
+                                div()
+                                    .text_size(rems(0.76))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(theme.text_secondary)
+                                    .child("THEME CREATOR STUDIO (LIVE PREVIEW)"),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(div().flex_1().child(Input::new(&self.theme_creator.name_input).with_size(Size::XSmall)))
+                                    .child(
+                                        Switch::new("tc-dark-sw")
+                                            .with_size(Size::Small)
+                                            .checked(self.theme_creator.is_dark)
+                                            .label("Dark")
+                                            .on_click(cx.listener(|this, v, _, cx| {
+                                                this.theme_creator.is_dark = *v;
+                                                this.preview_theme_creator_live(cx);
+                                            })),
+                                    ),
+                            )
+                            .child(Input::new(&self.theme_creator.id_input).with_size(Size::XSmall))
+                            .child(self.color_swatch_row("bg_base", "Background", &self.theme_creator.bg_base_input, theme, window, cx))
+                            .child(self.color_swatch_row("bg_sidebar", "Sidebar / Dock", &self.theme_creator.bg_sidebar_input, theme, window, cx))
+                            .child(self.color_swatch_row("bg_surface", "Surface", &self.theme_creator.bg_surface_input, theme, window, cx))
+                            .child(self.color_swatch_row("border", "Border", &self.theme_creator.border_input, theme, window, cx))
+                            .child(self.color_swatch_row("accent", "Accent", &self.theme_creator.accent_input, theme, window, cx))
+                            .child(self.color_swatch_row("text_primary", "Text Primary", &self.theme_creator.text_primary_input, theme, window, cx))
+                            .child(self.color_swatch_row("selection_bg", "Selection", &self.theme_creator.selection_bg_input, theme, window, cx))
+                            .child(self.color_swatch_row("success", "Success", &self.theme_creator.success_input, theme, window, cx))
+                            .child(self.color_swatch_row("warning", "Warning", &self.theme_creator.warning_input, theme, window, cx))
+                            .child(self.color_swatch_row("danger", "Danger", &self.theme_creator.danger_input, theme, window, cx))
+                            .child(
+                                Button::new("save-custom-theme-btn")
+                                    .primary()
                                     .with_size(Size::Small)
-                                    .checked(self.theme_creator.is_dark)
-                                    .label("Dark")
-                                    .on_click(cx.listener(|this, v, _, cx| {
-                                        this.theme_creator.is_dark = *v;
-                                        this.preview_theme_creator_live(cx);
-                                    })),
+                                    .label("Save Custom Theme Pack")
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_theme_creator_pack(cx))),
                             ),
-                    )
-                    .child(Input::new(&self.theme_creator.id_input).with_size(Size::XSmall))
-                    .child(self.color_swatch_row("bg_base", "Background", &self.theme_creator.bg_base_input, theme, cx))
-                    .child(self.color_swatch_row("bg_sidebar", "Sidebar / Dock", &self.theme_creator.bg_sidebar_input, theme, cx))
-                    .child(self.color_swatch_row("bg_surface", "Surface", &self.theme_creator.bg_surface_input, theme, cx))
-                    .child(self.color_swatch_row("border", "Border", &self.theme_creator.border_input, theme, cx))
-                    .child(self.color_swatch_row("accent", "Accent", &self.theme_creator.accent_input, theme, cx))
-                    .child(self.color_swatch_row("text_primary", "Text Primary", &self.theme_creator.text_primary_input, theme, cx))
-                    .child(self.color_swatch_row("selection_bg", "Selection", &self.theme_creator.selection_bg_input, theme, cx))
-                    .child(self.color_swatch_row("success", "Success", &self.theme_creator.success_input, theme, cx))
-                    .child(self.color_swatch_row("warning", "Warning", &self.theme_creator.warning_input, theme, cx))
-                    .child(self.color_swatch_row("danger", "Danger", &self.theme_creator.danger_input, theme, cx))
-                    .child(
-                        Button::new("save-custom-theme-btn")
-                            .primary()
-                            .with_size(Size::Small)
-                            .label("Save Custom Theme Pack")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_theme_creator_pack(cx))),
                     )
                     .into_any_element(),
             })
@@ -8796,6 +8983,7 @@ impl KoshWorkspace {
         label: &'static str,
         input: &Entity<InputState>,
         theme: &ResolvedKoshTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let hex = input.read(cx).value().to_string();
@@ -8804,6 +8992,18 @@ impl KoshWorkspace {
             .as_ref()
             .is_some_and(|p| p.target == ColorPickerTarget::ThemeField(field_key));
         let initial_hex = hex.clone();
+        let kb_hex = initial_hex.clone();
+        let sw_fh = window
+            .use_keyed_state(
+                SharedString::from(format!("fh-tc-sw-{field_key}")),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let sw_focused = sw_fh.is_focused(window);
+        let sw_fh_click = sw_fh.clone();
+
         h_flex()
             .flex_wrap()
             .gap_1p5()
@@ -8821,6 +9021,7 @@ impl KoshWorkspace {
             .child(
                 div()
                     .id(SharedString::from(format!("tc-swatch-{field_key}")))
+                    .track_focus(&sw_fh)
                     .w(px(26.0))
                     .h(px(20.0))
                     .flex_shrink_0()
@@ -8828,23 +9029,44 @@ impl KoshWorkspace {
                     .border_1()
                     .border_color(if active { theme.accent } else { theme.border })
                     .bg(hex_hsla(&hex))
+                    .focus_ring(sw_focused, px(0.), window, cx)
                     .cursor_pointer()
                     .hover(|s| s.border_color(theme.accent))
-                    .tooltip(|window, cx| Tooltip::new("Click to pick color visually").build(window, cx))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    .tooltip(|window, cx| {
+                        Tooltip::new("Click or press Enter/Space to pick color").build(window, cx)
+                    })
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
                             cx.stop_propagation();
+                            let vp = window.viewport_size();
                             this.open_color_picker(
                                 ColorPickerTarget::ThemeField(field_key),
                                 label,
-                                &initial_hex,
-                                ev.position,
+                                &kb_hex,
+                                gpui::point(vp.width * 0.5 - px(138.0), vp.height * 0.4),
                                 window,
                                 cx,
                             );
-                        }),
-                    ),
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                        window.focus(&sw_fh_click);
+                        let p = ev.position();
+                        let pos = if f32::from(p.x) <= 1.0 && f32::from(p.y) <= 1.0 {
+                            let vp = window.viewport_size();
+                            gpui::point(vp.width * 0.5 - px(138.0), vp.height * 0.4)
+                        } else {
+                            p
+                        };
+                        this.open_color_picker(
+                            ColorPickerTarget::ThemeField(field_key),
+                            label,
+                            &initial_hex,
+                            pos,
+                            window,
+                            cx,
+                        );
+                    })),
             )
             .child(
                 div()
@@ -9257,37 +9479,57 @@ impl KoshWorkspace {
         themes: &[KoshThemeSpec],
         want_dark: bool,
         theme: &ResolvedKoshTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_canonical = KoshThemeSpec::canonical_id(&self.prefs.active_theme_id);
-        v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.text_secondary)
-                    .child(heading.to_string()),
-            )
-            .children(themes.iter().filter(|t| t.is_dark == want_dark).cloned().map(|t| {
-                let active = t.id == self.prefs.active_theme_id || t.id == active_canonical;
-                let hint = t.situation_hint();
-                let tid = t.id.clone();
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        for t in themes.iter().filter(|t| t.is_dark == want_dark).cloned() {
+            let active = t.id == self.prefs.active_theme_id || t.id == active_canonical;
+            let hint = t.situation_hint();
+            let tid = t.id.clone();
+            let tid_kb = t.id.clone();
+            let th_fh = window
+                .use_keyed_state(
+                    SharedString::from(format!("fh-theme-{}", t.id)),
+                    cx,
+                    |_, cx| cx.focus_handle().tab_stop(true),
+                )
+                .read(cx)
+                .clone();
+            let th_focused = th_fh.is_focused(window);
+            let th_fh_click = th_fh.clone();
+
+            rows.push(
                 h_flex()
                     .id(SharedString::from(format!("theme-pick-{}", t.id)))
-                    .px_2()
-                    .py_1()
+                    .track_focus(&th_fh)
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
                     .gap_2()
                     .items_center()
                     .justify_between()
-                    .rounded(r_xs(cx))
-                    .bg(if active { theme.accent_muted } else { theme.bg_surface })
-                    .border_1()
-                    .border_color(if active { theme.accent } else { theme.border })
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.4))
+                    .bg(if active { theme.accent_muted } else { gpui::transparent_black() })
+                    .focus_ring(th_focused, px(0.), window, cx)
                     .cursor_pointer()
-                    .hover(|s| s.border_color(theme.accent.opacity(0.6)))
+                    .hover(|s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(theme.bg_elevated)
+                        }
+                    })
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.select_theme(&tid_kb, window, cx);
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&th_fh_click);
                         this.select_theme(&tid, window, cx);
                     }))
                     .child(
@@ -9316,15 +9558,30 @@ impl KoshWorkspace {
                     .child(
                         div()
                             .flex_none()
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded(r_xs(cx))
-                            .bg(theme.bg_base.opacity(0.65))
-                            .text_size(rems(0.82))
+                            .text_size(rems(0.76))
                             .text_color(if active { theme.text_primary } else { theme.text_muted })
                             .child(hint),
                     )
-            }))
+                    .into_any_element(),
+            );
+        }
+
+        v_flex()
+            .w_full()
+            .gap_0()
+            .border_b_1()
+            .border_color(theme.border.opacity(0.65))
+            .child(
+                div()
+                    .px_3()
+                    .pt_2p5()
+                    .pb_1()
+                    .text_size(rems(0.76))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.text_secondary)
+                    .child(heading.to_string()),
+            )
+            .children(rows)
     }
 
     fn render_tools_and_extensions_panel(
@@ -9675,36 +9932,35 @@ impl KoshWorkspace {
         title: &str,
         description: &str,
         theme: &ResolvedKoshTheme,
-        cx: &App,
+        _cx: &App,
         build: impl FnOnce(Div) -> Div,
     ) -> Div {
         let base = v_flex()
             .w_full()
-            .p_2p5()
+            .px_3()
+            .py_2p5()
             .gap_2()
-            .rounded(r_md(cx))
-            .bg(theme.bg_surface.opacity(0.65))
-            .border_1()
-            .border_color(theme.border)
+            .border_b_1()
+            .border_color(theme.border.opacity(0.65))
             .child(
                 v_flex()
                     .gap_0p5()
-                    .pb_1()
-                    .border_b_1()
-                    .border_color(theme.border.opacity(0.6))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(theme.text_primary)
-                            .child(title.to_string()),
-                    )
+                    .pb_0p5()
                     .child(
                         div()
                             .text_size(rems(0.76))
-                            .text_color(theme.text_muted)
-                            .child(description.to_string()),
-                    ),
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.text_secondary)
+                            .child(title.to_ascii_uppercase()),
+                    )
+                    .when(!description.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(rems(0.74))
+                                .text_color(theme.text_muted)
+                                .child(description.to_string()),
+                        )
+                    }),
             );
         build(base)
     }
@@ -9718,6 +9974,8 @@ impl KoshWorkspace {
         theme: &ResolvedKoshTheme,
         on_click: impl Fn(&bool, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
+        let on_click = std::rc::Rc::new(on_click);
+        let on_click_lbl = on_click.clone();
         h_flex()
             .w_full()
             .py_0p5()
@@ -9726,9 +9984,14 @@ impl KoshWorkspace {
             .items_center()
             .child(
                 v_flex()
+                    .id(SharedString::from(format!("{id}-lbl")))
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        on_click_lbl(&!checked, window, cx);
+                    })
                     .child(
                         div()
                             .text_xs()
@@ -9748,7 +10011,7 @@ impl KoshWorkspace {
                     .with_size(Size::Small)
                     .checked(checked)
                     .tooltip(subtitle.to_string())
-                    .on_click(on_click),
+                    .on_click(move |v, window, cx| on_click(v, window, cx)),
             )
     }
 
@@ -10072,18 +10335,25 @@ impl KoshWorkspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
-            .p_3()
+            .p_0()
             .pb_6()
-            .gap_2()
+            .gap_0()
             .child(
                 h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
                     .justify_between()
                     .items_center()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.65))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_xs()
                             .text_color(theme.text_muted)
-                            .child("Click any shortcut pill to record a new key binding (Esc cancels)."),
+                            .child("Click or press Enter on any pill to record a new key binding (Esc cancels)."),
                     )
                     .child(
                         Button::new(SharedString::from(format!("{id_prefix}-reset-all")))
@@ -10105,11 +10375,16 @@ impl KoshWorkspace {
                     .collect();
 
                 v_flex()
-                    .gap_1()
-                    .pt_1()
+                    .w_full()
+                    .gap_0()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.65))
                     .child(
                         div()
-                            .text_xs()
+                            .px_3()
+                            .pt_2p5()
+                            .pb_1()
+                            .text_size(rems(0.76))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme.text_secondary)
                             .child(cat.label().to_ascii_uppercase()),
@@ -10131,22 +10406,21 @@ impl KoshWorkspace {
                         h_flex()
                             .id(SharedString::from(format!("{id_prefix}-{}", desc.id)))
                             .w_full()
-                            .px_2p5()
+                            .px_3()
                             .py_1p5()
                             .gap_2()
                             .justify_between()
                             .items_center()
-                            .rounded(r_xs(cx))
-                            .bg(if is_recording {
-                                theme.accent_muted
-                            } else {
-                                theme.bg_surface
-                            })
-                            .border_1()
+                            .border_b_1()
                             .border_color(if is_recording {
                                 theme.accent
                             } else {
-                                theme.border
+                                theme.border.opacity(0.4)
+                            })
+                            .bg(if is_recording {
+                                theme.accent_muted
+                            } else {
+                                gpui::transparent_black()
                             })
                             .child(
                                 div()
@@ -10211,11 +10485,13 @@ impl KoshWorkspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        type WorkspaceMenuAction =
+            Box<dyn Fn(&mut KoshWorkspace, &mut Window, &mut Context<KoshWorkspace>) + 'static>;
         let menu_entry = |id: &'static str,
                           label: SharedString,
                           hint: String,
                           danger: bool,
-                          action: Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static>| {
+                          action: WorkspaceMenuAction| {
             h_flex()
                 .id(id)
                 .w_full()
@@ -10755,6 +11031,7 @@ impl KoshWorkspace {
                         } else {
                             theme.border.opacity(0.6)
                         })
+                        .focus_ring(eng_focused, px(0.), window, cx)
                         .child(
                             h_flex()
                                 .justify_between()
@@ -10893,6 +11170,7 @@ impl KoshWorkspace {
                                 .bg(theme.bg_base)
                                 .border_1()
                                 .border_color(if env_focused { theme.accent } else { theme.border })
+                                .focus_ring(env_focused, px(0.), window, cx)
                                 .children(
                                     [
                                         EnvironmentTag::Local,
@@ -10959,6 +11237,7 @@ impl KoshWorkspace {
                                 .bg(theme.bg_base)
                                 .border_1()
                                 .border_color(if tls_focused { theme.accent } else { theme.border })
+                                .focus_ring(tls_focused, px(0.), window, cx)
                                 .child(
                                     div()
                                         .px_1p5()
@@ -11029,6 +11308,7 @@ impl KoshWorkspace {
                                 } else {
                                     theme.border
                                 })
+                                .focus_ring(ro_focused, px(0.), window, cx)
                                 .items_center()
                                 .child(
                                     Switch::new("conn-ro-sw")
@@ -11098,10 +11378,11 @@ impl KoshWorkspace {
                                     div()
                                         .track_focus(&modal.save_focus)
                                         .rounded(r_sm(cx))
-                                        .when(save_focused, |d| d.border_1().border_color(theme.accent))
+                                        .focus_ring(save_focused, px(0.), window, cx)
                                         .child(
                                             Button::new("save-and-connect")
                                                 .primary()
+                                                .tab_stop(false)
                                                 .with_size(Size::Small)
                                                 .icon(IconName::Check)
                                                 .label(if modal.editing_profile_id.is_some() {
@@ -12323,21 +12604,86 @@ where
     }
 }
 
-fn load_cached_catalogs(config_dir: &std::path::Path) -> HashMap<Uuid, CatalogSnapshot> {
-    let path = config_dir.join("catalog_cache.json");
-    if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(map) = serde_json::from_str::<HashMap<Uuid, CatalogSnapshot>>(&raw)
-    {
-        return map;
+fn starter_tab_for_engine(engine: &EngineKind) -> (&'static str, &'static str) {
+    match engine {
+        EngineKind::MongoDb => (
+            "Playground.json",
+            "// Press Cmd/Ctrl+Enter to run a MongoDB JSON command\n{\n  \"listCollections\": 1\n}",
+        ),
+        EngineKind::Redis | EngineKind::Valkey => ("Playground.cmd", "PING"),
+        _ => (
+            "Playground.sql",
+            "-- Press Cmd/Ctrl+Enter to execute · Cmd/Ctrl+K Search Everywhere\n-- Click any table in Explorer or FK links to navigate relations!\nSELECT\n    o.id AS order_id,\n    o.customer_id,\n    c.full_name,\n    o.status,\n    o.total_amount,\n    o.ordered_at\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nORDER BY o.total_amount DESC;",
+        ),
     }
-    HashMap::new()
 }
 
-fn save_cached_catalogs(config_dir: &std::path::Path, catalogs: &HashMap<Uuid, CatalogSnapshot>) {
-    let path = config_dir.join("catalog_cache.json");
-    if let Ok(json) = serde_json::to_string(catalogs) {
+fn catalog_cache_dir(config_dir: &std::path::Path) -> PathBuf {
+    config_dir.join("catalog_cache")
+}
+
+fn migrate_legacy_catalog_cache_if_present(config_dir: &std::path::Path) {
+    let legacy = config_dir.join("catalog_cache.json");
+    if !legacy.exists() {
+        return;
+    }
+    let dir = catalog_cache_dir(config_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(raw) = std::fs::read_to_string(&legacy)
+        && let Ok(map) = serde_json::from_str::<HashMap<Uuid, CatalogSnapshot>>(&raw)
+    {
+        for (id, cat) in map {
+            let p = dir.join(format!("{id}.json"));
+            if !p.exists()
+                && let Ok(json) = serde_json::to_string(&cat)
+            {
+                let _ = std::fs::write(p, json);
+            }
+        }
+        let _ = std::fs::remove_file(&legacy);
+    }
+}
+
+fn load_single_cached_catalog(
+    config_dir: &std::path::Path,
+    cid: Uuid,
+) -> Option<Arc<CatalogSnapshot>> {
+    migrate_legacy_catalog_cache_if_present(config_dir);
+    let path = catalog_cache_dir(config_dir).join(format!("{cid}.json"));
+    let raw = std::fs::read_to_string(path).ok()?;
+    let cat: CatalogSnapshot = serde_json::from_str(&raw).ok()?;
+    Some(Arc::new(cat))
+}
+
+fn load_initial_cached_catalogs(
+    config_dir: &std::path::Path,
+    initial_conn_id: Option<Uuid>,
+) -> HashMap<Uuid, Arc<CatalogSnapshot>> {
+    let mut map = HashMap::new();
+    if let Some(cid) = initial_conn_id
+        && let Some(cat) = load_single_cached_catalog(config_dir, cid)
+    {
+        map.insert(cid, cat);
+    }
+    map
+}
+
+fn save_single_cached_catalog(
+    config_dir: &std::path::Path,
+    cid: Uuid,
+    cat: &CatalogSnapshot,
+) {
+    let dir = catalog_cache_dir(config_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{cid}.json"));
+    if let Ok(json) = serde_json::to_string(cat) {
         let _ = std::fs::write(path, json);
     }
+}
+
+fn remove_single_cached_catalog(config_dir: &std::path::Path, cid: Uuid) {
+    let path = catalog_cache_dir(config_dir).join(format!("{cid}.json"));
+    let _ = std::fs::remove_file(path);
 }
 
 fn open_url_in_os(url: &str) {

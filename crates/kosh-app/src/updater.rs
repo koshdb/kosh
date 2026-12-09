@@ -933,11 +933,10 @@ fn find_enclosing_app_bundle(exe: &Path) -> Option<PathBuf> {
 pub fn default_release_notes(version: &str) -> String {
     format!(
         "## Kosh v{version}\n\
-         - **Unobstructed Top-Layer Focus Ring**: Active panel outline now renders in the top-most dock layer over splitters, tabs, and grids (Crisp 0.5 px+ Retina & 1x visibility on all 4 edges).\n\
-         - **Accessible Modern Controls**: Fixed Slider thumb edge clipping at min/max, added full keyboard Tab/Arrow/Home/End navigation to Sliders, Switches & Buttons, and unified modern rounded pill controls.\n\
-         - **Customize Studio & DataGrid Polish**: Grouped setting cards with plain-English descriptions, grouped segmented DataGrid toolbar clusters with icons & tooltips, and solid opaque pinned `#` column rendering.\n\
-         - **Instant Differentiated Search**: Strictly separated Search Everywhere (`All`), `Quick Open`, `Console Tabs`, and `Panel Tabs` (Dock Panels only), eliminated per-frame disk scans & quadratic DP allocations.\n\
-         - **Hardened Auto-Updater**: Safe macOS DMG/writable bundle verification before relaunch, Windows `.zip` automated swap, per-arch manifest fallback, and manual staged launch actions."
+         - **Sub-100 MB Lean Architecture**: Lazy per-family font loading, `Arc`-shared & per-connection lazy schema catalogs, virtualized Explorer rows, and stripped release symbols for minimal RAM and near-zero idle CPU.\n\
+         - **Full Keyboard Tab Navigation**: Single-line inputs, Sliders, Switches, Buttons, Themes, DataGrid toolbars, and Grid type styles all participate seamlessly in `Tab`/`Shift+Tab` + auto-scroll traversal with immediate property editing.\n\
+         - **Flat Native Studio UI**: Eliminated redundant container-in-container cards and triple-repeated font sections for spacious, responsive layouts at every dock width.\n\
+         - **Zero Compiler/CI Warnings & Hardened Stability**: Resolved boolean logic, packaging path, and Clippy warnings across all targets plus startup non-SQL query guards."
     )
 }
 

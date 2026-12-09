@@ -20,7 +20,7 @@ use crate::{
 
 use super::calendar::{Calendar, CalendarEvent, CalendarState, Date, Matcher};
 
-const CONTEXT: &'static str = "DatePicker";
+const CONTEXT: &str = "DatePicker";
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Confirm { secondary: false }, Some(CONTEXT)),
@@ -214,11 +214,10 @@ impl DatePickerState {
             return;
         }
 
-        if let Some(focused) = window.focused(cx) {
-            if focused.contains(&self.focus_handle, window) {
+        if let Some(focused) = window.focused(cx)
+            && focused.contains(&self.focus_handle, window) {
                 self.focus_handle.focus(window);
             }
-        }
     }
 
     fn clean(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -394,7 +393,10 @@ impl RenderOnce for DatePicker {
                             .border_color(cx.theme().input)
                             .rounded(cx.theme().radius)
                             .when(cx.theme().shadow, |this| this.shadow_xs())
-                            .when(is_focused, |this| this.focused_border(cx))
+                            .when(is_focused, |this| {
+                                this.focused_border(cx)
+                                    .child(crate::styled::focus_autoscroll_sensor())
+                            })
                             .when(self.disabled, |this| {
                                 this.bg(cx.theme().muted)
                                     .text_color(cx.theme().muted_foreground)

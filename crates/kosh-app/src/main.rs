@@ -26,7 +26,7 @@ use crate::workspace::KoshWorkspace;
 pub fn app_version() -> &'static str {
     option_env!("KOSH_VERSION")
         .filter(|v| !v.is_empty())
-        .unwrap_or("0.2.0-beta.3")
+        .unwrap_or("0.2.0-beta.4")
 }
 
 fn main() {
@@ -50,13 +50,19 @@ fn main() {
 
     let diag_on_close = diagnostics.clone();
     Application::new().with_assets(Assets).run(move |cx| {
-        if let Err(err) = cx.text_system().add_fonts(Assets::bundled_fonts()) {
-            tracing::warn!("Failed registering bundled native fonts: {err:#}");
+        let initial_prefs = extensions.load_preferences();
+        // Register only the active UI + mono fonts at startup so unused typefaces do not
+        // consume CoreText/FreeType tables or GPU atlas pages until selected.
+        if initial_prefs.ui_font_family != ".SystemUIFont" {
+            Assets::ensure_font_family_registered(&initial_prefs.ui_font_family, cx);
+        } else {
+            Assets::ensure_font_family_registered("IBM Plex Sans", cx);
         }
+        Assets::ensure_font_family_registered(&initial_prefs.mono_font_family, cx);
+
         kosh_ui::init(cx);
         app_menus::register_app_menus_and_hints(cx, diag_on_close.clone());
 
-        let initial_prefs = extensions.load_preferences();
         let initial_backdrop = theme_bridge::window_background_for_prefs(&initial_prefs);
 
         let bounds = Bounds::centered(None, size(px(1420.0), px(900.0)), cx);

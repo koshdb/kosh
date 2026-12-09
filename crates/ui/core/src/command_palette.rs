@@ -227,11 +227,10 @@ fn score_single_token(token: &str, candidate: &str) -> Option<i32> {
     if token.is_empty() {
         return Some(10);
     }
-    if token.is_ascii() && candidate.is_ascii() {
-        if let Some(sc) = score_single_token_ascii(token.as_bytes(), candidate) {
+    if token.is_ascii() && candidate.is_ascii()
+        && let Some(sc) = score_single_token_ascii(token.as_bytes(), candidate) {
             return Some(sc);
         }
-    }
 
     let text = candidate.trim().to_ascii_lowercase();
     if text.is_empty() {

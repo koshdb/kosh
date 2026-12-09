@@ -34,11 +34,10 @@ impl CharType {
     /// Check if two CharTypes are connectable
     fn is_connectable(self, c: char) -> bool {
         let other = CharType::from(c);
-        match (self, other) {
-            (CharType::Word, CharType::Word) => true,
-            (CharType::Whitespace, CharType::Whitespace) => true,
-            _ => false,
-        }
+        matches!(
+            (self, other),
+            (CharType::Word, CharType::Word) | (CharType::Whitespace, CharType::Whitespace)
+        )
     }
 }
 

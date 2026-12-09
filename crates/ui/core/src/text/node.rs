@@ -338,7 +338,7 @@ impl CodeBlock {
     ) -> Self {
         let mut styles = vec![];
         if let Some(lang) = &lang {
-            let mut highlighter = SyntaxHighlighter::new(&lang);
+            let mut highlighter = SyntaxHighlighter::new(lang);
             highlighter.update(None, &Rope::from_str(code.as_str()));
             styles = highlighter.styles(&(0..code.len()), highlight_theme);
         };
@@ -398,7 +398,7 @@ impl CodeBlock {
                                 .right_2()
                                 .bg(cx.theme().muted)
                                 .rounded(cx.theme().radius)
-                                .child(actions(&self, window, cx)),
+                                .child(actions(self, window, cx)),
                         )
                     }),
             )
@@ -589,7 +589,7 @@ impl Paragraph {
             text.push_str(&inline_node.text);
 
             if let Some(image) = &inline_node.image {
-                if text.len() > 0 {
+                if !text.is_empty() {
                     inline_node
                         .state
                         .lock()
@@ -659,11 +659,10 @@ impl Paragraph {
                         });
 
                         // convert link references, replace link
-                        if let Some(identifier) = link_mark.identifier.as_ref() {
-                            if let Some(mark) = node_cx.link_refs.get(identifier) {
+                        if let Some(identifier) = link_mark.identifier.as_ref()
+                            && let Some(mark) = node_cx.link_refs.get(identifier) {
                                 link_mark = mark.clone();
                             }
-                        }
 
                         links.push((inner_range.clone(), link_mark));
                     }
@@ -678,7 +677,7 @@ impl Paragraph {
         }
 
         // Add the last text node
-        if text.len() > 0 {
+        if !text.is_empty() {
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
                 .push(Inline::new(ix, self.state.clone(), links, highlights).into_any_element());
@@ -921,14 +920,13 @@ impl Node {
                                 );
 
                                 // merge content into last item.
-                                if last_not_list {
-                                    if let Some(item_item) = items.last_mut() {
+                                if last_not_list
+                                    && let Some(item_item) = items.last_mut() {
                                         item_item.extend(vec![
                                             div().overflow_hidden().child(text).into_any_element(),
                                         ]);
                                         continue;
                                     }
-                                }
 
                                 items.push(
                                     h_flex()
@@ -1151,7 +1149,7 @@ impl Node {
                 .id("div")
                 .children(
                     children
-                        .into_iter()
+                        .iter()
                         .map(move |node| node.render_block(options, node_cx, window, cx)),
                 )
                 .into_any_element(),
@@ -1198,7 +1196,7 @@ impl Node {
                         .px_4()
                         .children({
                             let children_len = children.len();
-                            children.into_iter().enumerate().map(move |(index, c)| {
+                            children.iter().enumerate().map(move |(index, c)| {
                                 let is_last = index == children_len - 1;
                                 c.render_block(options.is_last(is_last), node_cx, window, cx)
                             })
@@ -1211,7 +1209,7 @@ impl Node {
                 .children({
                     let mut items = Vec::with_capacity(children.len());
                     let mut ix = 0;
-                    for item in children.into_iter() {
+                    for item in children.iter() {
                         let is_item = item.is_list_item();
 
                         items.push(Self::render_list_item(

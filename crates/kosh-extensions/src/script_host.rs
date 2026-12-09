@@ -90,7 +90,7 @@ impl ExtensionHost {
         module.set_native_fn("version", || {
             Ok(option_env!("KOSH_VERSION")
                 .filter(|v| !v.is_empty())
-                .unwrap_or("0.2.0-beta.3")
+                .unwrap_or("0.2.0-beta.4")
                 .to_string())
         });
 
@@ -415,10 +415,10 @@ impl ExtensionHost {
             && let Ok(mut km) = serde_json::from_str::<crate::KeymapConfig>(&raw)
         {
             km.ensure_defaults();
-            if km.sanitize() {
-                if let Ok(pretty) = serde_json::to_string_pretty(&km) {
-                    let _ = fs::write(&path, pretty);
-                }
+            if km.sanitize()
+                && let Ok(pretty) = serde_json::to_string_pretty(&km)
+            {
+                let _ = fs::write(&path, pretty);
             }
             return km;
         }

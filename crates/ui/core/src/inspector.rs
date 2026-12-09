@@ -107,23 +107,17 @@ impl DivInspector {
             cx.subscribe_in(
                 &json_input_state,
                 window,
-                |this: &mut DivInspector, state, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => {
-                        let new_style = state.read(cx).value();
-                        this.edit_json(new_style.as_str(), window, cx);
-                    }
-                    _ => {}
+                |this: &mut DivInspector, state, event: &InputEvent, window, cx| if let InputEvent::Change = event {
+                    let new_style = state.read(cx).value();
+                    this.edit_json(new_style.as_str(), window, cx);
                 },
             ),
             cx.subscribe_in(
                 &rust_input_state,
                 window,
-                |this: &mut DivInspector, state, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => {
-                        let new_style = state.read(cx).value();
-                        this.edit_rust(new_style.as_str(), window, cx);
-                    }
-                    _ => {}
+                |this: &mut DivInspector, state, event: &InputEvent, window, cx| if let InputEvent::Change = event {
+                    let new_style = state.read(cx).value();
+                    this.edit_rust(new_style.as_str(), window, cx);
                 },
             ),
         ];
@@ -320,10 +314,10 @@ fn style_to_rust(input_style: &StyleRefinement) -> (String, StyleRefinement) {
         let before_invoke = style.clone();
         style = method.invoke(style);
         if style != before_invoke {
-            _ = write!(code, "        .{}()\n", method.name);
+            _ = writeln!(code, "        .{}()", method.name);
         }
     }
-    code.push_str("}");
+    code.push('}');
     (code, style)
 }
 
@@ -596,7 +590,7 @@ impl CompletionProvider for LspProvider {
                 .iter()
                 .filter_map(|(name, method)| {
                     let prefix = &trigger_character[1..];
-                    if name.starts_with(&prefix) {
+                    if name.starts_with(prefix) {
                         Some(CompletionItem {
                             label: name.to_string(),
                             filter_text: Some(prefix.to_string()),

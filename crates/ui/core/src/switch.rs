@@ -135,34 +135,39 @@ impl RenderOnce for Switch {
                 .when(!self.disabled, |this| this.cursor_pointer())
                 .when(self.label_side.is_left(), |this| this.flex_row_reverse())
                 .child(
-                    // Switch Bar
+                    // Padded halo container so the focus ring is never clipped by tight parent rows.
                     div()
-                        .id((self.id.clone(), "track"))
-                        .w(bg_width)
-                        .h(bg_height)
+                        .p(px(2.))
                         .rounded(pill_radius)
-                        .flex()
-                        .items_center()
-                        .border_1()
-                        .border_color(if checked {
-                            cx.theme().primary.opacity(0.6)
-                        } else {
-                            cx.theme().border
-                        })
-                        .bg(bg)
-                        .when(!self.disabled, |this| {
-                            this.hover(|s| {
-                                s.bg(if checked {
-                                    cx.theme().primary.opacity(0.9)
+                        .focus_ring(is_focused, px(0.), window, cx)
+                        .child(
+                            // Switch Bar
+                            div()
+                                .id((self.id.clone(), "track"))
+                                .w(bg_width)
+                                .h(bg_height)
+                                .rounded(pill_radius)
+                                .flex()
+                                .items_center()
+                                .border_1()
+                                .border_color(if checked {
+                                    cx.theme().primary.opacity(0.6)
                                 } else {
-                                    cx.theme().border.opacity(0.45)
+                                    cx.theme().border
                                 })
-                            })
-                        })
-                        .focus_ring(is_focused, px(1.5), window, cx)
-                        .when_some(self.tooltip.clone(), |this, tooltip| {
-                            this.tooltip(move |window, cx| {
-                                Tooltip::new(tooltip.clone()).build(window, cx)
+                                .bg(bg)
+                                .when(!self.disabled, |this| {
+                                    this.hover(|s| {
+                                        s.bg(if checked {
+                                            cx.theme().primary.opacity(0.9)
+                                        } else {
+                                            cx.theme().border.opacity(0.45)
+                                        })
+                                    })
+                                })
+                                .when_some(self.tooltip.clone(), |this, tooltip| {
+                                    this.tooltip(move |window, cx| {
+                                        Tooltip::new(tooltip.clone()).build(window, cx)
                             })
                         })
                         .child(
@@ -235,17 +240,25 @@ impl RenderOnce for Switch {
                         this.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
                             window.focus(&fh_mouse);
-                            _ = toggle_state.update(cx, |this, _| *this = checked);
+                            toggle_state.update(cx, |this, _| *this = checked);
                             on_click(&!checked, window, cx);
                         })
                         .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                            if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                            let next = match ev.keystroke.key.as_str() {
+                                "space" | "enter" => Some(!checked),
+                                "left" if checked => Some(false),
+                                "right" if !checked => Some(true),
+                                _ => None,
+                            };
+                            if let Some(next_checked) = next {
                                 cx.stop_propagation();
-                                _ = ts_key.update(cx, |this, _| *this = checked);
-                                oc_key(&!checked, window, cx);
+                                ts_key.update(cx, |this, _| *this = !next_checked);
+                                oc_key(&next_checked, window, cx);
                             }
                         })
                     },
+                )
+                        .into_any_element(),
                 ),
         )
     }

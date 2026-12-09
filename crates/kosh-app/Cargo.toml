@@ -3,6 +3,7 @@ name = "kosh-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 description.workspace = true
 homepage.workspace = true
 repository.workspace = true
@@ -57,7 +58,7 @@ section = "database"
 priority = "optional"
 depends = "$auto, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1"
 assets = [
-    ["../../target/release/kosh", "usr/bin/kosh", "755"],
+    ["target/release/kosh", "usr/bin/kosh", "755"],
     ["../../packaging/linux/cd.cc.kosh.Kosh.desktop", "usr/share/applications/cd.cc.kosh.Kosh.desktop", "644"],
     ["../../packaging/linux/cd.cc.kosh.Kosh.metainfo.xml", "usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml", "644"],
     ["../../packaging/assets/kosh.svg", "usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg", "644"],

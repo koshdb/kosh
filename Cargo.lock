@@ -4135,13 +4135,11 @@ name = "kosh-core"
 version = "0.2.0"
 dependencies = [
  "anyhow",
- "chrono",
  "compact_str",
  "serde",
  "serde_json",
  "smallvec",
  "sqlparser",
- "thiserror 2.0.21",
  "url",
  "uuid",
 ]
@@ -4209,7 +4207,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
- "tracing",
 ]
 
 [[package]]
@@ -8319,7 +8316,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2 0.6.5",

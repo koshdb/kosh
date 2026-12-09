@@ -697,14 +697,13 @@ impl PopupMenu {
     }
 
     pub(crate) fn active_submenu(&self) -> Option<Entity<PopupMenu>> {
-        if let Some(ix) = self.selected_index {
-            if let Some(item) = self.menu_items.get(ix) {
+        if let Some(ix) = self.selected_index
+            && let Some(item) = self.menu_items.get(ix) {
                 return match item {
                     PopupMenuItem::Submenu { menu, .. } => Some(menu.clone()),
                     _ => None,
                 };
             }
-        }
 
         None
     }
@@ -728,41 +727,38 @@ impl PopupMenu {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        match self.selected_index {
-            Some(index) => {
-                let item = self.menu_items.get(index);
-                match item {
-                    Some(PopupMenuItem::Item {
-                        handler, action, ..
-                    }) => {
-                        if let Some(handler) = handler {
-                            handler(&ClickEvent::default(), window, cx);
-                        } else if let Some(action) = action.as_ref() {
-                            self.dispatch_confirm_action(action, window, cx);
-                        }
+        if let Some(index) = self.selected_index {
+            let item = self.menu_items.get(index);
+            match item {
+                Some(PopupMenuItem::Item {
+                    handler, action, ..
+                }) => {
+                    if let Some(handler) = handler {
+                        handler(&ClickEvent::default(), window, cx);
+                    } else if let Some(action) = action.as_deref() {
+                        self.dispatch_confirm_action(action, window, cx);
+                    }
 
-                        self.dismiss(&Cancel, window, cx)
-                    }
-                    Some(PopupMenuItem::ElementItem {
-                        handler, action, ..
-                    }) => {
-                        if let Some(handler) = handler {
-                            handler(&ClickEvent::default(), window, cx);
-                        } else if let Some(action) = action.as_ref() {
-                            self.dispatch_confirm_action(action, window, cx);
-                        }
-                        self.dismiss(&Cancel, window, cx)
-                    }
-                    _ => {}
+                    self.dismiss(&Cancel, window, cx)
                 }
+                Some(PopupMenuItem::ElementItem {
+                    handler, action, ..
+                }) => {
+                    if let Some(handler) = handler {
+                        handler(&ClickEvent::default(), window, cx);
+                    } else if let Some(action) = action.as_deref() {
+                        self.dispatch_confirm_action(action, window, cx);
+                    }
+                    self.dismiss(&Cancel, window, cx)
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
     fn dispatch_confirm_action(
         &self,
-        action: &Box<dyn Action>,
+        action: &dyn Action,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -873,7 +869,7 @@ impl PopupMenu {
             return true;
         }
 
-        return false;
+        false
     }
 
     fn _unselect_submenu(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -885,7 +881,7 @@ impl PopupMenu {
             return true;
         }
 
-        return false;
+        false
     }
 
     fn _focus_parent_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1261,13 +1257,11 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 // Do not dismiss, if click inside the parent menu
-                if let Some(parent) = this.parent_menu.as_ref() {
-                    if let Some(parent) = parent.upgrade() {
-                        if parent.read(cx).bounds.contains(&ev.position) {
+                if let Some(parent) = this.parent_menu.as_ref()
+                    && let Some(parent) = parent.upgrade()
+                        && parent.read(cx).bounds.contains(&ev.position) {
                             return;
                         }
-                    }
-                }
 
                 this.dismiss(&Cancel, window, cx);
             }))

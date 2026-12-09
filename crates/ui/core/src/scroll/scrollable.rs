@@ -121,6 +121,7 @@ where
         let style = self.element.style().clone();
         *self.element.style() = StyleRefinement::default();
 
+        let scroll_handle_auto = scroll_handle.clone();
         let is_flex_fill = style.flex_grow.is_some();
         div()
             .id(self.id)
@@ -152,6 +153,53 @@ where
                 window,
                 cx,
             ))
+            .child(
+                gpui::canvas(
+                    move |_, window, cx| {
+                        if let Some(mut state) =
+                            cx.try_global::<crate::root::FocusAutoscrollState>().copied()
+                            && state.pending
+                            && let Some(target) = state.target_bounds
+                        {
+                            let view_bounds = scroll_handle_auto.bounds();
+                            let x_overlap = target.right() > view_bounds.left()
+                                && target.left() < view_bounds.right();
+                            if x_overlap && view_bounds.size.height > gpui::px(1.) {
+                                let off = scroll_handle_auto.offset();
+                                let pad = gpui::px(14.);
+                                let max_y = scroll_handle_auto.max_offset().height;
+                                if target.bottom() + pad > view_bounds.bottom() {
+                                    let dy = target.bottom() + pad - view_bounds.bottom();
+                                    let next_y = (off.y - dy).max(-max_y).min(gpui::px(0.));
+                                    if (next_y - off.y).abs() > gpui::px(0.5) {
+                                        scroll_handle_auto
+                                            .set_offset(gpui::Point::new(off.x, next_y));
+                                        state.pending = false;
+                                        state.target_bounds = None;
+                                        cx.set_global(state);
+                                        window.refresh();
+                                    }
+                                } else if target.top() - pad < view_bounds.top() {
+                                    let dy = view_bounds.top() - (target.top() - pad);
+                                    let next_y = (off.y + dy).min(gpui::px(0.)).max(-max_y);
+                                    if (next_y - off.y).abs() > gpui::px(0.5) {
+                                        scroll_handle_auto
+                                            .set_offset(gpui::Point::new(off.x, next_y));
+                                        state.pending = false;
+                                        state.target_bounds = None;
+                                        cx.set_global(state);
+                                        window.refresh();
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .w_0()
+                .h_0(),
+            )
     }
 }
 

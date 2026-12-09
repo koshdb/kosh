@@ -190,11 +190,10 @@ impl ScrollbarStateInner {
     fn with_hovered_on_thumb(&self, axis: Option<Axis>) -> Self {
         let mut state = *self;
         state.hovered_on_thumb = axis;
-        if self.is_scrollbar_visible() {
-            if axis.is_some() {
+        if self.is_scrollbar_visible()
+            && axis.is_some() {
                 state.last_scroll_time = Some(std::time::Instant::now());
             }
-        }
         state
     }
 
@@ -799,21 +798,7 @@ impl Element for Scrollbar {
                             bounds,
                             corner_radii: (0.).into(),
                             background: gpui::transparent_black().into(),
-                            border_widths: if is_vertical {
-                                Edges {
-                                    top: px(0.),
-                                    right: px(0.),
-                                    bottom: px(0.),
-                                    left: px(0.),
-                                }
-                            } else {
-                                Edges {
-                                    top: px(0.),
-                                    right: px(0.),
-                                    bottom: px(0.),
-                                    left: px(0.),
-                                }
-                            },
+                            border_widths: Edges::default(),
                             border_color: state.border,
                             border_style: BorderStyle::default(),
                         });
@@ -921,12 +906,11 @@ impl Element for Scrollbar {
                                     notify = true;
                                 }
                             } else {
-                                if state.get().hovered_axis == Some(axis) {
-                                    if state.get().hovered_axis.is_some() {
+                                if state.get().hovered_axis == Some(axis)
+                                    && state.get().hovered_axis.is_some() {
                                         state.set(state.get().with_hovered(None));
                                         notify = true;
                                     }
-                                }
                             }
 
                             // Update hovered state for scrollbar thumb

@@ -433,12 +433,14 @@ impl TableDesignerModalState {
     }
 }
 
+pub type EnginePickHandler = std::rc::Rc<dyn Fn(EngineKind, &mut Window, &mut gpui::App)>;
+
 pub fn render_engine_pills(
     selected: &EngineKind,
     external_drivers: &[DriverManifest],
     theme: &ResolvedKoshTheme,
     cx: &gpui::App,
-    on_pick: std::rc::Rc<dyn Fn(EngineKind, &mut Window, &mut gpui::App)>,
+    on_pick: EnginePickHandler,
 ) -> impl gpui::IntoElement {
     let mut engines: Vec<EngineKind> = EngineKind::all_builtin().to_vec();
     for ext in external_drivers {

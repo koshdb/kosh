@@ -98,7 +98,7 @@ impl SettingGroup {
             })
             .gap_4()
             .children(self.items.iter().enumerate().filter_map(|(item_ix, item)| {
-                if item.is_match(&query) {
+                if item.is_match(query) {
                     Some(item.clone().render_item(
                         &RenderOptions {
                             item_ix,

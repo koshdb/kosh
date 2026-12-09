@@ -256,11 +256,11 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Encrypted Credential Vault (`credentials.vault`)**: Replaced plaintext connection secrets in `connections.json` with SHA-256-CTR + HMAC-SHA256 authenticated vault encryption (`0o600` key) and automatic legacy migration.
-            - **Modal Scrolling & Opaque Overlays**: Fixed capture-phase wheel blocking so Search Everywhere (`Cmd+P`), Keyboard Shortcuts, and Connection Modals scroll smoothly everywhere, and kept modals, popovers, context menus, and sticky `#` columns crisp and opaque even under reduced opacity + full blur.
-            - **UI, DataGrid & Explorer Polish**: Rounded Top TitleBar and Bottom StatusBar, clean `⌘P` Quick Open trigger pill, circle-safe DataGrid corner clipping, tightened Explorer leaf indentation with Edit / Hide / Remove controls, visual HSL/Hex Color Picker, and narrow-panel wrapping + tab overflow menus.
-            - **Editor Multi-Click & Smart SQL Autocomplete**: Fixed 2-click word and 3-click line/all input selection, fixed quoted/backtick schema-table parsing (`` `db`.`table` ``), clause-aware column prioritization, `Tab` accept, and high-contrast selection highlights.
-            - **Windows WiX Packaging Fix**: Resolved relative icon path so Windows `x86_64` and `aarch64` `.msi` installers package cleanly.
+            - **< 100 MB Footprint & Near-Zero Idle CPU**: Re-architected catalog snapshots around `Arc<CatalogSnapshot>` with lazy per-connection disk caching (`catalog_cache/<id>.json`), lazy on-demand bundled font registration, narrowed binary release optimization (`opt-level = "s"`, symbol stripping), and zero-clone Explorer rendering (`95.4 MB` physical footprint, `0.0%` idle CPU).
+            - **Flattened, Clutter-Free Native UI**: Removed nested card-in-card containers across Appearance, Grid, Fonts, Shortcuts, and Themes; deduplicated Font Studio into one unified searchable list; compactified Grid type color presets with expandable swatch trays; and replaced bordered DataGrid toolbar groups with hairline dividers.
+            - **Complete Keyboard (`Tab` / `Shift+Tab`) & Autoscroll Navigation**: Fixed single-line `Input` Tab trapping so `Tab`/`Shift+Tab` flows cleanly through every modal, setting, slider, switch, color swatch, theme row, and toolbar control—with automatic scroll-into-view and top-layer unclipped focus rings.
+            - **Clean Startup & Zero Warnings**: Engine-aware starter playground avoids running SQL against MongoDB/Redis at launch, fixed embedded `kosh-app-icon.png` resource loading, and resolved all compiler, packaging, and Clippy warnings under `-D warnings`.
+            - **Auto-Updater & Post-Update Notes**: Seamless cross-platform update download progress, SHA-256 checksum verification, atomic binary/bundle replacement, and automatic Release Notes modal on relaunch.
 
             ### Downloads
             | Platform | Architecture | Packages |

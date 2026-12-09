@@ -97,31 +97,28 @@ impl SettingFieldRender for NumberField {
                         }),
                         cx.subscribe_in(&input, window, {
                             move |state: &mut State, input, event: &InputEvent, window, cx| {
-                                match event {
-                                    InputEvent::Change => {
-                                        input.update(cx, |input, cx| {
-                                            let value = input.value();
-                                            if value == state.initial_value.to_string() {
-                                                return;
-                                            }
+                                if let InputEvent::Change = event {
+                                    input.update(cx, |input, cx| {
+                                        let value = input.value();
+                                        if value == state.initial_value.to_string() {
+                                            return;
+                                        }
 
-                                            if let Ok(value) = value.parse::<f64>() {
-                                                let clamp_value =
-                                                    value.clamp(num_options.min, num_options.max);
+                                        if let Ok(value) = value.parse::<f64>() {
+                                            let clamp_value =
+                                                value.clamp(num_options.min, num_options.max);
 
-                                                set_value(clamp_value, cx);
-                                                state.initial_value = clamp_value;
-                                                if clamp_value != value {
-                                                    input.set_value(
-                                                        SharedString::from(clamp_value.to_string()),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
+                                            set_value(clamp_value, cx);
+                                            state.initial_value = clamp_value;
+                                            if clamp_value != value {
+                                                input.set_value(
+                                                    SharedString::from(clamp_value.to_string()),
+                                                    window,
+                                                    cx,
+                                                );
                                             }
-                                        });
-                                    }
-                                    _ => {}
+                                        }
+                                    });
                                 }
                             }
                         }),

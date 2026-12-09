@@ -32,18 +32,12 @@ impl Display for Placement {
 impl Placement {
     #[inline]
     pub fn is_horizontal(&self) -> bool {
-        match self {
-            Placement::Left | Placement::Right => true,
-            _ => false,
-        }
+        matches!(self, Placement::Left | Placement::Right)
     }
 
     #[inline]
     pub fn is_vertical(&self) -> bool {
-        match self {
-            Placement::Top | Placement::Bottom => true,
-            _ => false,
-        }
+        matches!(self, Placement::Top | Placement::Bottom)
     }
 
     #[inline]

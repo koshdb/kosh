@@ -43,12 +43,11 @@ pub fn format_sql_pretty(sql: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-            && let Ok(pretty) = serde_json::to_string_pretty(&val)
-        {
-            return pretty;
-        }
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Ok(pretty) = serde_json::to_string_pretty(&val)
+    {
+        return pretty;
     }
 
     const BREAK_BEFORE: &[&str] = &[
@@ -176,16 +175,7 @@ pub fn format_sql_pretty(sql: &str) -> String {
                 if !out.is_empty() && !out.ends_with('\n') {
                     out.push('\n');
                 }
-                if two_word == "LEFT JOIN"
-                    || two_word == "RIGHT JOIN"
-                    || two_word == "INNER JOIN"
-                    || two_word == "FULL JOIN"
-                    || two_word == "CROSS JOIN"
-                {
-                    out.push_str(&two_word);
-                } else {
-                    out.push_str(&two_word);
-                }
+                out.push_str(&two_word);
                 i = j2;
                 continue;
             }
@@ -698,29 +688,29 @@ fn extract_table_aliases(sql: &str) -> HashMap<String, (Option<String>, String)>
 
     let mut i = 0;
     while i < tokens.len() {
-        if tokens[i].eq_ignore_ascii_case("FROM") || tokens[i].eq_ignore_ascii_case("JOIN") {
-            if let Some(&raw_table) = tokens.get(i + 1) {
-                let (schema_opt, clean_table) = parse_table_identifier(raw_table);
-                if !clean_table.is_empty() {
-                    let target = (schema_opt, clean_table.clone());
-                    map.insert(clean_table.to_ascii_lowercase(), target.clone());
+        if (tokens[i].eq_ignore_ascii_case("FROM") || tokens[i].eq_ignore_ascii_case("JOIN"))
+            && let Some(&raw_table) = tokens.get(i + 1)
+        {
+            let (schema_opt, clean_table) = parse_table_identifier(raw_table);
+            if !clean_table.is_empty() {
+                let target = (schema_opt, clean_table.clone());
+                map.insert(clean_table.to_ascii_lowercase(), target.clone());
 
-                    if let Some(&maybe_as) = tokens.get(i + 2) {
-                        if maybe_as.eq_ignore_ascii_case("AS") {
-                            if let Some(&alias) = tokens.get(i + 3) {
-                                let clean_alias = strip_ident_quotes(alias);
-                                if !clean_alias.is_empty() {
-                                    map.insert(clean_alias.to_ascii_lowercase(), target);
-                                }
-                            }
-                        } else if !SQL_CLAUSE_STOPS
-                            .iter()
-                            .any(|kw| kw.eq_ignore_ascii_case(maybe_as))
-                        {
-                            let clean_alias = strip_ident_quotes(maybe_as);
+                if let Some(&maybe_as) = tokens.get(i + 2) {
+                    if maybe_as.eq_ignore_ascii_case("AS") {
+                        if let Some(&alias) = tokens.get(i + 3) {
+                            let clean_alias = strip_ident_quotes(alias);
                             if !clean_alias.is_empty() {
                                 map.insert(clean_alias.to_ascii_lowercase(), target);
                             }
+                        }
+                    } else if !SQL_CLAUSE_STOPS
+                        .iter()
+                        .any(|kw| kw.eq_ignore_ascii_case(maybe_as))
+                    {
+                        let clean_alias = strip_ident_quotes(maybe_as);
+                        if !clean_alias.is_empty() {
+                            map.insert(clean_alias.to_ascii_lowercase(), target);
                         }
                     }
                 }

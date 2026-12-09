@@ -15,6 +15,33 @@ use std::{any::TypeId, rc::Rc};
 
 actions!(root, [Tab, TabPrev]);
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FocusAutoscrollState {
+    pub pending: bool,
+    pub target_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+}
+
+impl gpui::Global for FocusAutoscrollState {}
+
+pub(crate) fn request_tab_autoscroll(cx: &mut App) {
+    cx.set_global(FocusAutoscrollState {
+        pending: true,
+        target_bounds: None,
+    });
+}
+
+pub(crate) fn record_focused_autoscroll_bounds(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    cx: &mut App,
+) {
+    if let Some(mut state) = cx.try_global::<FocusAutoscrollState>().copied()
+        && state.pending
+    {
+        state.target_bounds = Some(bounds);
+        cx.set_global(state);
+    }
+}
+
 const CONTEXT: &str = "Root";
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -122,7 +149,7 @@ impl WindowExt for Window {
         Root::update(self, cx, move |root, window, cx| {
             // Only save focus handle if there are no active dialogs.
             // This is used to restore focus when all dialogs are closed.
-            if root.active_dialogs.len() == 0 {
+            if root.active_dialogs.is_empty() {
                 root.previous_focus_handle = window.focused(cx);
             }
 
@@ -138,7 +165,7 @@ impl WindowExt for Window {
     }
 
     fn has_active_dialog(&mut self, cx: &mut App) -> bool {
-        Root::read(self, cx).active_dialogs.len() > 0
+        !Root::read(self, cx).active_dialogs.is_empty()
     }
 
     fn close_dialog(&mut self, cx: &mut App) {
@@ -222,17 +249,20 @@ pub struct Root {
     view: AnyView,
 }
 
+type SheetBuilder = Rc<dyn Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static>;
+type DialogBuilder = Rc<dyn Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static>;
+
 #[derive(Clone)]
 struct ActiveSheet {
     focus_handle: FocusHandle,
     placement: Placement,
-    builder: Rc<dyn Fn(Sheet, &mut Window, &mut App) -> Sheet + 'static>,
+    builder: SheetBuilder,
 }
 
 #[derive(Clone)]
 pub(crate) struct ActiveDialog {
     focus_handle: FocusHandle,
-    builder: Rc<dyn Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static>,
+    builder: DialogBuilder,
 }
 
 impl Root {
@@ -262,7 +292,7 @@ impl Root {
     }
 
     pub fn read<'a>(window: &'a Window, cx: &'a App) -> &'a Self {
-        &window
+        window
             .root::<Root>()
             .expect("The window root view should be of type `ui::Root`.")
             .unwrap()
@@ -370,10 +400,10 @@ impl Root {
             })
             .collect::<Vec<_>>();
 
-        if let Some(ix) = show_overlay_ix {
-            if let Some(dialog) = dialogs.get_mut(ix) {
-                dialog.overlay_visible = true;
-            }
+        if let Some(ix) = show_overlay_ix
+            && let Some(dialog) = dialogs.get_mut(ix)
+        {
+            dialog.overlay_visible = true;
         }
 
         Some(div().children(dialogs))
@@ -384,11 +414,13 @@ impl Root {
         &self.view
     }
 
-    fn on_action_tab(&mut self, _: &Tab, window: &mut Window, _: &mut Context<Self>) {
+    fn on_action_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        request_tab_autoscroll(cx);
         window.focus_next();
     }
 
-    fn on_action_tab_prev(&mut self, _: &TabPrev, window: &mut Window, _: &mut Context<Self>) {
+    fn on_action_tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
+        request_tab_autoscroll(cx);
         window.focus_prev();
     }
 }
@@ -410,7 +442,24 @@ impl Render for Root {
                     d.bg(cx.theme().background)
                 })
                 .text_color(cx.theme().foreground)
-                .child(self.view.clone()),
+                .child(self.view.clone())
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        |_, _, _, cx| {
+                            if let Some(mut s) = cx.try_global::<FocusAutoscrollState>().copied()
+                                && s.pending
+                            {
+                                s.pending = false;
+                                s.target_bounds = None;
+                                cx.set_global(s);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .w_0()
+                    .h_0(),
+                ),
         )
     }
 }

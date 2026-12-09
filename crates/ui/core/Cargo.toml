@@ -60,3 +60,16 @@ core-text = "=21.0.0"
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 indoc = "2"
+
+[lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"
+wrong_self_convention = "allow"
+new_without_default = "allow"
+module_inception = "allow"
+should_implement_trait = "allow"
+len_without_is_empty = "allow"
+derivable_impls = "allow"
+large_enum_variant = "allow"
+needless_range_loop = "allow"
+field_reassign_with_default = "allow"

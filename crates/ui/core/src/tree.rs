@@ -160,7 +160,7 @@ impl TreeItem {
     /// Whether this item is a folder (has children).
     #[inline]
     pub fn is_folder(&self) -> bool {
-        self.children.len() > 0
+        !self.children.is_empty()
     }
 
     /// Return true if the item is disabled.
@@ -275,43 +275,37 @@ impl TreeState {
     }
 
     fn on_action_confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selected_ix) = self.selected_ix {
-            if let Some(entry) = self.entries.get(selected_ix) {
-                if entry.is_folder() {
+        if let Some(selected_ix) = self.selected_ix
+            && let Some(entry) = self.entries.get(selected_ix)
+                && entry.is_folder() {
                     self.toggle_expand(selected_ix);
                     cx.notify();
                 }
-            }
-        }
     }
 
     fn on_action_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selected_ix) = self.selected_ix {
-            if let Some(entry) = self.entries.get(selected_ix) {
-                if entry.is_folder() && entry.is_expanded() {
+        if let Some(selected_ix) = self.selected_ix
+            && let Some(entry) = self.entries.get(selected_ix)
+                && entry.is_folder() && entry.is_expanded() {
                     self.toggle_expand(selected_ix);
                     cx.notify();
                 }
-            }
-        }
     }
 
     fn on_action_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(selected_ix) = self.selected_ix {
-            if let Some(entry) = self.entries.get(selected_ix) {
-                if entry.is_folder() && !entry.is_expanded() {
+        if let Some(selected_ix) = self.selected_ix
+            && let Some(entry) = self.entries.get(selected_ix)
+                && entry.is_folder() && !entry.is_expanded() {
                     self.toggle_expand(selected_ix);
                     cx.notify();
                 }
-            }
-        }
     }
 
     fn on_action_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
         let mut selected_ix = self.selected_ix.unwrap_or(0);
 
         if selected_ix > 0 {
-            selected_ix = selected_ix - 1;
+            selected_ix -= 1;
         } else {
             selected_ix = self.entries.len().saturating_sub(1);
         }
@@ -325,7 +319,7 @@ impl TreeState {
     fn on_action_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
         let mut selected_ix = self.selected_ix.unwrap_or(0);
         if selected_ix + 1 < self.entries.len() {
-            selected_ix = selected_ix + 1;
+            selected_ix += 1;
         } else {
             selected_ix = 0;
         }
@@ -447,7 +441,7 @@ mod tests {
     use super::TreeState;
     use gpui::AppContext as _;
 
-    fn assert_entries(entries: &Vec<super::TreeEntry>, expected: &str) {
+    fn assert_entries(entries: &[super::TreeEntry], expected: &str) {
         let actual: Vec<String> = entries
             .iter()
             .map(|e| {
@@ -500,22 +494,22 @@ mod tests {
                 },
             );
 
-            let entry = state.entries.get(0).unwrap();
+            let entry = state.entries.first().unwrap();
             assert_eq!(entry.depth(), 0);
-            assert_eq!(entry.is_root(), true);
-            assert_eq!(entry.is_folder(), true);
-            assert_eq!(entry.is_expanded(), true);
+            assert!(entry.is_root());
+            assert!(entry.is_folder());
+            assert!(entry.is_expanded());
 
             let entry = state.entries.get(1).unwrap();
             assert_eq!(entry.depth(), 1);
-            assert_eq!(entry.is_root(), false);
-            assert_eq!(entry.is_folder(), true);
-            assert_eq!(entry.is_expanded(), true);
+            assert!(!entry.is_root());
+            assert!(entry.is_folder());
+            assert!(entry.is_expanded());
             assert_eq!(entry.item().label.as_str(), "ui");
 
             state.toggle_expand(1);
             let entry = state.entries.get(1).unwrap();
-            assert_eq!(entry.is_expanded(), false);
+            assert!(!entry.is_expanded());
             assert_entries(
                 &state.entries,
                 indoc! {

@@ -211,7 +211,7 @@ impl Panel for TabPanel {
 
     fn inner_padding(&self, cx: &App) -> bool {
         self.active_panel(cx)
-            .map_or(true, |panel| panel.inner_padding(cx))
+            .is_none_or(|panel| panel.inner_padding(cx))
     }
 }
 
@@ -339,6 +339,7 @@ impl TabPanel {
         if !self.focus_handle.contains_focused(window, cx) {
             return;
         }
+        crate::root::request_tab_autoscroll(cx);
         let prev_focus = window.focused(cx);
         if reverse {
             window.focus_prev();
@@ -574,13 +575,11 @@ impl TabPanel {
 
     /// Return true if self or parent only have last panel.
     fn is_last_panel(&self, cx: &App) -> bool {
-        if let Some(parent) = &self.stack_panel {
-            if let Some(stack_panel) = parent.upgrade() {
-                if !stack_panel.read(cx).is_last_panel(cx) {
+        if let Some(parent) = &self.stack_panel
+            && let Some(stack_panel) = parent.upgrade()
+                && !stack_panel.read(cx).is_last_panel(cx) {
                     return false;
                 }
-            }
-        }
 
         self.panels.len() <= 1
     }
@@ -621,7 +620,7 @@ impl TabPanel {
         }
 
         let zoomed = self.zoomed;
-        let zoomable_toolbar_visible = state.zoomable.map_or(false, |v| v.toolbar_visible());
+        let zoomable_toolbar_visible = state.zoomable.is_some_and(|v| v.toolbar_visible());
 
         h_flex()
             .gap_1()
@@ -859,7 +858,7 @@ impl TabPanel {
                         .flex_shrink_0()
                         .ml_1()
                         .gap_1()
-                        .child(self.render_toolbar(&state, window, cx))
+                        .child(self.render_toolbar(state, window, cx))
                         .children(right_dock_button),
                 )
                 .into_any_element();
@@ -1280,7 +1279,7 @@ impl TabPanel {
         if is_same_tab {
             self.detach_panel(panel.clone(), window, cx);
         } else {
-            let _ = drag.tab_panel.update(cx, |view, cx| {
+            drag.tab_panel.update(cx, |view, cx| {
                 view.detach_panel(panel.clone(), window, cx);
                 view.remove_self_if_empty(window, cx);
             });

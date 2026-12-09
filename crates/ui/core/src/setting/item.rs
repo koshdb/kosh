@@ -90,7 +90,7 @@ impl SettingItem {
                 title, description, ..
             } => {
                 title.to_lowercase().contains(&query.to_lowercase())
-                    || description.as_ref().map_or(false, |d| {
+                    || description.as_ref().is_some_and(|d| {
                         d.as_str().to_lowercase().contains(&query.to_lowercase())
                     })
             }
@@ -203,7 +203,7 @@ impl SettingItem {
                     )))
                     .into_any_element(),
                 SettingItem::Element { render } => {
-                    (render)(&options, window, cx).into_any_element()
+                    (render)(options, window, cx).into_any_element()
                 }
             })
     }

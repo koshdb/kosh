@@ -27,7 +27,7 @@ fn default_true() -> bool {
 #[serde(tag = "method", content = "params")]
 pub enum DriverRpcRequest {
     Connect {
-        profile: ConnectionProfile,
+        profile: Box<ConnectionProfile>,
     },
     Ping,
     IntrospectCatalog,
@@ -175,7 +175,7 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
 async fn dispatch<D: ExternalDriver>(driver: &D, req: DriverRpcRequest) -> Result<DriverRpcResult> {
     match req {
         DriverRpcRequest::Connect { profile } => {
-            driver.connect(profile).await?;
+            driver.connect(*profile).await?;
             Ok(DriverRpcResult::Ack)
         }
         DriverRpcRequest::Ping => {
@@ -259,7 +259,7 @@ mod tests {
         let env = RpcEnvelope {
             id: 7,
             request: DriverRpcRequest::Connect {
-                profile: ConnectionProfile::new("Ext", EngineKind::External("custom".into())),
+                profile: Box::new(ConnectionProfile::new("Ext", EngineKind::External("custom".into()))),
             },
         };
         let raw = serde_json::to_string(&env).expect("serialize");

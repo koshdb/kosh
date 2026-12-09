@@ -1,7 +1,7 @@
 use crate::{ActiveTheme, PixelsExt as _};
 use gpui::{
     App, BoxShadow, Corners, DefiniteLength, Div, Edges, FocusHandle, Hsla, ParentElement, Pixels,
-    Refineable, StyleRefinement, Styled, Window, div, point, px,
+    Refineable, StyleRefinement, Styled, Window, canvas, div, point, px,
 };
 use serde::{Deserialize, Serialize};
 
@@ -543,7 +543,16 @@ impl<T: Styled> StyleSized<T> for T {
     }
 }
 
-pub(crate) trait FocusableExt<T: ParentElement + Styled + Sized> {
+pub(crate) fn focus_autoscroll_sensor() -> impl gpui::IntoElement {
+    canvas(
+        |bounds, _, cx| crate::root::record_focused_autoscroll_bounds(bounds, cx),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+pub trait FocusableExt<T: ParentElement + Styled + Sized> {
     /// Add focus ring to the element.
     fn focus_ring(self, is_focused: bool, margins: Pixels, window: &Window, cx: &App) -> Self;
 }
@@ -581,7 +590,14 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
                 .unwrap_or_default(),
         };
 
-        // Update the radius based on element's corner radii and the ring border width.
+        let inset_mode = margins <= px(0.0);
+        let radius_bump = if inset_mode {
+            px(0.)
+        } else {
+            RING_BORDER_WIDTH
+        };
+
+        // Update the radius based on element's corner radii and whether the ring is inset or outset.
         let radius = Corners::<Pixels> {
             top_left: style
                 .corner_radii
@@ -604,15 +620,13 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
                 .map(|v| v.to_pixels(rem_size))
                 .unwrap_or_default(),
         }
-        .map(|v| *v + RING_BORDER_WIDTH);
+        .map(|v| *v + radius_bump);
 
         let mut inner_style = StyleRefinement::default();
         inner_style.corner_radii.top_left = Some(radius.top_left.into());
         inner_style.corner_radii.top_right = Some(radius.top_right.into());
         inner_style.corner_radii.bottom_left = Some(radius.bottom_left.into());
         inner_style.corner_radii.bottom_right = Some(radius.bottom_right.into());
-
-        let inset = RING_BORDER_WIDTH + margins;
 
         let scale = window.scale_factor().max(1.0);
         let ring_w = cx
@@ -621,7 +635,19 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
             .max(px(1.5))
             .max(px(1.0 / scale));
 
-        self.child(
+        let ring = if inset_mode {
+            div()
+                .flex_none()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .border(ring_w)
+                .border_color(cx.theme().primary.alpha(0.9))
+                .refine_style(&inner_style)
+        } else {
+            let inset = RING_BORDER_WIDTH + margins;
             div()
                 .flex_none()
                 .absolute()
@@ -630,9 +656,11 @@ impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
                 .right(-(inset + border_widths.right))
                 .bottom(-(inset + border_widths.bottom))
                 .border(ring_w)
-                .border_color(cx.theme().primary.alpha(0.85))
-                .refine_style(&inner_style),
-        )
+                .border_color(cx.theme().primary.alpha(0.9))
+                .refine_style(&inner_style)
+        };
+
+        self.child(ring).child(focus_autoscroll_sensor())
     }
 }
 

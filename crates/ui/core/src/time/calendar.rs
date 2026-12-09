@@ -58,19 +58,15 @@ impl From<(NaiveDate, NaiveDate)> for Date {
 impl Date {
     /// Check if the date is set.
     pub fn is_some(&self) -> bool {
-        match self {
-            Self::Single(Some(_)) | Self::Range(Some(_), _) => true,
-            _ => false,
-        }
+        matches!(self, Self::Single(Some(_)) | Self::Range(Some(_), _))
     }
 
     /// Check if the date is complete.
     pub fn is_complete(&self) -> bool {
-        match self {
-            Self::Range(Some(_), Some(_)) => true,
-            Self::Single(Some(_)) => true,
-            _ => false,
-        }
+        matches!(
+            self,
+            Self::Range(Some(_), Some(_)) | Self::Single(Some(_))
+        )
     }
 
     /// Get the start date.
@@ -115,20 +111,7 @@ impl Date {
 
     fn is_in_range(&self, v: &NaiveDate) -> bool {
         let v = *v;
-        match self {
-            Self::Range(start, end) => {
-                if let Some(start) = start {
-                    if let Some(end) = end {
-                        v >= *start && v <= *end
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
+        matches!(self, Self::Range(Some(start), Some(end)) if v >= *start && v <= *end)
     }
 }
 
@@ -244,13 +227,13 @@ impl Matcher {
         match self {
             Matcher::DayOfWeek(days) => days.contains(&date.weekday().num_days_from_sunday()),
             Matcher::Interval(interval) => {
-                let before_check = interval.before.map_or(false, |before| date < &before);
-                let after_check = interval.after.map_or(false, |after| date > &after);
+                let before_check = interval.before.is_some_and(|before| date < &before);
+                let after_check = interval.after.is_some_and(|after| date > &after);
                 before_check || after_check
             }
             Matcher::Range(range) => {
-                let from_check = range.from.map_or(false, |from| date < &from);
-                let to_check = range.to.map_or(false, |to| date > &to);
+                let from_check = range.from.is_some_and(|from| date < &from);
+                let to_check = range.to.is_some_and(|to| date > &to);
                 !from_check && !to_check
             }
             Matcher::Custom(f) => f(date),
@@ -329,7 +312,7 @@ impl CalendarState {
         let invalid = self
             .disabled_matcher
             .as_ref()
-            .map_or(false, |matcher| matcher.is_match(&date));
+            .is_some_and(|matcher| matcher.is_match(&date));
 
         if invalid {
             return;
@@ -557,7 +540,7 @@ impl Calendar {
         let disabled = state
             .disabled_matcher
             .as_ref()
-            .map_or(false, |disabled| disabled.matched(&date));
+            .is_some_and(|disabled| disabled.matched(&date));
 
         let date_id: SharedString = format!("{}_{}", date.format("%Y-%m-%d"), offset_month).into();
 

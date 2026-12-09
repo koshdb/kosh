@@ -1,7 +1,6 @@
 use std::{
     cmp::Ordering,
     ops::{Deref, Range},
-    usize,
 };
 
 use gpui::{px, App, HighlightStyle, Hsla, SharedString, UnderlineStyle};
@@ -143,7 +142,7 @@ impl DiagnosticSeverity {
 
         let mut style = HighlightStyle::default();
         style.underline = Some(UnderlineStyle {
-            color: color,
+            color,
             thickness: px(1.),
             wavy: true,
         });
@@ -299,12 +298,11 @@ impl DiagnosticSet {
         let mut cursor = self.diagnostics.cursor::<DiagnosticSummary>(&());
         cursor.seek(&range.start, Bias::Left);
         std::iter::from_fn(move || {
-            if let Some(entry) = cursor.item() {
-                if entry.range.start < range.end {
+            if let Some(entry) = cursor.item()
+                && entry.range.start < range.end {
                     cursor.next();
                     return Some(entry);
                 }
-            }
             None
         })
     }

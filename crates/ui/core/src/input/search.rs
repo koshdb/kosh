@@ -22,7 +22,7 @@ use crate::{
     v_flex,
 };
 
-const CONTEXT: &'static str = "SearchPanel";
+const CONTEXT: &str = "SearchPanel";
 
 actions!(input, [Tab]);
 
@@ -87,7 +87,7 @@ impl SearchMatcher {
 
     /// Update the search query and reset the current match index.
     pub fn update_query(&mut self, query: &str, case_insensitive: bool) {
-        if query.len() > 0 {
+        if !query.is_empty() {
             self.query = Some(
                 AhoCorasick::builder()
                     .ascii_case_insensitive(case_insensitive)
@@ -228,11 +228,8 @@ impl SearchPanel {
                 vec![
                     cx.subscribe(&search_input, |this: &mut Self, _, ev: &InputEvent, cx| {
                         // Handle search input changes
-                        match ev {
-                            InputEvent::Change => {
-                                this.update_search_query(cx);
-                            }
-                            _ => {}
+                        if let InputEvent::Change = ev {
+                            this.update_search_query(cx);
                         }
                     }),
                 ];
@@ -307,6 +304,15 @@ impl SearchPanel {
     }
 
     fn on_action_tab(&mut self, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.focus_handle(cx).focus(window);
+    }
+
+    fn on_action_root_tab(
+        &mut self,
+        _: &crate::root::Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.editor.focus_handle(cx).focus(window);
     }
 
@@ -418,6 +424,7 @@ impl Render for SearchPanel {
             .on_action(cx.listener(Self::on_action_next))
             .on_action(cx.listener(Self::on_action_escape))
             .on_action(cx.listener(Self::on_action_tab))
+            .on_action(cx.listener(Self::on_action_root_tab))
             .font_family(cx.theme().font_family.clone())
             .items_center()
             .py_2()

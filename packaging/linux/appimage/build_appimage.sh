@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/linux"
 APPDIR="$DIST_DIR/Kosh.AppDir"
 ARCH="${APPIMAGE_ARCH:-$(uname -m)}"
-VERSION="${KOSH_VERSION:-0.2.0-beta.2}"
+VERSION="${KOSH_VERSION:-0.2.0-beta.4}"
 BIN_PATH="${KOSH_BIN_PATH:-$ROOT_DIR/target/release/kosh}"
 
 if [[ ! -x "$BIN_PATH" ]]; then

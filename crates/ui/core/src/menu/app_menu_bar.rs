@@ -187,7 +187,7 @@ impl AppMenu {
     ) {
         let is_selected = self.menu_bar.read(cx).selected_ix == Some(self.ix);
 
-        _ = self.menu_bar.update(cx, |state, cx| {
+        self.menu_bar.update(cx, |state, cx| {
             let new_ix = if is_selected { None } else { Some(self.ix) };
             state.set_selected_index(new_ix, window, cx);
         });
@@ -203,7 +203,7 @@ impl AppMenu {
             return;
         }
 
-        _ = self.menu_bar.update(cx, |state, cx| {
+        self.menu_bar.update(cx, |state, cx| {
             state.set_selected_index(Some(self.ix), window, cx);
         });
     }

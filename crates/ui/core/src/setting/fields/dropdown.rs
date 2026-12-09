@@ -60,7 +60,9 @@ where
             .refine_style(style)
             .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
                 let set_value = set_value.clone();
-                let menu = dropdown_options.iter().fold(menu, |menu, (value, label)| {
+                
+
+                dropdown_options.iter().fold(menu, |menu, (value, label)| {
                     let old_value: SharedString = old_value.clone().into();
                     let checked = &old_value == value;
                     menu.item(
@@ -74,9 +76,7 @@ where
                                 }
                             }),
                     )
-                });
-
-                menu
+                })
             })
             .into_any_element()
     }

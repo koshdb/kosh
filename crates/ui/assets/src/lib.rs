@@ -33,10 +33,60 @@ pub const BUNDLED_MONO_FONTS: &[&str] = &[
 /// Curated UI sans-serif & native interface fonts supported in Kosh (Zed's IBM Plex Sans first).
 pub const BUNDLED_UI_FONTS: &[&str] = &["IBM Plex Sans", "Inter", ".SystemUIFont", "Ubuntu"];
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
 impl Assets {
-    /// Return raw bytes of all bundled cross-platform UTF-8 TTF fonts
-    /// so Kosh renders identically across macOS, Windows, and Linux without relying
-    /// on system-installed fonts.
+    /// Map a bundled UI or monospace font family name to its embedded TTF file prefix.
+    fn font_prefix(family: &str) -> Option<&'static str> {
+        match family.trim() {
+            "Lilex" => Some("fonts/Lilex-"),
+            "JetBrains Mono" => Some("fonts/JetBrainsMono-"),
+            "Fira Code" => Some("fonts/FiraCode-"),
+            "Fira Mono" => Some("fonts/FiraMono-"),
+            "Cascadia Mono" => Some("fonts/CascadiaMono-"),
+            "Hack" => Some("fonts/Hack-"),
+            "IBM Plex Mono" => Some("fonts/IBMPlexMono-"),
+            "Space Mono" => Some("fonts/SpaceMono-"),
+            "IBM Plex Sans" => Some("fonts/IBMPlexSans-"),
+            "Inter" => Some("fonts/Inter-"),
+            "Ubuntu" => Some("fonts/Ubuntu-"),
+            _ => None,
+        }
+    }
+
+    /// Return raw bytes of only the requested bundled font family so unused fonts
+    /// do not consume CoreText / FreeType / GPU atlas memory until selected.
+    pub fn bundled_fonts_for_family(family: &str) -> Vec<Cow<'static, [u8]>> {
+        let Some(prefix) = Self::font_prefix(family) else {
+            return Vec::new();
+        };
+        Self::iter()
+            .filter(|path| path.starts_with(prefix) && path.ends_with(".ttf"))
+            .filter_map(|path| Self::get(path.as_ref()).map(|f| f.data))
+            .collect()
+    }
+
+    /// Register a single bundled font family once with the GPUI text system.
+    pub fn ensure_font_family_registered(family: &str, cx: &mut gpui::App) {
+        static LOADED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let trimmed = family.trim();
+        if Self::font_prefix(trimmed).is_none() {
+            return;
+        }
+        let cache = LOADED.get_or_init(|| Mutex::new(HashSet::new()));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.contains(trimmed) {
+                return;
+            }
+            let fonts = Self::bundled_fonts_for_family(trimmed);
+            if !fonts.is_empty() && cx.text_system().add_fonts(fonts).is_ok() {
+                guard.insert(trimmed.to_string());
+            }
+        }
+    }
+
+    /// Return raw bytes of all bundled cross-platform UTF-8 TTF fonts.
     pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
         Self::iter()
             .filter(|path| path.starts_with("fonts/") && path.ends_with(".ttf"))

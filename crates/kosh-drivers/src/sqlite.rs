@@ -173,8 +173,8 @@ impl DatabaseSession for SqliteSession {
                 let mut foreign_keys = Vec::new();
                 let pragma_fk =
                     format!("PRAGMA foreign_key_list(\"{}\")", name.replace('"', "\"\""));
-                if let Ok(mut stmt) = guard.prepare(&pragma_fk) {
-                    if let Ok(iter) = stmt.query_map([], |r| {
+                if let Ok(mut stmt) = guard.prepare(&pragma_fk)
+                    && let Ok(iter) = stmt.query_map([], |r| {
                         let id: i64 = r.get(0)?;
                         let ref_table: String = r.get(2)?;
                         let from_col: String = r.get(3)?;
@@ -190,27 +190,25 @@ impl DatabaseSession for SqliteSession {
                             on_update,
                             on_delete,
                         })
-                    }) {
-                        foreign_keys.extend(iter.filter_map(|r| r.ok()));
-                    }
+                    })
+                {
+                    foreign_keys.extend(iter.filter_map(|r| r.ok()));
                 }
 
                 let mut triggers = Vec::new();
                 if let Ok(mut trg_stmt) = guard.prepare(
                     "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1",
-                ) {
-                    if let Ok(iter) = trg_stmt.query_map([&name], |r| {
-                        let tname: String = r.get(0)?;
-                        let tsql: Option<String> = r.get(1)?;
-                        Ok(TriggerInfo {
-                            name: tname,
-                            timing: "TRIGGER".to_string(),
-                            event: "DML".to_string(),
-                            definition: tsql,
-                        })
-                    }) {
-                        triggers.extend(iter.filter_map(|r| r.ok()));
-                    }
+                ) && let Ok(iter) = trg_stmt.query_map([&name], |r| {
+                    let tname: String = r.get(0)?;
+                    let tsql: Option<String> = r.get(1)?;
+                    Ok(TriggerInfo {
+                        name: tname,
+                        timing: "TRIGGER".to_string(),
+                        event: "DML".to_string(),
+                        definition: tsql,
+                    })
+                }) {
+                    triggers.extend(iter.filter_map(|r| r.ok()));
                 }
 
                 let row_count_estimate: Option<u64> = if kind_str == "table" {
@@ -249,17 +247,17 @@ impl DatabaseSession for SqliteSession {
             }
 
             let mut sequences = Vec::new();
-            if let Ok(mut seq_stmt) = guard.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name") {
-                if let Ok(seq_iter) = seq_stmt.query_map([], |r| {
+            if let Ok(mut seq_stmt) = guard.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name")
+                && let Ok(seq_iter) = seq_stmt.query_map([], |r| {
                     Ok(SequenceInfo {
                         name: r.get::<_, String>(0)?,
                         data_type: Some("INTEGER".to_string()),
                         start_value: r.get::<_, i64>(1).ok(),
                         increment: Some(1),
                     })
-                }) {
-                    sequences.extend(seq_iter.filter_map(|r| r.ok()));
-                }
+                })
+            {
+                sequences.extend(seq_iter.filter_map(|r| r.ok()));
             }
 
             Ok(CatalogSnapshot {
@@ -371,29 +369,29 @@ impl DatabaseSession for SqliteSession {
             let pragma_sql = format!("PRAGMA table_info(\"{quoted}\")");
             let mut pk_cols = std::collections::HashSet::new();
             let mut col_types = std::collections::HashMap::new();
-            if let Ok(mut ps) = guard.prepare(&pragma_sql) {
-                if let Ok(iter) = ps.query_map([], |r| {
+            if let Ok(mut ps) = guard.prepare(&pragma_sql)
+                && let Ok(iter) = ps.query_map([], |r| {
                     Ok((
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
                         r.get::<_, i64>(5)?,
                     ))
-                }) {
-                    for (cname, ctype, pk) in iter.filter_map(|r| r.ok()) {
-                        col_types.insert(cname.clone(), ctype);
-                        if pk > 0 {
-                            pk_cols.insert(cname);
-                        }
+                })
+            {
+                for (cname, ctype, pk) in iter.filter_map(|r| r.ok()) {
+                    col_types.insert(cname.clone(), ctype);
+                    if pk > 0 {
+                        pk_cols.insert(cname);
                     }
                 }
             }
 
             let mut fk_cols = std::collections::HashSet::new();
             let fk_sql = format!("PRAGMA foreign_key_list(\"{quoted}\")");
-            if let Ok(mut fks) = guard.prepare(&fk_sql) {
-                if let Ok(iter) = fks.query_map([], |r| r.get::<_, String>(3)) {
-                    fk_cols.extend(iter.filter_map(|r| r.ok()));
-                }
+            if let Ok(mut fks) = guard.prepare(&fk_sql)
+                && let Ok(iter) = fks.query_map([], |r| r.get::<_, String>(3))
+            {
+                fk_cols.extend(iter.filter_map(|r| r.ok()));
             }
 
             let count_sql = format!("SELECT COUNT(*) FROM \"{quoted}\"");
@@ -545,12 +543,11 @@ fn decode_sqlite_value(v: ValueRef<'_>) -> Value {
         ValueRef::Text(bytes) => {
             let s = String::from_utf8_lossy(bytes);
             let trimmed = s.trim();
-            if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-                || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
             {
-                if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-                    return Value::Json(Arc::from(s.as_ref()));
-                }
+                return Value::Json(Arc::from(s.as_ref()));
             }
             Value::Text(s.to_compact_string())
         }

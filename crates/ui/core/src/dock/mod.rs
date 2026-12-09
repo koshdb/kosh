@@ -392,13 +392,10 @@ impl DockItem {
             }
             Self::Tabs { items, .. } => items.iter().find(|item| *item == &panel).cloned(),
             Self::Panel { view, .. } => Some(view.clone()),
-            Self::Tiles { items, .. } => items.iter().find_map(|item| {
-                if &item.panel == &panel {
-                    Some(item.panel.clone())
-                } else {
-                    None
-                }
-            }),
+            Self::Tiles { items, .. } => items
+                .iter()
+                .find(|item| item.panel == panel.clone())
+                .map(|item| item.panel.clone()),
         }
     }
 
@@ -436,7 +433,7 @@ impl DockItem {
                         .find(|tp| {
                             tp.read(cx).panels.iter().any(|p| {
                                 matches!(
-                                    p.panel_name(cx).as_ref(),
+                                    p.panel_name(cx),
                                     "KoshExplorerPanel" | "DBSutraExplorerPanel"
                                 )
                             })
@@ -450,7 +447,7 @@ impl DockItem {
                             !panels.is_empty()
                                 && !panels.iter().all(|p| {
                                     matches!(
-                                        p.panel_name(cx).as_ref(),
+                                        p.panel_name(cx),
                                         "KoshExplorerPanel" | "DBSutraExplorerPanel"
                                     )
                                 })
@@ -779,7 +776,7 @@ impl DockArea {
                 };
                 if in_dir {
                     let score = primary + secondary * 1.35;
-                    if best.map_or(true, |(bscore, _)| score < bscore) {
+                    if best.is_none_or(|(bscore, _)| score < bscore) {
                         best = Some((score, ix));
                     }
                 }
@@ -1367,14 +1364,14 @@ impl DockArea {
         }
 
         if !matches!(
-            target_name.as_ref(),
+            target_name,
             "KoshExplorerPanel" | "DBSutraExplorerPanel"
         ) && let Some(fallback_tp) = tab_panels.iter().find(|tp| {
             let panels = &tp.read(cx).panels;
             !panels.is_empty()
                 && !panels.iter().all(|p| {
                     matches!(
-                        p.panel_name(cx).as_ref(),
+                        p.panel_name(cx),
                         "KoshExplorerPanel" | "DBSutraExplorerPanel"
                     )
                 })
@@ -1509,17 +1506,14 @@ impl DockArea {
                 self._subscriptions.push(cx.subscribe_in(
                     view,
                     window,
-                    move |_, _, event, window, cx| match event {
-                        PanelEvent::LayoutChanged => {
-                            cx.spawn_in(window, async move |view, window| {
-                                _ = view.update_in(window, |view, window, cx| {
-                                    view.update_toggle_button_tab_panels(window, cx)
-                                });
-                            })
-                            .detach();
-                            cx.emit(DockEvent::LayoutChanged);
-                        }
-                        _ => {}
+                    move |_, _, event, window, cx| if let PanelEvent::LayoutChanged = event {
+                        cx.spawn_in(window, async move |view, window| {
+                            _ = view.update_in(window, |view, window, cx| {
+                                view.update_toggle_button_tab_panels(window, cx)
+                            });
+                        })
+                        .detach();
+                        cx.emit(DockEvent::LayoutChanged);
                     },
                 ));
             }

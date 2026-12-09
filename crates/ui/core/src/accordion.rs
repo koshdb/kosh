@@ -125,7 +125,7 @@ impl RenderOnce for Accordion {
                 move |this, on_toggle_click| {
                     let open_ixs = Rc::clone(&open_ixs);
                     this.on_click(move |_, window, cx| {
-                        let open_ixs: Vec<usize> = open_ixs.borrow().iter().map(|&ix| ix).collect();
+                        let open_ixs: Vec<usize> = open_ixs.borrow().iter().copied().collect();
 
                         on_toggle_click(&open_ixs, window, cx);
                     })

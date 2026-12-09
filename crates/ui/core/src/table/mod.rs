@@ -18,7 +18,7 @@ pub use state::*;
 
 actions!(table, [SelectPrevColumn, SelectNextColumn]);
 
-const CONTEXT: &'static str = "Table";
+const CONTEXT: &str = "Table";
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", Cancel, Some(CONTEXT)),

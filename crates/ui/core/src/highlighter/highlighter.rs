@@ -8,7 +8,6 @@ use ropey::{ChunkCursor, Rope};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
-    usize,
 };
 use sum_tree::Bias;
 use tree_sitter::{
@@ -158,7 +157,7 @@ impl<'a> sum_tree::Dimension<'a, HighlightSummary> for Range<usize> {
 impl SyntaxHighlighter {
     /// Create a new SyntaxHighlighter for HTML.
     pub fn new(lang: &str) -> Self {
-        match Self::build_combined_injections_query(&lang) {
+        match Self::build_combined_injections_query(lang) {
             Ok(result) => result,
             Err(err) => {
                 tracing::warn!(
@@ -174,7 +173,7 @@ impl SyntaxHighlighter {
     ///
     /// https://github.com/tree-sitter/tree-sitter/blob/v0.25.5/highlight/src/lib.rs#L336
     fn build_combined_injections_query(lang: &str) -> Result<Self> {
-        let Some(config) = LanguageRegistry::singleton().language(&lang) else {
+        let Some(config) = LanguageRegistry::singleton().language(lang) else {
             return Err(anyhow!(
                 "language {:?} is not registered in `LanguageRegistry`",
                 lang
@@ -267,7 +266,7 @@ impl SyntaxHighlighter {
 
         let mut injection_queries = HashMap::new();
         for inj_language in config.injection_languages.iter() {
-            if let Some(inj_config) = LanguageRegistry::singleton().language(&inj_language) {
+            if let Some(inj_config) = LanguageRegistry::singleton().language(inj_language) {
                 match Query::new(&inj_config.language, &inj_config.highlights) {
                     Ok(q) => {
                         injection_queries.insert(inj_config.name.clone(), q);
@@ -369,7 +368,7 @@ impl SyntaxHighlighter {
         let source = &self.text;
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(range);
-        let mut matches = cursor.matches(&query, root_node, TextProvider(&source));
+        let mut matches = cursor.matches(query, root_node, TextProvider(source));
 
         while let Some(query_match) = matches.next() {
             // Ref:
@@ -614,11 +613,11 @@ impl SyntaxHighlighter {
         }
 
         // If the matched styles is empty, return a default range.
-        if styles.len() == 0 {
+        if styles.is_empty() {
             return vec![(start_offset..range.end, HighlightStyle::default())];
         }
 
-        let styles = unique_styles(&range, styles);
+        
 
         // NOTE: DO NOT remove this comment, it is used for debugging.
         // for style in &styles {
@@ -626,7 +625,7 @@ impl SyntaxHighlighter {
         // }
         // println!("--------------------------------");
 
-        styles
+        unique_styles(range, styles)
     }
 }
 
@@ -703,8 +702,8 @@ pub(crate) fn unique_styles(
     // Merge adjacent ranges with the same style, but not across significant boundaries
     let mut merged: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(result.len());
     for (range, style) in result {
-        if let Some((last_range, last_style)) = merged.last_mut() {
-            if last_range.end == range.start
+        if let Some((last_range, last_style)) = merged.last_mut()
+            && last_range.end == range.start
                 && *last_style == style
                 && !significant_intervals.contains(&range.start)
             {
@@ -712,7 +711,6 @@ pub(crate) fn unique_styles(
                 last_range.end = range.end;
                 continue;
             }
-        }
         merged.push((range, style));
     }
 

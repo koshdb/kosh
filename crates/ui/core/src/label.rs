@@ -7,7 +7,7 @@ use gpui::{
 
 use crate::{ActiveTheme, StyledExt};
 
-const MASKED: &'static str = "•";
+const MASKED: &str = "•";
 
 /// Represents the type of match for highlighting text in a label.
 #[derive(Clone)]

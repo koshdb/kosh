@@ -307,7 +307,7 @@ pub struct PanelRegistry {
 impl PanelRegistry {
     /// Initialize the panel registry.
     pub(crate) fn init(cx: &mut App) {
-        if let None = cx.try_global::<PanelRegistry>() {
+        if cx.try_global::<PanelRegistry>().is_none() {
             cx.set_global(PanelRegistry::new());
         }
     }
@@ -343,10 +343,10 @@ impl PanelRegistry {
             .cloned()
             .map(|f| f(dock_area, panel_state, panel_info, window, cx))
         {
-            return view;
+            view
         } else {
             // Show an invalid panel if the panel is not registered.
-            Box::new(cx.new(|cx| InvalidPanel::new(&panel_name, panel_state.clone(), window, cx)))
+            Box::new(cx.new(|cx| InvalidPanel::new(panel_name, panel_state.clone(), window, cx)))
         }
     }
 }

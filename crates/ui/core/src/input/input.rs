@@ -271,10 +271,16 @@ impl RenderOnce for Input {
             self.cleanable && !state.loading && state.text.len() > 0 && state.mode.is_single_line();
         let has_suffix = suffix.is_some() || state.loading || self.mask_toggle || show_clear_button;
 
+        let key_ctx = if state.mode.is_indentable() {
+            "Input InputCode"
+        } else {
+            crate::input::CONTEXT
+        };
+
         div()
             .id(("input", self.state.entity_id()))
             .flex()
-            .key_context(crate::input::CONTEXT)
+            .key_context(key_ctx)
             .track_focus(&state.focus_handle.clone())
             .tab_index(self.tab_index)
             .when(!state.disabled, |this| {
@@ -384,6 +390,9 @@ impl RenderOnce for Input {
                             })
                     })
             })
+            .when(focused, |this| {
+                this.child(crate::styled::focus_autoscroll_sensor())
+            })
             .items_center()
             .gap(gap_x)
             .refine_style(&self.style)
@@ -393,7 +402,7 @@ impl RenderOnce for Input {
                 this.child(Self::render_editor(
                     paddings,
                     &self.state,
-                    &state,
+                    state,
                     window,
                     cx,
                 ))
