@@ -183,6 +183,7 @@ pub struct KoshWorkspace {
     pub(crate) table_designer_modal: Option<TableDesignerModalState>,
     pub(crate) commit_diff_modal: Option<Vec<String>>,
     pub(crate) context_menu: Option<WorkspaceContextMenu>,
+    pub(crate) show_console_info_popover: bool,
     pub(crate) color_picker: Option<ActiveColorPicker>,
     pub(crate) previous_focus: Option<FocusHandle>,
 
@@ -190,6 +191,7 @@ pub struct KoshWorkspace {
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) status_notice: String,
     pub(crate) rss_mb: f64,
+    pub(crate) console_save_gen: u64,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -276,18 +278,69 @@ impl KoshWorkspace {
         }));
         let completion_provider = Rc::new(KoshCompletionProvider::new(completion_snapshot.clone()));
 
-        let (starter_title, starter_query) = starter_tab_for_engine(&initial_engine);
-        let tab1 = Self::build_tab(
-            starter_title,
-            initial_conn_id,
-            initial_engine,
-            starter_query,
-            &theme,
-            &prefs,
-            &completion_provider,
-            window,
-            cx,
-        );
+        let (restored_tabs, restored_active_idx) =
+            if let Some(session) = load_console_session(extensions.config_dir()) {
+                let target_idx = session.active_idx.min(session.tabs.len().saturating_sub(1));
+                let built: Vec<QueryTab> = session
+                    .tabs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, saved)| {
+                        let hydrate_now = ix == target_idx;
+                        let mut t = if hydrate_now {
+                            Self::build_tab(
+                                saved.title,
+                                saved.connection_id,
+                                saved.engine,
+                                &saved.sql,
+                                &theme,
+                                &prefs,
+                                &completion_provider,
+                                window,
+                                cx,
+                            )
+                        } else {
+                            Self::build_tab_lazy(
+                                saved.title,
+                                saved.connection_id,
+                                saved.engine,
+                                &saved.sql,
+                                &theme,
+                                &prefs,
+                                &completion_provider,
+                                window,
+                                cx,
+                            )
+                        };
+                        t.id = saved.id;
+                        t.database_name = saved.database_name;
+                        t.file_path = saved.file_path;
+                        t.saved_query_id = saved.saved_query_id;
+                        t.saved_snapshot = saved.saved_snapshot;
+                        t.dirty = saved.sql != t.saved_snapshot;
+                        t
+                    })
+                    .collect();
+                (built, target_idx)
+            } else {
+                let (starter_title, starter_query) = starter_tab_for_engine(&initial_engine);
+                let tab1 = Self::build_tab(
+                    starter_title,
+                    initial_conn_id,
+                    initial_engine,
+                    starter_query,
+                    &theme,
+                    &prefs,
+                    &completion_provider,
+                    window,
+                    cx,
+                );
+                (vec![tab1], 0)
+            };
+        let active_conn_from_tab = restored_tabs
+            .get(restored_active_idx)
+            .and_then(|t| t.connection_id)
+            .or(initial_conn_id);
 
         let explorer_filter = cx.new(|cx| {
             InputState::new(window, cx)
@@ -695,9 +748,9 @@ impl KoshWorkspace {
             completion_snapshot,
             completion_provider,
             profiles,
-            active_connection_id: initial_conn_id,
+            active_connection_id: active_conn_from_tab,
             active_table_context: None,
-            catalogs: load_initial_cached_catalogs(extensions.config_dir(), initial_conn_id),
+            catalogs: load_initial_cached_catalogs(extensions.config_dir(), active_conn_from_tab),
             table_cache: HashMap::new(),
             loading_tabs: HashSet::new(),
             connecting_ids: HashSet::new(),
@@ -706,8 +759,8 @@ impl KoshWorkspace {
             explorer_scroll: ScrollHandle::new(),
             explorer_row_positions: Rc::new(RefCell::new(HashMap::new())),
             explorer_anim_gen: 0,
-            tabs: vec![tab1],
-            active_tab_idx: 0,
+            tabs: restored_tabs,
+            active_tab_idx: restored_active_idx,
             console_tab_scroll: ScrollHandle::new(),
             tab_anim_gen: 0,
             dock_area,
@@ -778,11 +831,13 @@ impl KoshWorkspace {
             table_designer_modal: None,
             commit_diff_modal: None,
             context_menu: None,
+            show_console_info_popover: false,
             color_picker: None,
             previous_focus: None,
             history: load_history(extensions.config_dir(), max_history_limit),
             status_notice: "Connecting to Kosh Sample SQLite...".to_string(),
             rss_mb: read_process_rss_mb(),
+            console_save_gen: 0,
             _subscriptions: subs,
         };
 
@@ -1031,6 +1086,49 @@ impl KoshWorkspace {
         }
         let snap = self.capture_layout_snapshot(window, cx);
         let _ = save_workspace_layout(self.extensions.config_dir(), &snap);
+        self.persist_console_session_now(cx);
+    }
+
+    pub(crate) fn persist_console_session_now(&self, cx: &App) {
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| PersistedConsoleTab {
+                id: t.id,
+                title: t.title.clone(),
+                connection_id: t.connection_id,
+                database_name: t.database_name.clone(),
+                engine: t.engine.clone(),
+                file_path: t.file_path.clone(),
+                saved_query_id: t.saved_query_id,
+                sql: t
+                    .lazy_sql
+                    .clone()
+                    .unwrap_or_else(|| t.editor.read(cx).value().to_string()),
+                saved_snapshot: t.saved_snapshot.clone(),
+            })
+            .collect();
+        let session = PersistedConsoleSession {
+            tabs,
+            active_idx: self.active_tab_idx,
+        };
+        save_console_session(self.extensions.config_dir(), &session);
+    }
+
+    pub(crate) fn schedule_console_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.console_save_gen = self.console_save_gen.wrapping_add(1);
+        let gen_token = self.console_save_gen;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(240))
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.console_save_gen == gen_token {
+                    this.persist_console_session_now(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn schedule_layout_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1533,6 +1631,9 @@ impl Render for KoshWorkspace {
                             status_mx
                         };
                         tb.mx(top_mx)
+                            .when(!cfg!(target_os = "macos"), |el| {
+                                el.mt(px(2.0).min(chrome_gap))
+                            })
                             .rounded(chrome_r)
                             .border_1()
                             .border_color(theme.border)
@@ -1893,10 +1994,10 @@ impl Render for KoshWorkspace {
                 root.child(self.render_shortcuts_modal(&theme, window, cx))
             })
             .when(self.show_updates_modal, |root| {
-                root.child(self.render_updates_modal(&theme, cx))
+                root.child(self.render_updates_modal(&theme, window, cx))
             })
             .when_some(self.post_update_notes_modal.clone(), |root, notes| {
-                root.child(self.render_release_notes_modal(&theme, notes, cx))
+                root.child(self.render_release_notes_modal(&theme, notes, window, cx))
             })
             .when_some(self.crash_report_modal.clone(), |root, report| {
                 root.child(self.render_crash_report_modal(&theme, report, window, cx))
@@ -1908,7 +2009,7 @@ impl Render for KoshWorkspace {
                 root.child(self.render_save_query_modal(&theme, cx))
             })
             .when(self.table_designer_modal.is_some(), |root| {
-                root.child(self.render_table_designer_modal(&theme, cx))
+                root.child(self.render_table_designer_modal(&theme, window, cx))
             })
             .when_some(self.commit_diff_modal.clone(), |root, stmts| {
                 root.child(self.render_commit_diff_modal(&theme, stmts, window, cx))

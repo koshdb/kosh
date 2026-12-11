@@ -137,9 +137,13 @@ pub(super) fn open_url_in_os(url: &str) {
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .creation_flags(0x0800_0000)
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
 }
 
 pub(super) fn open_path_in_os(path: &std::path::Path) {
@@ -229,6 +233,56 @@ pub(super) fn load_saved_profiles(config_dir: &std::path::Path) -> Vec<Connectio
 pub(super) fn save_profiles(config_dir: &std::path::Path, profiles: &[ConnectionProfile]) {
     if let Err(err) = crate::encrypted_credential_vault::CredentialVault::save_profiles(config_dir, profiles) {
         tracing::error!("Failed saving connections safely: {err:#}");
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PersistedConsoleTab {
+    pub(crate) id: Uuid,
+    pub(crate) title: String,
+    pub(crate) connection_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) database_name: Option<String>,
+    pub(crate) engine: EngineKind,
+    #[serde(default)]
+    pub(crate) file_path: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) saved_query_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) sql: String,
+    #[serde(default)]
+    pub(crate) saved_snapshot: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct PersistedConsoleSession {
+    pub(crate) tabs: Vec<PersistedConsoleTab>,
+    pub(crate) active_idx: usize,
+}
+
+pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<PersistedConsoleSession> {
+    let path = config_dir.join("console_tabs.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let session: PersistedConsoleSession = serde_json::from_str(&raw).ok()?;
+    if session.tabs.is_empty() {
+        None
+    } else {
+        Some(session)
+    }
+}
+
+pub(super) fn save_console_session(
+    config_dir: &std::path::Path,
+    session: &PersistedConsoleSession,
+) {
+    let _ = std::fs::create_dir_all(config_dir);
+    let path = config_dir.join("console_tabs.json");
+    let tmp = config_dir.join("console_tabs.json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(session)
+        && std::fs::write(&tmp, json).is_ok()
+    {
+        let _ = std::fs::rename(tmp, path);
     }
 }
 

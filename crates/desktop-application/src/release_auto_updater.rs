@@ -811,8 +811,14 @@ fn stage_or_apply_update(
             archive_path.display().to_string().replace('\'', "''"),
             extract_dir.display().to_string().replace('\'', "''"),
         );
-        let status = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+        let mut ps_cmd_proc = std::process::Command::new("powershell.exe");
+        ps_cmd_proc.args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd]);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            ps_cmd_proc.creation_flags(0x0800_0000);
+        }
+        let status = ps_cmd_proc
             .status()
             .context("Failed invoking PowerShell Expand-Archive")?;
         if !status.success() {
@@ -862,8 +868,14 @@ fn stage_or_apply_update(
                 new = candidate_exe.display(),
             );
             fs::write(&script_path, script)?;
-            std::process::Command::new("cmd.exe")
-                .args(["/C", &script_path.to_string_lossy()])
+            let mut upd_cmd = std::process::Command::new("cmd.exe");
+            upd_cmd.args(["/C", &script_path.to_string_lossy()]);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                upd_cmd.creation_flags(0x0800_0000);
+            }
+            upd_cmd
                 .spawn()
                 .context("Failed launching Windows update helper")?;
             return Ok((cur_exe, true));

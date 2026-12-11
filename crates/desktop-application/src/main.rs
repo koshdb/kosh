@@ -33,7 +33,7 @@ use crate::workspace::KoshWorkspace;
 pub fn app_version() -> &'static str {
     option_env!("KOSH_VERSION")
         .filter(|v| !v.is_empty())
-        .unwrap_or("0.2.0-beta.6")
+        .unwrap_or("0.2.1")
 }
 
 fn main() {
@@ -90,10 +90,16 @@ fn main() {
 
         let mut opts = WindowOptions {
             window_bounds: Some(initial_window_bounds),
-            titlebar: if cfg!(target_os = "linux") {
-                None
-            } else {
+            titlebar: if cfg!(target_os = "macos") {
                 Some(TitleBar::title_bar_options())
+            } else if cfg!(target_os = "windows") {
+                Some(gpui::TitlebarOptions {
+                    title: Some("Kosh".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                })
+            } else {
+                None
             },
             window_background: initial_backdrop,
             ..Default::default()
@@ -109,7 +115,12 @@ fn main() {
             #[cfg(target_os = "linux")]
             {
                 window.set_window_title("Kosh");
+                window.set_app_id("cd.cc.kosh.Kosh");
                 window.request_decorations(gpui::WindowDecorations::Server);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                window.set_window_title("Kosh");
             }
             let view = cx.new(|cx| KoshWorkspace::new(mgr, ext, diag, upd, saved_layout, window, cx));
             cx.new(|cx| Root::new(view, window, cx))

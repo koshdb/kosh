@@ -33,25 +33,25 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "search_everywhere",
         label: "Search Everywhere",
         category: ShortcutCategory::General,
-        default_binding: "Mod+K",
+        default_binding: "Mod+k",
     },
     ShortcutDescriptor {
         id: "quick_open",
         label: "Quick Open (Files, Tables & SQL Tabs)",
         category: ShortcutCategory::General,
-        default_binding: "Mod+P",
+        default_binding: "Mod+p",
     },
     ShortcutDescriptor {
         id: "search_panel_tabs",
         label: "Switch Dock Panel Tabs",
         category: ShortcutCategory::General,
-        default_binding: "Mod+Shift+P",
+        default_binding: "Mod+Shift+p",
     },
     ShortcutDescriptor {
         id: "open_connection_modal",
         label: "New Database Connection",
         category: ShortcutCategory::General,
-        default_binding: "Mod+Shift+O",
+        default_binding: "Mod+Shift+o",
     },
     ShortcutDescriptor {
         id: "open_theme_studio",
@@ -63,25 +63,25 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "open_tools_drawer",
         label: "Open Micro-Tools",
         category: ShortcutCategory::General,
-        default_binding: "Mod+Shift+M",
+        default_binding: "Mod+Shift+m",
     },
     ShortcutDescriptor {
         id: "toggle_left_dock",
         label: "Toggle Schema Explorer Dock",
         category: ShortcutCategory::General,
-        default_binding: "Mod+B",
+        default_binding: "Mod+b",
     },
     ShortcutDescriptor {
         id: "toggle_bottom_dock",
         label: "Toggle Inspector / Messages Dock",
         category: ShortcutCategory::General,
-        default_binding: "Mod+J",
+        default_binding: "Mod+j",
     },
     ShortcutDescriptor {
         id: "toggle_right_dock",
         label: "Toggle Properties Dock",
         category: ShortcutCategory::General,
-        default_binding: "Mod+Shift+B",
+        default_binding: "Mod+Shift+b",
     },
     ShortcutDescriptor {
         id: "cancel_or_close",
@@ -111,13 +111,13 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "duplicate_line",
         label: "Duplicate Line / Selection",
         category: ShortcutCategory::Editor,
-        default_binding: "Mod+D",
+        default_binding: "Mod+d",
     },
     ShortcutDescriptor {
         id: "refresh_catalog",
         label: "Refresh Schema / Active Query",
         category: ShortcutCategory::Editor,
-        default_binding: "Mod+R",
+        default_binding: "Mod+r",
     },
     ShortcutDescriptor {
         id: "grid_jump_relation",
@@ -129,37 +129,37 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "explain_query",
         label: "Explain Query Plan",
         category: ShortcutCategory::Editor,
-        default_binding: "Mod+Shift+E",
+        default_binding: "Mod+Shift+e",
     },
     ShortcutDescriptor {
         id: "format_sql",
         label: "Format SQL",
         category: ShortcutCategory::Editor,
-        default_binding: "Mod+Shift+F",
+        default_binding: "Mod+Shift+f",
     },
     ShortcutDescriptor {
         id: "save_query",
         label: "Save Active Query",
         category: ShortcutCategory::Editor,
-        default_binding: "Mod+S",
+        default_binding: "Mod+s",
     },
     ShortcutDescriptor {
         id: "save_query_as",
         label: "Save Active Query As...",
         category: ShortcutCategory::Editor,
-        default_binding: "Mod+Shift+S",
+        default_binding: "Mod+Shift+s",
     },
     ShortcutDescriptor {
         id: "new_query_tab",
         label: "New SQL Query Tab",
         category: ShortcutCategory::Navigation,
-        default_binding: "Mod+T",
+        default_binding: "Mod+t",
     },
     ShortcutDescriptor {
         id: "close_active_tab",
         label: "Close Active SQL Tab",
         category: ShortcutCategory::Navigation,
-        default_binding: "Mod+W",
+        default_binding: "Mod+w",
     },
     ShortcutDescriptor {
         id: "next_tab",
@@ -253,13 +253,13 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "grid_set_null",
         label: "Set Cell(s) to NULL",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+Shift+N",
+        default_binding: "Mod+Shift+n",
     },
     ShortcutDescriptor {
         id: "grid_add_row",
         label: "Insert New Row",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+N",
+        default_binding: "Mod+n",
     },
     ShortcutDescriptor {
         id: "grid_delete_rows",
@@ -271,49 +271,49 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "grid_commit_changes",
         label: "Commit Pending Grid Changes",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+S",
+        default_binding: "Mod+s",
     },
     ShortcutDescriptor {
         id: "grid_undo",
         label: "Undo Last Staged Grid Change",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+Z",
+        default_binding: "Mod+z",
     },
     ShortcutDescriptor {
         id: "grid_discard_changes",
         label: "Discard Pending Grid Changes",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+Shift+Z",
+        default_binding: "Mod+Shift+z",
     },
     ShortcutDescriptor {
         id: "grid_copy",
         label: "Copy Cell / Selection (TSV)",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+C",
+        default_binding: "Mod+c",
     },
     ShortcutDescriptor {
         id: "grid_copy_insert_sql",
         label: "Copy Selection as SQL INSERT",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+Shift+C",
+        default_binding: "Mod+Shift+c",
     },
     ShortcutDescriptor {
         id: "grid_paste",
         label: "Paste into Cell / Range",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+V",
+        default_binding: "Mod+v",
     },
     ShortcutDescriptor {
         id: "grid_select_all",
         label: "Select All Visible Cells",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+A",
+        default_binding: "Mod+a",
     },
     ShortcutDescriptor {
         id: "grid_focus_filter",
         label: "Focus Grid Filter Bar",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+F",
+        default_binding: "Mod+f",
     },
     ShortcutDescriptor {
         id: "grid_refresh",
@@ -337,7 +337,7 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         id: "grid_jump_fk",
         label: "Jump Foreign Key Relation",
         category: ShortcutCategory::DataGrid,
-        default_binding: "Mod+G",
+        default_binding: "Mod+g",
     },
 ];
 
@@ -501,7 +501,7 @@ fn pretty_key_token(norm: &str) -> String {
         s if s.starts_with('f') && s[1..].chars().all(|c| c.is_ascii_digit()) => {
             s.to_ascii_uppercase()
         }
-        s if s.len() == 1 => s.to_ascii_uppercase(),
+        s if s.len() == 1 => s.to_ascii_lowercase(),
         other => other.to_string(),
     }
 }
@@ -682,8 +682,23 @@ mod tests {
         let mut km = KeymapConfig::default();
         km.set_binding("grid_add_row", "Right");
         assert!(km.sanitize());
-        assert_eq!(km.binding("grid_add_row"), "Mod+N");
+        assert_eq!(km.binding("grid_add_row"), "Mod+n");
         assert!(canonical_from_event_with_ctrl("right", false, false, false, false).is_none());
+    }
+
+    #[test]
+    fn default_shortcuts_never_require_capital_single_letters() {
+        for desc in SHORTCUT_DESCRIPTORS {
+            let last = desc.default_binding.rsplit('+').next().unwrap_or("");
+            if last.len() == 1 && last.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                assert!(
+                    last.chars().next().unwrap().is_ascii_lowercase(),
+                    "shortcut {} should use lowercase key: {}",
+                    desc.id,
+                    desc.default_binding
+                );
+            }
+        }
     }
 
     #[test]
