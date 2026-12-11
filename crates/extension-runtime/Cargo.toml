@@ -1,0 +1,16 @@
+[package]
+name = "extension-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+parking_lot.workspace = true
+rhai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+database-domain = { path = "../database-domain" }
+driver-plugin-sdk = { path = "../driver-plugin-sdk" }

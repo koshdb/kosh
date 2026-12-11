@@ -1,0 +1,711 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutCategory {
+    General,
+    Editor,
+    Navigation,
+    DataGrid,
+}
+
+impl ShortcutCategory {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ShortcutCategory::General => "Workspace & Panels",
+            ShortcutCategory::Editor => "SQL Console",
+            ShortcutCategory::Navigation => "Navigation & Focus",
+            ShortcutCategory::DataGrid => "Data Grid & Editing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ShortcutDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub category: ShortcutCategory,
+    pub default_binding: &'static str,
+}
+
+pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
+    ShortcutDescriptor {
+        id: "search_everywhere",
+        label: "Search Everywhere",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+K",
+    },
+    ShortcutDescriptor {
+        id: "quick_open",
+        label: "Quick Open (Files, Tables & SQL Tabs)",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+P",
+    },
+    ShortcutDescriptor {
+        id: "search_panel_tabs",
+        label: "Switch Dock Panel Tabs",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Shift+P",
+    },
+    ShortcutDescriptor {
+        id: "open_connection_modal",
+        label: "New Database Connection",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Shift+O",
+    },
+    ShortcutDescriptor {
+        id: "open_theme_studio",
+        label: "UI, Fonts & Shortcuts Studio",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+,",
+    },
+    ShortcutDescriptor {
+        id: "open_tools_drawer",
+        label: "Open Micro-Tools",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Shift+M",
+    },
+    ShortcutDescriptor {
+        id: "toggle_left_dock",
+        label: "Toggle Schema Explorer Dock",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+B",
+    },
+    ShortcutDescriptor {
+        id: "toggle_bottom_dock",
+        label: "Toggle Inspector / Messages Dock",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+J",
+    },
+    ShortcutDescriptor {
+        id: "toggle_right_dock",
+        label: "Toggle Properties Dock",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Shift+B",
+    },
+    ShortcutDescriptor {
+        id: "cancel_or_close",
+        label: "Cancel Edit / Close Overlay",
+        category: ShortcutCategory::General,
+        default_binding: "Escape",
+    },
+    ShortcutDescriptor {
+        id: "run_query",
+        label: "Execute Statement at Cursor / Selection",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+Enter",
+    },
+    ShortcutDescriptor {
+        id: "run_all_query",
+        label: "Execute Entire Script",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+Shift+Enter",
+    },
+    ShortcutDescriptor {
+        id: "toggle_comment",
+        label: "Toggle Line Comment",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+/",
+    },
+    ShortcutDescriptor {
+        id: "duplicate_line",
+        label: "Duplicate Line / Selection",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+D",
+    },
+    ShortcutDescriptor {
+        id: "refresh_catalog",
+        label: "Refresh Schema / Active Query",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+R",
+    },
+    ShortcutDescriptor {
+        id: "grid_jump_relation",
+        label: "Jump to Referenced Relation (IN ...)",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "F4",
+    },
+    ShortcutDescriptor {
+        id: "explain_query",
+        label: "Explain Query Plan",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+Shift+E",
+    },
+    ShortcutDescriptor {
+        id: "format_sql",
+        label: "Format SQL",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+Shift+F",
+    },
+    ShortcutDescriptor {
+        id: "save_query",
+        label: "Save Active Query",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+S",
+    },
+    ShortcutDescriptor {
+        id: "save_query_as",
+        label: "Save Active Query As...",
+        category: ShortcutCategory::Editor,
+        default_binding: "Mod+Shift+S",
+    },
+    ShortcutDescriptor {
+        id: "new_query_tab",
+        label: "New SQL Query Tab",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+T",
+    },
+    ShortcutDescriptor {
+        id: "close_active_tab",
+        label: "Close Active SQL Tab",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+W",
+    },
+    ShortcutDescriptor {
+        id: "next_tab",
+        label: "Next Tab in Focused Panel",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+Alt+Right",
+    },
+    ShortcutDescriptor {
+        id: "prev_tab",
+        label: "Previous Tab in Focused Panel",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+Alt+Left",
+    },
+    ShortcutDescriptor {
+        id: "focus_sql_editor",
+        label: "Focus SQL Console",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+1",
+    },
+    ShortcutDescriptor {
+        id: "focus_data_grid",
+        label: "Focus Data Grid",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+2",
+    },
+    ShortcutDescriptor {
+        id: "focus_explorer",
+        label: "Focus Schema Explorer",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+3",
+    },
+    ShortcutDescriptor {
+        id: "focus_next_panel",
+        label: "Focus Next Dock Panel",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+Alt+Down",
+    },
+    ShortcutDescriptor {
+        id: "focus_prev_panel",
+        label: "Focus Previous Dock Panel",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+Alt+Up",
+    },
+    ShortcutDescriptor {
+        id: "focus_panel_left",
+        label: "Focus Panel Left",
+        category: ShortcutCategory::Navigation,
+        default_binding: if cfg!(target_os = "macos") {
+            "Ctrl+Alt+Left"
+        } else {
+            "Shift+Alt+Left"
+        },
+    },
+    ShortcutDescriptor {
+        id: "focus_panel_right",
+        label: "Focus Panel Right",
+        category: ShortcutCategory::Navigation,
+        default_binding: if cfg!(target_os = "macos") {
+            "Ctrl+Alt+Right"
+        } else {
+            "Shift+Alt+Right"
+        },
+    },
+    ShortcutDescriptor {
+        id: "focus_panel_up",
+        label: "Focus Panel Up",
+        category: ShortcutCategory::Navigation,
+        default_binding: if cfg!(target_os = "macos") {
+            "Ctrl+Alt+Up"
+        } else {
+            "Shift+Alt+Up"
+        },
+    },
+    ShortcutDescriptor {
+        id: "focus_panel_down",
+        label: "Focus Panel Down",
+        category: ShortcutCategory::Navigation,
+        default_binding: if cfg!(target_os = "macos") {
+            "Ctrl+Alt+Down"
+        } else {
+            "Shift+Alt+Down"
+        },
+    },
+    ShortcutDescriptor {
+        id: "grid_edit_cell",
+        label: "Edit Active Cell",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "F2",
+    },
+    ShortcutDescriptor {
+        id: "grid_set_null",
+        label: "Set Cell(s) to NULL",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Shift+N",
+    },
+    ShortcutDescriptor {
+        id: "grid_add_row",
+        label: "Insert New Row",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+N",
+    },
+    ShortcutDescriptor {
+        id: "grid_delete_rows",
+        label: "Delete Selected Row(s)",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Backspace",
+    },
+    ShortcutDescriptor {
+        id: "grid_commit_changes",
+        label: "Commit Pending Grid Changes",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+S",
+    },
+    ShortcutDescriptor {
+        id: "grid_undo",
+        label: "Undo Last Staged Grid Change",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Z",
+    },
+    ShortcutDescriptor {
+        id: "grid_discard_changes",
+        label: "Discard Pending Grid Changes",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Shift+Z",
+    },
+    ShortcutDescriptor {
+        id: "grid_copy",
+        label: "Copy Cell / Selection (TSV)",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+C",
+    },
+    ShortcutDescriptor {
+        id: "grid_copy_insert_sql",
+        label: "Copy Selection as SQL INSERT",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Shift+C",
+    },
+    ShortcutDescriptor {
+        id: "grid_paste",
+        label: "Paste into Cell / Range",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+V",
+    },
+    ShortcutDescriptor {
+        id: "grid_select_all",
+        label: "Select All Visible Cells",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+A",
+    },
+    ShortcutDescriptor {
+        id: "grid_focus_filter",
+        label: "Focus Grid Filter Bar",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+F",
+    },
+    ShortcutDescriptor {
+        id: "grid_refresh",
+        label: "Refresh Table / Query Result",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "F5",
+    },
+    ShortcutDescriptor {
+        id: "grid_prev_page",
+        label: "Previous Result Page",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+[",
+    },
+    ShortcutDescriptor {
+        id: "grid_next_page",
+        label: "Next Result Page",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+]",
+    },
+    ShortcutDescriptor {
+        id: "grid_jump_fk",
+        label: "Jump Foreign Key Relation",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+G",
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedShortcut {
+    pub primary_mod: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String,
+}
+
+impl ParsedShortcut {
+    pub fn parse(spec: &str) -> Option<Self> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut primary_mod = false;
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut alt = false;
+        let mut key_part: Option<String> = None;
+
+        for raw in trimmed.split('+') {
+            let token = raw.trim();
+            if token.is_empty() {
+                continue;
+            }
+            match token.to_ascii_lowercase().as_str() {
+                "mod" | "cmd" | "super" => primary_mod = true,
+                "ctrl" | "control" => {
+                    if cfg!(target_os = "macos") {
+                        ctrl = true;
+                    } else {
+                        primary_mod = true;
+                    }
+                }
+                "shift" => shift = true,
+                "alt" | "opt" | "option" => alt = true,
+                other => {
+                    key_part = Some(normalize_key_name(other));
+                }
+            }
+        }
+
+        key_part.map(|key| Self {
+            primary_mod,
+            ctrl,
+            shift,
+            alt,
+            key,
+        })
+    }
+
+    pub fn canonical_string(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.primary_mod {
+            parts.push("Mod");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        let key_display = pretty_key_token(&self.key);
+        if parts.is_empty() {
+            key_display
+        } else {
+            format!("{}+{}", parts.join("+"), key_display)
+        }
+    }
+
+    pub fn matches(&self, key: &str, primary_mod: bool, shift: bool, alt: bool) -> bool {
+        self.matches_with_ctrl(key, primary_mod, false, shift, alt)
+    }
+
+    pub fn matches_with_ctrl(
+        &self,
+        key: &str,
+        primary_mod: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> bool {
+        let ctrl_held = if cfg!(target_os = "macos") { ctrl } else { false };
+        self.primary_mod == primary_mod
+            && self.ctrl == ctrl_held
+            && self.shift == shift
+            && self.alt == alt
+            && self.key == normalize_key_name(key)
+    }
+
+    pub fn display_label(&self) -> String {
+        let is_mac = cfg!(target_os = "macos");
+        if is_mac {
+            let mut out = String::new();
+            if self.ctrl {
+                out.push('⌃');
+            }
+            if self.alt {
+                out.push('⌥');
+            }
+            if self.shift {
+                out.push('⇧');
+            }
+            if self.primary_mod {
+                out.push('⌘');
+            }
+            out.push_str(&pretty_key_token(&self.key));
+            out
+        } else {
+            let mut parts: Vec<String> = Vec::new();
+            if self.primary_mod {
+                parts.push("Ctrl".to_string());
+            }
+            if self.shift {
+                parts.push("Shift".to_string());
+            }
+            if self.alt {
+                parts.push("Alt".to_string());
+            }
+            parts.push(pretty_key_token(&self.key));
+            parts.join("+")
+        }
+    }
+}
+
+fn normalize_key_name(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "return" | "enter" => "enter".to_string(),
+        "esc" | "escape" => "escape".to_string(),
+        "backspace" => "backspace".to_string(),
+        "delete" | "del" => "delete".to_string(),
+        "space" | " " => "space".to_string(),
+        "arrowleft" | "left" => "left".to_string(),
+        "arrowright" | "right" => "right".to_string(),
+        "arrowup" | "up" => "up".to_string(),
+        "arrowdown" | "down" => "down".to_string(),
+        "comma" => ",".to_string(),
+        "period" => ".".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn pretty_key_token(norm: &str) -> String {
+    match norm {
+        "enter" => "Enter".to_string(),
+        "escape" => "Esc".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "delete" => "Del".to_string(),
+        "space" => "Space".to_string(),
+        "left" => "Left".to_string(),
+        "right" => "Right".to_string(),
+        "up" => "Up".to_string(),
+        "down" => "Down".to_string(),
+        s if s.starts_with('f') && s[1..].chars().all(|c| c.is_ascii_digit()) => {
+            s.to_ascii_uppercase()
+        }
+        s if s.len() == 1 => s.to_ascii_uppercase(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeymapConfig {
+    pub bindings: BTreeMap<String, String>,
+}
+
+impl Default for KeymapConfig {
+    fn default() -> Self {
+        let mut bindings = BTreeMap::new();
+        for desc in SHORTCUT_DESCRIPTORS {
+            bindings.insert(desc.id.to_string(), desc.default_binding.to_string());
+        }
+        Self { bindings }
+    }
+}
+
+impl KeymapConfig {
+    /// Ensure every known shortcut descriptor has an entry (preserving user overrides).
+    pub fn ensure_defaults(&mut self) {
+        for desc in SHORTCUT_DESCRIPTORS {
+            self.bindings
+                .entry(desc.id.to_string())
+                .or_insert_with(|| desc.default_binding.to_string());
+        }
+    }
+
+    pub fn binding(&self, action_id: &str) -> &str {
+        if let Some(val) = self.bindings.get(action_id) {
+            return val.as_str();
+        }
+        SHORTCUT_DESCRIPTORS
+            .iter()
+            .find(|d| d.id == action_id)
+            .map(|d| d.default_binding)
+            .unwrap_or("")
+    }
+
+    pub fn set_binding(&mut self, action_id: &str, shortcut: impl Into<String>) {
+        self.bindings.insert(action_id.to_string(), shortcut.into());
+    }
+
+    /// Reset any unsafe bare navigation/editing bindings (like `"Right"` or `"Up"`)
+    /// that would steal DataGrid arrow/cell navigation back to defaults.
+    pub fn sanitize(&mut self) -> bool {
+        let mut changed = false;
+        for desc in SHORTCUT_DESCRIPTORS {
+            if desc.id == "cancel_or_close" {
+                continue;
+            }
+            let cur = self.binding(desc.id).to_string();
+            if let Some(p) = ParsedShortcut::parse(&cur)
+                && !p.primary_mod
+                && !p.ctrl
+                && !p.alt
+                && is_reserved_grid_nav_key(&p.key)
+            {
+                self.bindings
+                    .insert(desc.id.to_string(), desc.default_binding.to_string());
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn reset_default(&mut self, action_id: &str) {
+        if let Some(desc) = SHORTCUT_DESCRIPTORS.iter().find(|d| d.id == action_id) {
+            self.bindings
+                .insert(desc.id.to_string(), desc.default_binding.to_string());
+        }
+    }
+
+    pub fn reset_all(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn display_for(&self, action_id: &str) -> String {
+        let raw = self.binding(action_id);
+        ParsedShortcut::parse(raw)
+            .map(|p| p.display_label())
+            .unwrap_or_else(|| raw.to_string())
+    }
+
+    pub fn matches_action(
+        &self,
+        action_id: &str,
+        key: &str,
+        primary_mod: bool,
+        shift: bool,
+        alt: bool,
+    ) -> bool {
+        self.matches_action_with_ctrl(action_id, key, primary_mod, false, shift, alt)
+    }
+
+    pub fn matches_action_with_ctrl(
+        &self,
+        action_id: &str,
+        key: &str,
+        primary_mod: bool,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> bool {
+        let raw = self.binding(action_id);
+        ParsedShortcut::parse(raw)
+            .map(|p| p.matches_with_ctrl(key, primary_mod, ctrl, shift, alt))
+            .unwrap_or(false)
+    }
+}
+
+/// Format raw key capture into canonical binding string like `"Mod+Shift+K"` or `"Ctrl+Alt+Left"`.
+pub fn canonical_from_event(
+    key: &str,
+    primary_mod: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<String> {
+    canonical_from_event_with_ctrl(key, primary_mod, false, shift, alt)
+}
+
+fn is_reserved_grid_nav_key(norm: &str) -> bool {
+    matches!(
+        norm,
+        "up" | "down"
+            | "left"
+            | "right"
+            | "tab"
+            | "enter"
+            | "backspace"
+            | "delete"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+    )
+}
+
+pub fn canonical_from_event_with_ctrl(
+    key: &str,
+    primary_mod: bool,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<String> {
+    let norm = normalize_key_name(key);
+    // Ignore bare modifier presses until an actual key is hit
+    if matches!(
+        norm.as_str(),
+        "shift" | "control" | "ctrl" | "alt" | "option" | "platform" | "super" | "cmd" | "meta"
+    ) {
+        return None;
+    }
+    let effective_ctrl = ctrl && cfg!(target_os = "macos");
+    if !primary_mod && !effective_ctrl && !alt && is_reserved_grid_nav_key(&norm) {
+        return None;
+    }
+    Some(
+        ParsedShortcut {
+            primary_mod,
+            ctrl: effective_ctrl,
+            shift,
+            alt,
+            key: norm,
+        }
+        .canonical_string(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_resets_bare_arrow_key_collision() {
+        let mut km = KeymapConfig::default();
+        km.set_binding("grid_add_row", "Right");
+        assert!(km.sanitize());
+        assert_eq!(km.binding("grid_add_row"), "Mod+N");
+        assert!(canonical_from_event_with_ctrl("right", false, false, false, false).is_none());
+    }
+
+    #[test]
+    fn navigation_shortcuts_do_not_collide() {
+        let km = KeymapConfig::default();
+        // Tab switching: Mod+Alt+Left/Right
+        assert!(km.matches_action_with_ctrl("prev_tab", "left", true, false, false, true));
+        assert!(km.matches_action_with_ctrl("next_tab", "right", true, false, false, true));
+        assert!(!km.matches_action_with_ctrl("focus_panel_left", "left", true, false, false, true));
+        // Spatial panel switching on macOS uses Ctrl+Alt+Arrow, on Linux/Win uses Shift+Alt+Arrow
+        let (exp_primary, exp_ctrl, exp_shift) = if cfg!(target_os = "macos") {
+            (false, true, false)
+        } else {
+            (false, false, true)
+        };
+        assert!(km.matches_action_with_ctrl(
+            "focus_panel_left",
+            "left",
+            exp_primary,
+            exp_ctrl,
+            exp_shift,
+            true
+        ));
+    }
+}

@@ -1,0 +1,1042 @@
+use gpui::{
+    Context,
+    InteractiveElement as _, IntoElement,
+    ParentElement as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
+};
+use std::path::PathBuf;
+use std::time::Duration;
+use ui_components::{
+    ActiveTheme as _, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::Input,
+    resizable::{resizable_panel, v_resizable},
+    scroll::ScrollableElement as _,
+    switch::Switch,
+    text::TextView,
+    v_flex,
+};
+
+use crate::crash_diagnostics::{
+    DiagnosticSeverity, build_github_issue_url,
+    format_crash_report_markdown, record_diag_error,
+};
+use crate::toast_notifications::{
+    ActionToast, ToastLevel, push_action_toast, push_simple_toast,
+};
+use crate::saved_query_library::AutoFormatMode;
+use crate::theme_and_preferences_bridge::{ResolvedKoshTheme, adaptive_control_size, adaptive_input_size, r_xs};
+use crate::release_auto_updater::{PostUpdateNotes, ReleaseInfo, UpdateStatus};
+
+
+use super::persistence_helpers::*;
+use super::state::*;
+
+use super::KoshWorkspace;
+
+impl KoshWorkspace {
+    pub(super) fn render_tools_and_extensions_panel(
+        &self,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let exts = self.extensions.loaded_extensions();
+        let ext_dir = self.extensions.extensions_dir().display().to_string();
+        let btn_sz = adaptive_control_size(&self.prefs);
+        let in_sz = adaptive_input_size(&self.prefs);
+
+        v_flex()
+            .size_full()
+            .rounded_bl(cx.theme().panel_radius)
+            .rounded_br(cx.theme().panel_radius)
+            .bg(gpui::transparent_black())
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .p_1p5()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(self.subtab_button("tt-micro", "DB Micro-Tools", self.tools_subtab == ToolsSubTab::MicroTools, cx.listener(|this, _, _, cx| {
+                        this.tools_subtab = ToolsSubTab::MicroTools;
+                        cx.notify();
+                    })))
+                    .child(self.subtab_button("tt-rhai", "Extensions & Rhai", self.tools_subtab == ToolsSubTab::RhaiExtensions, cx.listener(|this, _, _, cx| {
+                        this.tools_subtab = ToolsSubTab::RhaiExtensions;
+                        cx.notify();
+                    })))
+                    .child(self.subtab_button("tt-diag", "Diagnostics", self.tools_subtab == ToolsSubTab::Diagnostics, cx.listener(|this, _, _, cx| {
+                        this.tools_subtab = ToolsSubTab::Diagnostics;
+                        cx.notify();
+                    }))),
+            )
+            .child(match self.tools_subtab {
+                ToolsSubTab::MicroTools => {
+                    let formatted_text = self.tool_input.read(cx).value().to_string();
+                    let status_note = if self.tool_output.is_empty() {
+                        format!("Format Mode: {}", self.tool_format_badge)
+                    } else {
+                        self.tool_output.clone()
+                    };
+                    let output_md = if formatted_text.trim().is_empty() {
+                        "Paste JSON, SQL, URL, Epoch timestamp, or Base64 above to auto-detect and inspect cleanly.".to_string()
+                    } else {
+                        format!(
+                            "**{}**\n\n```\n{}\n```",
+                            status_note,
+                            formatted_text
+                        )
+                    };
+                    let input_pane = div()
+                        .size_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(
+                            Input::new(&self.tool_input)
+                                .appearance(false)
+                                .h_full()
+                                .bordered(false),
+                        );
+                    let output_pane = v_flex()
+                        .id("micro-tool-output-scroll")
+                        .size_full()
+                        .min_h_0()
+                        .p_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .bg(theme.bg_base)
+                        .overflow_scrollbar()
+                        .child(
+                            TextView::markdown(
+                                "micro-tool-output-md",
+                                output_md,
+                                window,
+                                cx,
+                            )
+                            .selectable(true),
+                        );
+
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .flex_shrink_0()
+                                .gap_1()
+                                .px_2()
+                                .py_1p5()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(div().min_w_0().flex_1().text_xs().font_family(cx.theme().mono_font_family.clone()).truncate().child(self.tool_uuid.clone()))
+                                        .child(
+                                            Button::new("tool-new-uuid")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .label("New UUID + Copy")
+                                                .on_click(cx.listener(|this, _, _, cx| this.generate_uuid_tool(cx))),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(div().min_w_0().flex_1().truncate().text_xs().text_color(theme.text_muted).child(format!("Epoch: {} · {}", self.tool_epoch, self.tool_iso)))
+                                        .child(
+                                            Button::new("tool-now-ts")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .label("Now + Copy")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let now = chrono::Utc::now();
+                                                    this.tool_epoch = now.timestamp().to_string();
+                                                    this.tool_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.tool_iso.clone()));
+                                                    this.status_notice = format!("Copied ISO timestamp: {}", this.tool_iso);
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .flex_wrap()
+                                .px_2()
+                                .py_1p5()
+                                .gap_1()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("AUTO FORMATTER"))
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded(r_xs(cx))
+                                                .bg(if self.tool_format_ok { theme.accent.opacity(0.18) } else { theme.warning.opacity(0.18) })
+                                                .text_size(rems(0.72))
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(if self.tool_format_ok { theme.selection_border } else { theme.warning })
+                                                .child(self.tool_format_badge.clone()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(
+                                            Button::new("tool-fmt-auto")
+                                                .with_size(btn_sz)
+                                                .label("Auto Format")
+                                                .map(|b| if self.tool_format_mode == AutoFormatMode::Auto { b.primary() } else { b.ghost() })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.run_tool_formatter(AutoFormatMode::Auto, window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("tool-fmt-json")
+                                                .with_size(btn_sz)
+                                                .label("JSON")
+                                                .map(|b| if self.tool_format_mode == AutoFormatMode::Json { b.primary() } else { b.ghost() })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.run_tool_formatter(AutoFormatMode::Json, window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("tool-fmt-sql")
+                                                .with_size(btn_sz)
+                                                .label("SQL")
+                                                .map(|b| if self.tool_format_mode == AutoFormatMode::Sql { b.primary() } else { b.ghost() })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.run_tool_formatter(AutoFormatMode::Sql, window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("tool-fmt-min")
+                                                .with_size(btn_sz)
+                                                .label("Minify")
+                                                .map(|b| if self.tool_format_mode == AutoFormatMode::Minify { b.primary() } else { b.ghost() })
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.run_tool_formatter(AutoFormatMode::Minify, window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("tool-fmt-copy")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .icon(IconName::Copy)
+                                                .tooltip("Copy formatted output")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let txt = this.tool_input.read(cx).value().to_string();
+                                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt));
+                                                    this.status_notice = "Copied formatted payload to clipboard.".to_string();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("tool-fmt-console")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .label("To Console")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    let txt = this.tool_input.read(cx).value().to_string();
+                                                    this.insert_snippet_into_active(&txt, window, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div().flex_1().min_h_0().w_full().child(
+                                v_resizable("micro-tools-split")
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(170.0))
+                                            .size_range(px(80.0)..px(480.0))
+                                            .child(input_pane),
+                                    )
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(280.0))
+                                            .size_range(px(90.0)..px(800.0))
+                                            .child(output_pane),
+                                    ),
+                            ),
+                        )
+                        .into_any_element()
+                }
+
+                ToolsSubTab::RhaiExtensions => v_flex()
+                    .id("ext-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .pb_6()
+                    .overflow_y_scrollbar()
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("EXTENSIONS & DRIVERS"))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("ext-open-dir")
+                                            .ghost()
+                                            .with_size(btn_sz)
+                                            .label("Open Folder")
+                                            .on_click(cx.listener(|this, _, _, _| {
+                                                open_path_in_os(this.extensions.extensions_dir());
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ext-reload")
+                                            .ghost()
+                                            .with_size(btn_sz)
+                                            .label("Reload")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let _ = this.extensions.reload_all();
+                                                for drv in this.extensions.external_drivers() {
+                                                    this.manager.register_external_driver(drv);
+                                                }
+                                                this.sync_completion_context();
+                                                this.apply_preferences(cx);
+                                                let _ = window;
+                                                this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(div().px_2().py_1().border_b_1().border_color(theme.border).text_xs().text_color(theme.text_muted).child(format!("Dir: {ext_dir}")))
+                    .child(
+                        v_flex()
+                            .p_2()
+                            .gap_1p5()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .bg(theme.bg_surface)
+                            .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("CREATE OR INSTALL NATIVE EXTENSION"))
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(div().flex_1().child(Input::new(&self.ext_create_name_input).with_size(in_sz)))
+                                    .child(
+                                        Button::new("ext-create-btn")
+                                            .primary()
+                                            .with_size(btn_sz)
+                                            .icon(IconName::Plus)
+                                            .label("Create Starter")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.create_new_extension_from_input(window, cx);
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(div().flex_1().child(Input::new(&self.ext_install_source_input).with_size(in_sz)))
+                                    .child(
+                                        Button::new("ext-install-btn")
+                                            .outline()
+                                            .with_size(btn_sz)
+                                            .label("Install URL / Path")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.install_extension_from_input(window, cx);
+                                            })),
+                                    ),
+                            )
+                            .child(div().text_xs().text_color(theme.text_muted).child("Drop an extension.toml + init.rhai folder or paste https://github.com/owner/repo.")),
+                    )
+                    .children(exts.into_iter().map(|ext| {
+                        let id = ext.manifest.id.clone();
+                        let id_rm = id.clone();
+                        let enabled = ext.manifest.enabled;
+                        v_flex()
+                            .px_2()
+                            .py_1()
+                            .gap_0p5()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(div().text_xs().font_weight(gpui::FontWeight::SEMIBOLD).child(format!("{} v{}", ext.manifest.name, ext.manifest.version)))
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .child(
+                                                Button::new(SharedString::from(format!("ext-rm-{id_rm}")))
+                                                    .ghost()
+                                                    .with_size(btn_sz)
+                                                    .label("Remove")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let _ = this.extensions.remove_extension(&id_rm);
+                                                        this.sync_completion_context();
+                                                        this.apply_preferences(cx);
+                                                        this.status_notice = "Removed extension.".to_string();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(Switch::new(SharedString::from(format!("ext-sw-{id}"))).with_size(in_sz).checked(enabled).on_click(cx.listener(move |this, val, _, cx| {
+                                                let _ = this.extensions.set_extension_enabled(&id, *val);
+                                                this.sync_completion_context();
+                                                this.apply_preferences(cx);
+                                                cx.notify();
+                                            }))),
+                                    ),
+                            )
+                            .child(div().text_xs().text_color(theme.text_muted).child(ext.manifest.description))
+                    }))
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .justify_between()
+                            .items_center()
+                            .child(div().text_xs().font_weight(gpui::FontWeight::BOLD).text_color(theme.text_secondary).child("RHAI RUNTIME CONSOLE"))
+                            .child(
+                                Button::new("run-rhai-btn")
+                                    .primary()
+                                    .with_size(btn_sz)
+                                    .label("Run Rhai")
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_script_console(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(280.0))
+                            .w_full()
+                            .child(
+                                v_resizable("rhai-console-split")
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(160.0))
+                                            .size_range(px(72.0)..px(400.0))
+                                            .child(
+                                                Input::new(&self.script_console_input)
+                                                    .appearance(false)
+                                                    .h_full()
+                                                    .bordered(false),
+                                            ),
+                                    )
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(120.0))
+                                            .size_range(px(64.0)..px(400.0))
+                                            .child(
+                                                div()
+                                                    .id("rhai-output-scroll")
+                                                    .size_full()
+                                                    .min_h_0()
+                                                    .px_2()
+                                                    .py_1p5()
+                                                    .border_t_1()
+                                                    .border_color(theme.border)
+                                                    .bg(theme.bg_base)
+                                                    .overflow_scrollbar()
+                                                    .child(
+                                                        TextView::markdown(
+                                                            "rhai-output-md",
+                                                            format!("```\n{}\n```", self.script_output_log),
+                                                            window,
+                                                            cx,
+                                                        )
+                                                        .selectable(true),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+
+                ToolsSubTab::Diagnostics => self.render_diagnostics_subtab(theme, window, cx).into_any_element(),
+            })
+    }
+
+    pub(super) fn adjust_ui_zoom(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let next = (self.prefs.ui_scale + delta).clamp(0.85, 1.5);
+        self.prefs.ui_scale = (next * 20.0).round() / 20.0;
+        let scaled = self.prefs.ui_scale;
+        self.ui_scale_slider
+            .update(cx, |s, cx| s.set_value(scaled, window, cx));
+        self.apply_preferences(cx);
+        self.status_notice = format!("UI scale set to {:.0}%", scaled * 100.0);
+        cx.notify();
+    }
+
+    pub(super) fn open_release_notes_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let ver = self
+            .available_release
+            .as_ref()
+            .map(|r| r.version.clone())
+            .unwrap_or_else(|| self.updater.current_version().to_string());
+        let html_url = self
+            .available_release
+            .as_ref()
+            .map(|r| r.html_url.clone())
+            .unwrap_or_else(|| format!("https://github.com/koshdb/kosh/releases/tag/v{ver}"));
+        let release_notes = self
+            .available_release
+            .as_ref()
+            .map(|r| r.release_notes.clone())
+            .unwrap_or_else(|| crate::release_auto_updater::default_release_notes(&ver));
+        self.post_update_notes_modal = Some(PostUpdateNotes {
+            version: ver,
+            previous_version: None,
+            html_url,
+            release_notes,
+        });
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    pub(super) fn schedule_background_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let include_beta = self.prefs.include_beta_updates;
+        let updater = self.updater.clone();
+        let manager = self.manager.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(2))
+                .await;
+            let upd = updater.clone();
+            let res = run_on_tokio(manager.runtime(), async move {
+                upd.check_for_updates(include_beta).await
+            })
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Ok(Some(rel)) = res {
+                    this.available_release = Some(rel.clone());
+                    this.status_notice = format!(
+                        "Update v{} available (click version badge in status bar)",
+                        rel.version
+                    );
+                    let ws_ent = cx.entity().clone();
+                    push_action_toast(
+                        ActionToast {
+                            id: "update-avail",
+                            level: ToastLevel::Info,
+                            title: "Update Available",
+                            message: format!("Kosh v{} is ready to download and install.", rel.version),
+                            action_label: "Open Updater",
+                        },
+                        move |window, cx| {
+                            ws_ent.update(cx, |this, cx| {
+                                this.show_updates_modal = true;
+                                this.focus_handle.focus(window);
+                                cx.notify();
+                            });
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn trigger_update_check(
+        &mut self,
+        silent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let include_beta = self.prefs.include_beta_updates;
+        let updater = self.updater.clone();
+        let manager = self.manager.clone();
+        if !silent {
+            self.status_notice = "Checking GitHub Releases for updates...".to_string();
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let upd = updater.clone();
+            let res = run_on_tokio(manager.runtime(), async move {
+                upd.check_for_updates(include_beta).await
+            })
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(Some(rel)) => {
+                        this.available_release = Some(rel.clone());
+                        this.status_notice = format!("Update available: Kosh v{}", rel.version);
+                        let ws_ent = cx.entity().clone();
+                        push_action_toast(
+                            ActionToast {
+                                id: "update-avail",
+                                level: ToastLevel::Info,
+                                title: "Update Available",
+                                message: format!("Kosh v{} is ready to download and install.", rel.version),
+                                action_label: "Open Updater",
+                            },
+                            move |window, cx| {
+                                ws_ent.update(cx, |this, cx| {
+                                    this.show_updates_modal = true;
+                                    this.focus_handle.focus(window);
+                                    cx.notify();
+                                });
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                    Ok(None) => {
+                        this.available_release = None;
+                        if !silent {
+                            this.status_notice = format!(
+                                "Kosh v{} is up to date.",
+                                this.updater.current_version()
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        this.updater.set_status(UpdateStatus::Errored { message: msg.clone() });
+                        record_diag_error("updater", format!("Update check failed: {msg}"), None);
+                        if !silent {
+                            this.status_notice = format!("Update check failed: {msg}");
+                            push_simple_toast(
+                                "update-err",
+                                ToastLevel::Warning,
+                                "Update Check Failed",
+                                msg,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn trigger_update_download_install(
+        &mut self,
+        info: ReleaseInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let updater = self.updater.clone();
+        let manager = self.manager.clone();
+        self.status_notice = format!("Downloading Kosh v{}...", info.version);
+        cx.notify();
+
+        let upd_poll = updater.clone();
+        let poll_task = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let st = upd_poll.status();
+                let done = matches!(
+                    st,
+                    UpdateStatus::ReadyToRestart { .. }
+                        | UpdateStatus::Errored { .. }
+                        | UpdateStatus::Idle
+                        | UpdateStatus::UpToDate { .. }
+                );
+                let _ = this.update_in(cx, |_, _, cx| cx.notify());
+                if done {
+                    break;
+                }
+            }
+        });
+        poll_task.detach();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let upd = updater.clone();
+            let rel = info.clone();
+            let res = run_on_tokio(manager.runtime(), async move {
+                upd.download_and_install(&rel, |_| {}).await
+            })
+            .await;
+
+            let _ = this.update_in(cx, |this, _window, cx| {
+                match res {
+                    Ok(UpdateStatus::ReadyToRestart {
+                        version,
+                        auto_relaunched,
+                        staged_path,
+                        ..
+                    }) => {
+                        if auto_relaunched {
+                            this.status_notice = format!("Applying v{version} & relaunching...");
+                            this.diagnostics.clear_running_marker();
+                            cx.quit();
+                        } else {
+                            this.status_notice =
+                                format!("Verified v{version} ready at {staged_path}");
+                            this.show_updates_modal = true;
+                        }
+                    }
+                    Ok(other) => {
+                        this.status_notice = other.short_label();
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        this.updater
+                            .set_status(UpdateStatus::Errored { message: msg.clone() });
+                        record_diag_error("updater", format!("Update download failed: {msg}"), None);
+                        this.status_notice = format!("Update failed: {msg}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn create_new_extension_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.ext_create_name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.status_notice = "Enter a name before creating a new extension.".to_string();
+            cx.notify();
+            return;
+        }
+        let slug: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let id = format!("user.{}", slug.trim_matches('-'));
+        match self.extensions.create_extension_scaffold(
+            &id,
+            &name,
+            "Kosh User",
+            extension_runtime::ExtensionKind::RustScript,
+        ) {
+            Ok(dir) => {
+                self.ext_create_name_input
+                    .update(cx, |i, cx| i.set_value("", window, cx));
+                self.sync_completion_context();
+                self.apply_preferences(cx);
+                open_path_in_os(&dir);
+                self.status_notice = format!("Created & opened extension at {}", dir.display());
+            }
+            Err(err) => {
+                self.status_notice = format!("Failed creating extension: {err:#}");
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn install_extension_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .ext_install_source_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if raw.is_empty() {
+            self.status_notice =
+                "Enter a GitHub repository URL or local folder containing extension.toml.".to_string();
+            cx.notify();
+            return;
+        }
+
+        let local_path = PathBuf::from(&raw);
+        if local_path.exists() && local_path.is_dir() {
+            match self.extensions.install_extension_from_folder(&local_path) {
+                Ok(m) => {
+                    self.ext_install_source_input
+                        .update(cx, |i, cx| i.set_value("", window, cx));
+                    for drv in self.extensions.external_drivers() {
+                        self.manager.register_external_driver(drv);
+                    }
+                    self.sync_completion_context();
+                    self.apply_preferences(cx);
+                    self.status_notice = format!("Installed extension: {} v{}", m.name, m.version);
+                }
+                Err(err) => {
+                    self.status_notice = format!("Extension install failed: {err:#}");
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        let ext_host = self.extensions.clone();
+        let manager = self.manager.clone();
+        let src = raw.clone();
+        let src_err = src.clone();
+        self.status_notice = format!("Downloading extension from {src}...");
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let host = ext_host.clone();
+            let res = run_on_tokio(manager.runtime(), async move {
+                install_github_extension_archive(&src, &host).await
+            })
+            .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(m) => {
+                        this.ext_install_source_input
+                            .update(cx, |i, cx| i.set_value("", window, cx));
+                        for drv in this.extensions.external_drivers() {
+                            this.manager.register_external_driver(drv);
+                        }
+                        this.sync_completion_context();
+                        this.apply_preferences(cx);
+                        this.status_notice =
+                            format!("Installed extension: {} v{}", m.name, m.version);
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        record_diag_error("extension", format!("Install failed ({src_err}): {msg}"), None);
+                        this.status_notice = format!("Extension install failed: {msg}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_diagnostics_subtab(
+        &self,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let events = self.diagnostics.recent_events();
+        let crashes = self.diagnostics.list_crash_reports();
+        let diag_dir = self.diagnostics.root_dir().display().to_string();
+        let btn_sz = adaptive_control_size(&self.prefs);
+
+        v_flex()
+            .id("diag-scroll")
+            .flex_1()
+            .min_h_0()
+            .pb_6()
+            .overflow_y_scrollbar()
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.text_secondary)
+                            .child("DIAGNOSTICS & CRASH REPORTS"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("diag-open-dir")
+                                    .ghost()
+                                    .with_size(btn_sz)
+                                    .label("Open Folder")
+                                    .on_click(cx.listener(|this, _, _, _| {
+                                        open_path_in_os(this.diagnostics.root_dir());
+                                    })),
+                            )
+                            .child(
+                                Button::new("diag-copy-rep")
+                                    .outline()
+                                    .with_size(btn_sz)
+                                    .label("Copy Bundle")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let rep = this
+                                            .diagnostics
+                                            .export_current_diagnostics_report("Diagnostics Snapshot");
+                                        let md = format_crash_report_markdown(&rep);
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(md));
+                                        this.status_notice =
+                                            "Copied sanitized diagnostic bundle to clipboard."
+                                                .to_string();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("diag-gh-issue")
+                                    .primary()
+                                    .with_size(btn_sz)
+                                    .label("Report Bug")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let rep = this
+                                            .diagnostics
+                                            .export_current_diagnostics_report("Bug / Error Report");
+                                        open_url_in_os(&build_github_issue_url(&rep));
+                                        this.status_notice =
+                                            "Opened pre-filled GitHub issue on koshdb/kosh."
+                                                .to_string();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(format!("Logs: {diag_dir}")),
+            )
+            .when(!crashes.is_empty(), |col| {
+                col.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(theme.danger)
+                        .child(format!("SAVED CRASH REPORTS ({})", crashes.len())),
+                )
+                .children(crashes.into_iter().take(6).enumerate().map(|(ix, rep)| {
+                    let rep_open = rep.clone();
+                    h_flex()
+                        .id(("diag-crash-row", ix))
+                        .px_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .justify_between()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.danger)
+                                        .truncate()
+                                        .child(rep.message),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .truncate()
+                                        .child(format!("{} · {}", rep.timestamp_utc, rep.panic_location)),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("diag-view-crash-{ix}")))
+                                .outline()
+                                .with_size(btn_sz)
+                                .label("Inspect")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.crash_report_modal = Some(rep_open.clone());
+                                    this.focus_handle.focus(window);
+                                    cx.notify();
+                                })),
+                        )
+                }))
+            })
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.text_secondary)
+                    .child("RECENT SESSION EVENTS & ERRORS"),
+            )
+            .children(events.into_iter().take(40).enumerate().map(|(ev_ix, ev)| {
+                let sev_col = match ev.severity {
+                    DiagnosticSeverity::Panic | DiagnosticSeverity::Error => theme.danger,
+                    DiagnosticSeverity::Warn => theme.warning,
+                    DiagnosticSeverity::Info => theme.text_muted,
+                };
+                v_flex()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .gap_0p5()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(sev_col)
+                                    .child(format!("[{}][{}]", ev.severity.badge(), ev.category)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        TextView::markdown(
+                                            SharedString::from(format!("diag-ev-{ev_ix}")),
+                                            format!("`{}`", ev.summary.replace('`', "'")),
+                                            window,
+                                            cx,
+                                        )
+                                        .selectable(true),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(format!("{} · thread {}", ev.timestamp_utc, ev.thread)),
+                    )
+            }))
+    }
+
+}

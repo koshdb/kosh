@@ -1,0 +1,1130 @@
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Point, Window,
+};
+use std::path::PathBuf;
+use std::time::Duration;
+use database_domain::{
+    EngineKind, TableKind,
+};
+use extension_runtime::canonical_from_event_with_ctrl;
+use ui_components::{
+    command_palette::{PaletteEntry, score_palette_match},
+    Placement,
+    dock::DockPlacement,
+    input::InputState,
+};
+
+use crate::dialog_states::{
+    ConnectionModalState, TableDesignerModalState,
+};
+use crate::dock_panel_host::WorkspaceSection;
+use crate::theme_and_preferences_bridge::{
+    primary_mod_held,
+    shortcut_matches,
+};
+
+
+use super::state::*;
+
+use super::KoshWorkspace;
+
+impl KoshWorkspace {
+    pub(super) fn search_placeholder_for_mode(mode: SearchMode) -> &'static str {
+        match mode {
+            SearchMode::Everything => "Search commands, tables, console tabs, themes, dock panels...",
+            SearchMode::QuickOpen => "Filter database tables, collections, views, routines, files...",
+            SearchMode::ConsoleTabs => "Filter open query & table console tabs...",
+            SearchMode::PanelTabs => "Filter dock panels (Explorer, Console, Data Grid, Inspector, DDL, Themes, Tools)...",
+        }
+    }
+
+    pub(super) fn open_search_with_mode(
+        &mut self,
+        mode: SearchMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let was_open = self.show_search_everywhere;
+        self.show_search_everywhere = true;
+        self.search_mode = mode;
+        self.search_selected_idx = 0;
+        self.search_scroll.set_offset(Point::default());
+
+        if matches!(mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            self.ensure_all_cached_catalogs_loaded();
+            let needs_scan = self
+                .cached_workspace_files_at
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(12));
+            if needs_scan {
+                self.cached_workspace_files = self.scan_workspace_files();
+                self.cached_workspace_files_at = Some(std::time::Instant::now());
+            }
+        }
+
+        let placeholder = Self::search_placeholder_for_mode(mode);
+        self.search_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+            if !was_open {
+                inp.set_value("", window, cx);
+            }
+            inp.focus(window, cx);
+        });
+        self.refresh_search_results(cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_search_results(&mut self, cx: &App) {
+        self.cached_search_results = self.search_candidates(cx);
+        if self.search_selected_idx >= self.cached_search_results.len() {
+            self.search_selected_idx = self.cached_search_results.len().saturating_sub(1);
+        }
+    }
+
+    pub(super) fn scan_workspace_files(&self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        let mut roots = vec![self.extensions.extensions_dir().to_path_buf()];
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        fn walk_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+            if depth > 2 || out.len() >= 120 {
+                return;
+            }
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for ent in entries.flatten() {
+                if out.len() >= 120 {
+                    break;
+                }
+                let p = ent.path();
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if name.starts_with('.') || matches!(name, "target" | "dist" | "node_modules") {
+                    continue;
+                }
+                if p.is_dir() {
+                    walk_dir(&p, depth + 1, out);
+                } else if matches!(
+                    p.extension().and_then(|e| e.to_str()).unwrap_or(""),
+                    "sql" | "json" | "rhai" | "toml" | "rs" | "md" | "yaml" | "yml" | "xml"
+                ) {
+                    out.push(p);
+                }
+            }
+        }
+        for root in roots {
+            walk_dir(&root, 0, &mut files);
+        }
+        files
+    }
+
+    pub(super) fn search_candidates(&self, cx: &App) -> Vec<SearchCandidate> {
+        let query = self.search_input.read(cx).value().to_string();
+        let mut all = Vec::new();
+
+        // 1. Open SQL / Query Console Tabs (ConsoleTabs & Everything ONLY — never mixed into PanelTabs)
+        if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything) {
+            for (ix, tab) in self.tabs.iter().enumerate().rev() {
+                let conn_label = tab
+                    .connection_id
+                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Detached");
+                let active_tag = if ix == self.active_tab_idx {
+                    " · Active"
+                } else {
+                    ""
+                };
+                let sub = match &tab.table_context {
+                    Some((_, Some(sc), tn)) => format!(
+                        "Tab #{idx} · {conn_label} · {sc}.{tn} ({badge}){active_tag}",
+                        idx = ix + 1,
+                        badge = tab.engine.short_badge(),
+                    ),
+                    Some((_, None, tn)) => format!(
+                        "Tab #{idx} · {conn_label} · {tn} ({badge}){active_tag}",
+                        idx = ix + 1,
+                        badge = tab.engine.short_badge(),
+                    ),
+                    None => format!(
+                        "Tab #{idx} · {conn_label} · {badge}{active_tag}",
+                        idx = ix + 1,
+                        badge = tab.engine.short_badge(),
+                    ),
+                };
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("sqltab-{}-{}", ix, tab.id),
+                        "Console Tab",
+                        tab.title.clone(),
+                        sub,
+                    ),
+                    action: SearchAction::ActivateConsoleTab(tab.id, ix),
+                });
+            }
+        }
+
+        // 2. Dock Panel Tabs (PanelTabs & Everything ONLY — strictly Dock Panels, never SQL Console tabs)
+        if matches!(self.search_mode, SearchMode::PanelTabs | SearchMode::Everything) {
+            let panel_tabs = self.dock_area.read(cx).all_panel_tab_locations(cx);
+            for (pid, dock_label, group_ix, tab_ix, pname, is_active) in panel_tabs.into_iter().rev() {
+                let label = crate::dock_panel_host::WorkspaceSection::from_panel_id_name(&pname)
+                    .map(|sec| self.panel_dynamic_title(sec, cx))
+                    .unwrap_or_else(|| pname.clone());
+                let status_str = if is_active { " · Active" } else { "" };
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("pan-{group_ix}-{tab_ix}-{pname}"),
+                        "Dock Panel",
+                        label,
+                        format!(
+                            "{dock_label} · Tab #{pos}{status_str} ({pname})",
+                            pos = tab_ix + 1
+                        ),
+                    ),
+                    action: SearchAction::ActivatePanelTab(pid, tab_ix, pname),
+                });
+            }
+        }
+
+        // 3. Tables, Collections, Views & Routines (QuickOpen & Everything)
+        if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            for prof in &self.profiles {
+                if let Some(cat) = self.catalogs.get(&prof.id) {
+                    for (schema, t) in cat.all_tables() {
+                        let cat_label = match t.kind {
+                            TableKind::Collection => "Collection",
+                            TableKind::MaterializedView => "MatView",
+                            TableKind::View => "View",
+                            TableKind::ExternalTable => "Foreign",
+                            TableKind::Table => "Table",
+                        };
+                        let item_noun = if t.kind == TableKind::Collection { "fields" } else { "cols" };
+                        all.push(SearchCandidate {
+                            entry: PaletteEntry::new(
+                                format!("tbl-{}-{}", prof.id, t.name),
+                                cat_label,
+                                t.name.clone(),
+                                format!("{} · {schema} · {} {item_noun}", prof.name, t.columns.len()),
+                            ),
+                            action: SearchAction::OpenTable(prof.id, t.clone()),
+                        });
+                    }
+                    for (schema, r) in cat.all_routines() {
+                        all.push(SearchCandidate {
+                            entry: PaletteEntry::new(
+                                format!("rtn-{}-{}", prof.id, r.name),
+                                "Routine",
+                                r.name.clone(),
+                                format!("{} · {schema} · {}", prof.name, r.kind.label()),
+                            ),
+                            action: SearchAction::OpenRoutine(prof.id, r.clone()),
+                        });
+                    }
+                }
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("conn-{}", prof.id),
+                        "Connection",
+                        prof.name.clone(),
+                        format!("{} · {}", prof.engine.display_name(), prof.environment.label()),
+                    ),
+                    action: SearchAction::ConnectProfile(prof.id),
+                });
+            }
+        }
+
+        // 4. Saved Queries & Cached Workspace Files (QuickOpen & Everything)
+        if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            for q in &self.saved_queries {
+                let conn_hint = q
+                    .connection_id
+                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("Unbound");
+                let sub = format!(
+                    "{} · {} · {}",
+                    q.folder,
+                    q.engine.short_badge(),
+                    conn_hint
+                );
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("sq-{}", q.id),
+                        "Saved Query",
+                        q.name.clone(),
+                        sub,
+                    ),
+                    action: SearchAction::OpenSavedQuery(q.id),
+                });
+            }
+        }
+
+        // 5. Cached Workspace Files (QuickOpen)
+        if self.search_mode == SearchMode::QuickOpen {
+            for path in &self.cached_workspace_files {
+                let title = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                let sub = path.display().to_string();
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(format!("file-{}", sub), "File", title, sub),
+                    action: SearchAction::OpenFile(path.clone()),
+                });
+            }
+        }
+
+        // Full Commands / Layouts / Themes / Extension Commands (Cmd+K)
+        if self.search_mode == SearchMode::Everything {
+            all.extend([
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-run", "Command", "Run Query", "Execute SQL / query in active console").shortcut("cmd-enter"),
+                    action: SearchAction::RunQuery,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-save", "Command", "Save Active Query", "Save current console query cleanly to Explorer").shortcut("cmd-s"),
+                    action: SearchAction::SaveQuery,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-save-as", "Command", "Save Query As...", "Save a copy under a new name or folder").shortcut("cmd-shift-s"),
+                    action: SearchAction::SaveQueryAs,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-fmt", "Command", "Format SQL / JSON", "Prettify current query editor text").shortcut("cmd-shift-f"),
+                    action: SearchAction::FormatSql,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-tab", "Command", "New Query Console", "Open a new query editor tab").shortcut("cmd-t"),
+                    action: SearchAction::NewConsole,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-conn", "Command", "New Database Connection", "Connect PostgreSQL, MySQL, MongoDB, DuckDB, etc."),
+                    action: SearchAction::NewConnection,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-design", "Command", "Open Visual Table Designer", "Create DDL table visually"),
+                    action: SearchAction::OpenDesigner,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-uuid", "Tool", "Generate UUID v4", "Generate UUID and copy to clipboard"),
+                    action: SearchAction::GenerateUuid,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-exp", "Panel", "Focus Database Explorer", "Reveal & focus Database Explorer").shortcut("cmd-b"),
+                    action: SearchAction::ToggleDock(DockPlacement::Left),
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-bot", "Panel", "Focus Results Data Grid", "Reveal & focus Data Grid").shortcut("cmd-j"),
+                    action: SearchAction::ToggleDock(DockPlacement::Bottom),
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-right", "Panel", "Focus Inspector & FK Relations", "Reveal & focus Inspector").shortcut("cmd-i"),
+                    action: SearchAction::ToggleDock(DockPlacement::Right),
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("cmd-keys", "Help", "Keyboard Shortcuts", "View all IDE shortcuts").shortcut("cmd-/"),
+                    action: SearchAction::ToggleShortcuts,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("pan-insp", "Panel", "Open Cell Inspector & Relations", "Inspect cell values & jump FKs"),
+                    action: SearchAction::RevealSection(WorkspaceSection::Inspector),
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("pan-cust", "Panel", "Open Theme Studio & Font Settings", "Customize colors, fonts, rounding, gaps"),
+                    action: SearchAction::RevealSection(WorkspaceSection::Customize),
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("pan-tool", "Panel", "Open Micro-Tools & Rhai Console", "JSON/SQL formatter, timestamp, Rhai scripting"),
+                    action: SearchAction::RevealSection(WorkspaceSection::Tools),
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("app-upd", "Application", "Check for Updates...", "Check GitHub Releases & install updates with live progress"),
+                    action: SearchAction::CheckUpdates,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("app-relnotes", "Application", "What's New / Release Notes", "View latest changelog and release highlights"),
+                    action: SearchAction::OpenReleaseNotesModal,
+                },
+                SearchCandidate {
+                    entry: PaletteEntry::new("app-diag", "Diagnostics", "Diagnostics, Crash Logs & Bug Report", "Inspect driver errors, stack traces, and report GitHub issues"),
+                    action: SearchAction::OpenDiagnosticsPanel,
+                },
+            ]);
+
+            for (pid, pname, pdesc) in [
+                ("datagrip-studio", "Layout: DataGrip Studio", "Explorer Left + Editor/Grid Split + Right Studio"),
+                ("vscode-minimal", "Layout: VS Code Minimal", "Explorer Left + Full Editor + Bottom Results"),
+                ("side-by-side", "Layout: Side-by-Side Split", "SQL Editor beside Data Grid horizontally"),
+                ("dba-split", "Layout: DBA Split", "Top Editor + Bottom Grid & Inspector Split"),
+            ] {
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(format!("lay-{pid}"), "Layout", pname, pdesc),
+                    action: SearchAction::ApplyLayout(pid.to_string()),
+                });
+            }
+
+            for t in self.extensions.themes() {
+                let desc = format!(
+                    "{} · {}",
+                    t.situation_hint(),
+                    if t.is_dark { "Dark" } else { "Light" }
+                );
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("thm-{}", t.id),
+                        "Theme",
+                        format!("Theme: {}", t.name),
+                        desc,
+                    ),
+                    action: SearchAction::SwitchTheme(t.id),
+                });
+            }
+
+            for cmd in self.extensions.commands() {
+                if let Some(tpl) = cmd.sql_template {
+                    all.push(SearchCandidate {
+                        entry: PaletteEntry::new(cmd.id, cmd.category, cmd.title, "Extension SQL template"),
+                        action: SearchAction::InsertSql(tpl),
+                    });
+                }
+            }
+        }
+
+        let mut scored: Vec<(i32, usize, SearchCandidate)> = all
+            .into_iter()
+            .enumerate()
+            .filter_map(|(pos, c)| score_palette_match(&query, &c.entry).map(|s| (s, pos, c)))
+            .collect();
+        // Keep latest-first ordering (`pos` ascending because latest items were appended first) among equal scores.
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().take(100).map(|(_, _, c)| c).collect()
+    }
+
+    pub(super) fn execute_search_action(&mut self, action: SearchAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search_everywhere = false;
+        match action {
+            SearchAction::ActivateConsoleTab(tab_id, fallback_ix) => {
+                // If duplicate title/tabs exist, always resolve the latest matching tab index.
+                let latest_title = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .or_else(|| self.tabs.get(fallback_ix))
+                    .map(|t| t.title.clone());
+                let resolved_ix = self
+                    .tabs
+                    .iter()
+                    .rposition(|t| t.id == tab_id)
+                    .or_else(|| {
+                        latest_title.and_then(|title| self.tabs.iter().rposition(|t| t.title == title))
+                    })
+                    .unwrap_or_else(|| fallback_ix.min(self.tabs.len().saturating_sub(1)));
+                self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
+                self.activate_console_tab(resolved_ix, true, window, cx);
+            }
+            SearchAction::ActivatePanelTab(pid, tab_ix, pname) => {
+                let switched = self.dock_area.update(cx, |area, cx| {
+                    area.focus_tab_panel_item(pid, tab_ix, window, cx)
+                        || area.focus_panel_by_name(&pname, window, cx)
+                });
+                if !switched {
+                    self.dock_area
+                        .update(cx, |area, cx| area.focus_panel_by_name(&pname, window, cx));
+                }
+            }
+            SearchAction::OpenFile(path) => self.open_file_in_tab(path, window, cx),
+            SearchAction::OpenTable(cid, tbl) => self.open_table_data(cid, &tbl, window, cx),
+            SearchAction::OpenRoutine(cid, rtn) => self.open_routine_ddl(cid, &rtn, window, cx),
+            SearchAction::ConnectProfile(cid) => self.connect_profile(cid, false, window, cx),
+            SearchAction::SwitchTheme(tid) => self.select_theme(&tid, window, cx),
+            SearchAction::ApplyLayout(pid) => self.switch_layout_preset(&pid, window, cx),
+            SearchAction::InsertSql(sql) => self.insert_snippet_into_active(&sql, window, cx),
+            SearchAction::RevealSection(sec) => self.reveal_section(sec, window, cx),
+            SearchAction::OpenSavedQuery(qid) => self.open_saved_query_in_tab(qid, window, cx),
+            SearchAction::SaveQuery => {
+                self.save_active_query(false, window, cx);
+                return;
+            }
+            SearchAction::SaveQueryAs => {
+                self.save_active_query(true, window, cx);
+                return;
+            }
+            SearchAction::FormatSql => self.format_active_sql(window, cx),
+            SearchAction::RunQuery => self.run_active_query(window, cx),
+            SearchAction::NewConsole => self.new_console_tab(window, cx),
+            SearchAction::NewConnection => {
+                self.open_connection_modal_focused(window, cx);
+                return;
+            }
+            SearchAction::OpenDesigner => {
+                self.open_table_designer_modal_focused(window, cx);
+                return;
+            }
+            SearchAction::GenerateUuid => self.generate_uuid_tool(cx),
+            SearchAction::ToggleShortcuts => {
+                self.show_shortcuts_modal = !self.show_shortcuts_modal;
+                if self.show_shortcuts_modal {
+                    self.focus_handle.focus(window);
+                }
+            }
+            SearchAction::ToggleDock(pl) => {
+                if self.dock_area.read(cx).has_dock(pl) {
+                    self.dock_area.update(cx, |d, cx| d.toggle_dock(pl, window, cx));
+                } else {
+                    let sec = match pl {
+                        DockPlacement::Left => WorkspaceSection::Explorer,
+                        DockPlacement::Bottom => WorkspaceSection::DataGrid,
+                        DockPlacement::Right => WorkspaceSection::Inspector,
+                        DockPlacement::Center => WorkspaceSection::QueryEditor,
+                    };
+                    self.reveal_section(sec, window, cx);
+                }
+            }
+            SearchAction::CheckUpdates => {
+                self.show_updates_modal = true;
+                self.trigger_update_check(false, window, cx);
+            }
+            SearchAction::OpenReleaseNotesModal => {
+                self.open_release_notes_modal(window, cx);
+            }
+            SearchAction::OpenDiagnosticsPanel => {
+                self.tools_subtab = ToolsSubTab::Diagnostics;
+                self.reveal_section(WorkspaceSection::Tools, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cycle_modal_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        enum Target {
+            Input(Entity<InputState>),
+            Handle(FocusHandle),
+        }
+        impl Target {
+            fn is_focused(&self, window: &Window, cx: &App) -> bool {
+                match self {
+                    Target::Input(inp) => inp.read(cx).focus_handle(cx).is_focused(window),
+                    Target::Handle(h) => h.is_focused(window),
+                }
+            }
+            fn focus(&self, window: &mut Window, cx: &mut App) {
+                match self {
+                    Target::Input(inp) => inp.update(cx, |s, cx| s.focus(window, cx)),
+                    Target::Handle(h) => h.focus(window),
+                }
+            }
+        }
+
+        let targets: Vec<Target> = if self.show_search_everywhere {
+            vec![Target::Input(self.search_input.clone())]
+        } else if let Some(m) = &self.connection_modal {
+            let input_handles: Vec<(FocusHandle, Entity<InputState>)> = vec![
+                (m.uri_input.read(cx).focus_handle(cx), m.uri_input.clone()),
+                (m.name_input.read(cx).focus_handle(cx), m.name_input.clone()),
+                (m.db_input.read(cx).focus_handle(cx), m.db_input.clone()),
+                (m.host_input.read(cx).focus_handle(cx), m.host_input.clone()),
+                (m.port_input.read(cx).focus_handle(cx), m.port_input.clone()),
+                (m.user_input.read(cx).focus_handle(cx), m.user_input.clone()),
+                (m.pass_input.read(cx).focus_handle(cx), m.pass_input.clone()),
+                (m.file_input.read(cx).focus_handle(cx), m.file_input.clone()),
+            ];
+            m.visible_focus_handles(cx)
+                .into_iter()
+                .map(|h| {
+                    if let Some((_, inp)) = input_handles.iter().find(|(ih, _)| *ih == h) {
+                        Target::Input(inp.clone())
+                    } else {
+                        Target::Handle(h)
+                    }
+                })
+                .collect()
+        } else if let Some(m) = &self.table_designer_modal {
+            vec![
+                Target::Input(m.table_name_input.clone()),
+                Target::Input(m.new_col_name_input.clone()),
+                Target::Input(m.new_col_type_input.clone()),
+            ]
+        } else {
+            self.focus_handle.focus(window);
+            return;
+        };
+
+        if targets.is_empty() {
+            return;
+        }
+        let cur = targets.iter().position(|t| t.is_focused(window, cx));
+        let next = match cur {
+            Some(i) => {
+                if reverse {
+                    if i == 0 { targets.len() - 1 } else { i - 1 }
+                } else {
+                    (i + 1) % targets.len()
+                }
+            }
+            None => 0,
+        };
+        targets[next].focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_all_modals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_search_everywhere = false;
+        self.show_shortcuts_modal = false;
+        self.show_updates_modal = false;
+        self.post_update_notes_modal = None;
+        self.crash_report_modal = None;
+        self.connection_modal = None;
+        self.save_query_modal = None;
+        self.table_designer_modal = None;
+        self.commit_diff_modal = None;
+        self.context_menu = None;
+        self.color_picker = None;
+        self.recording_shortcut_id = None;
+        if let Some(prev) = self.previous_focus.take() {
+            prev.focus(window);
+        } else if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            tab.editor.update(cx, |ed, cx| ed.focus(window, cx));
+        } else {
+            self.focus_handle.focus(window);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn any_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        if self.explorer_filter.read(cx).focus_handle(cx).is_focused(window)
+            || self.inspector_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.ddl_editor.read(cx).focus_handle(cx).is_focused(window)
+            || self.font_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.tool_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.script_console_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.search_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.save_query_modal.as_ref().is_some_and(|m| {
+                m.name_input.read(cx).focus_handle(cx).is_focused(window)
+                    || m.folder_input.read(cx).focus_handle(cx).is_focused(window)
+            })
+        {
+            return true;
+        }
+        if let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && tab.editor.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn open_connection_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let modal = ConnectionModalState::new(window, cx);
+        let uri_inp = modal.uri_input.clone();
+        self.connection_modal = Some(modal);
+        uri_inp.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn open_table_designer_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let eng = self
+            .tabs
+            .get(self.active_tab_idx)
+            .map(|t| t.engine.clone())
+            .unwrap_or(EngineKind::PostgreSql);
+        let modal = TableDesignerModalState::new(eng, window, cx);
+        let tbl_inp = modal.table_name_input.clone();
+        self.table_designer_modal = Some(modal);
+        tbl_inp.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn handle_workspace_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        let mods = ev.keystroke.modifiers;
+        let cmd_or_ctrl = primary_mod_held(mods);
+
+        // Live shortcut recorder when user clicked a shortcut binding button
+        if let Some(target_id) = self.recording_shortcut_id.clone() {
+            if key == "escape" {
+                self.recording_shortcut_id = None;
+                self.status_notice = "Cancelled shortcut edit.".to_string();
+            } else if let Some(binding) =
+                canonical_from_event_with_ctrl(key, cmd_or_ctrl, mods.control, mods.shift, mods.alt)
+            {
+                self.keymap.set_binding(&target_id, binding.clone());
+                self.recording_shortcut_id = None;
+                self.sync_keymap(cx);
+                self.status_notice = format!("Bound {target_id} -> {}", self.keymap.display_for(&target_id));
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
+        // Strict modal focus trap & overlay keyboard containment
+        if self.has_modal_open() {
+            if key == "tab" {
+                self.cycle_modal_focus(mods.shift, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if shortcut_matches(cx, "cancel_or_close", &ev.keystroke) || key == "escape" {
+                self.close_all_modals(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.save_query_modal.is_some() && key == "enter" {
+                self.confirm_save_query_modal(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.connection_modal.is_some() {
+                let ext = self.manager.list_external_drivers();
+                let mut submit_conn = false;
+                let mut handled_conn = false;
+                if let Some(m) = &mut self.connection_modal {
+                    if cmd_or_ctrl && key == "enter" {
+                        submit_conn = true;
+                        handled_conn = true;
+                    } else if m.engine_focus.is_focused(window) {
+                        match key {
+                            "left" | "up" => {
+                                m.cycle_engine(-1, &ext, window, cx);
+                                handled_conn = true;
+                            }
+                            "right" | "down" => {
+                                m.cycle_engine(1, &ext, window, cx);
+                                handled_conn = true;
+                            }
+                            _ => {}
+                        }
+                    } else if m.env_focus.is_focused(window) {
+                        match key {
+                            "left" | "up" => {
+                                m.cycle_environment(-1);
+                                handled_conn = true;
+                            }
+                            "right" | "down" => {
+                                m.cycle_environment(1);
+                                handled_conn = true;
+                            }
+                            _ => {}
+                        }
+                    } else if m.tls_focus.is_focused(window) {
+                        match key {
+                            "left" | "up" => {
+                                m.cycle_tls(-1);
+                                handled_conn = true;
+                            }
+                            "right" | "down" => {
+                                m.cycle_tls(1);
+                                handled_conn = true;
+                            }
+                            _ => {}
+                        }
+                    } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
+                        m.read_only = !m.read_only;
+                        handled_conn = true;
+                    } else if key == "enter" {
+                        if m.uri_input.read(cx).focus_handle(cx).is_focused(window) {
+                            m.apply_uri(window, cx);
+                            handled_conn = true;
+                        } else {
+                            submit_conn = true;
+                            handled_conn = true;
+                        }
+                    }
+                }
+                if submit_conn {
+                    self.save_connection_modal(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if handled_conn {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if let Some(m) = &mut self.table_designer_modal {
+                if cmd_or_ctrl && key == "enter" {
+                    let ddl = m.preview_ddl(cx);
+                    self.table_designer_modal = None;
+                    self.insert_snippet_into_active(&ddl, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "enter"
+                    && (m.new_col_name_input.read(cx).focus_handle(cx).is_focused(window)
+                        || m.new_col_type_input.read(cx).focus_handle(cx).is_focused(window))
+                {
+                    m.add_column(window, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if let Some(stmts) = self.commit_diff_modal.clone() && key == "enter" {
+                self.execute_commit_statements(stmts, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.show_search_everywhere {
+                match key {
+                    "down" => {
+                        let count = self.cached_search_results.len();
+                        if count > 0 {
+                            self.search_selected_idx = (self.search_selected_idx + 1).min(count - 1);
+                            self.search_scroll.scroll_to_item(self.search_selected_idx);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "up" => {
+                        self.search_selected_idx = self.search_selected_idx.saturating_sub(1);
+                        self.search_scroll.scroll_to_item(self.search_selected_idx);
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "tab" => {
+                        let reverse = ev.keystroke.modifiers.shift;
+                        let next_mode = match (self.search_mode, reverse) {
+                            (SearchMode::Everything, false) => SearchMode::QuickOpen,
+                            (SearchMode::QuickOpen, false) => SearchMode::ConsoleTabs,
+                            (SearchMode::ConsoleTabs, false) => SearchMode::PanelTabs,
+                            (SearchMode::PanelTabs, false) => SearchMode::Everything,
+                            (SearchMode::Everything, true) => SearchMode::PanelTabs,
+                            (SearchMode::PanelTabs, true) => SearchMode::ConsoleTabs,
+                            (SearchMode::ConsoleTabs, true) => SearchMode::QuickOpen,
+                            (SearchMode::QuickOpen, true) => SearchMode::Everything,
+                        };
+                        self.open_search_with_mode(next_mode, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "enter" => {
+                        if let Some(item) = self.cached_search_results.get(self.search_selected_idx).cloned() {
+                            self.execute_search_action(item.action, window, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {}
+                }
+                let toggled_mode = if shortcut_matches(cx, "quick_open", &ev.keystroke) {
+                    Some(SearchMode::QuickOpen)
+                } else if shortcut_matches(cx, "search_panel_tabs", &ev.keystroke) {
+                    Some(SearchMode::PanelTabs)
+                } else if shortcut_matches(cx, "search_everywhere", &ev.keystroke) {
+                    Some(SearchMode::Everything)
+                } else {
+                    None
+                };
+                if let Some(mode) = toggled_mode {
+                    if self.search_mode == mode {
+                        self.close_all_modals(window, cx);
+                    } else {
+                        self.open_search_with_mode(mode, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            // Swallow non-input workspace shortcuts while a modal is active.
+            return;
+        }
+
+        if shortcut_matches(cx, "cancel_or_close", &ev.keystroke) || key == "escape" {
+            if self.color_picker.is_some() {
+                self.color_picker = None;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if self.context_menu.is_some() {
+                self.context_menu = None;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(tab) = self.tabs.get(self.active_tab_idx)
+                && !self.any_text_input_focused(window, cx)
+            {
+                tab.grid.update(cx, |g, cx| g.cancel_inline_edit(window, cx));
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        if shortcut_matches(cx, "grid_undo", &ev.keystroke)
+            && !self.any_text_input_focused(window, cx)
+            && let Some(tab) = self.tabs.get(self.active_tab_idx)
+        {
+            tab.grid.update(cx, |g, cx| g.undo_staged(cx));
+            cx.stop_propagation();
+            return;
+        }
+
+        let opt_arrow_panel = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt;
+        if shortcut_matches(cx, "focus_panel_left", &ev.keystroke) {
+            self.dock_area
+                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_panel_right", &ev.keystroke) {
+            self.dock_area
+                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_panel_up", &ev.keystroke) {
+            self.dock_area
+                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_panel_down", &ev.keystroke) {
+            self.dock_area
+                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_next_panel", &ev.keystroke)
+            || (key == "f6" && !mods.shift && !cmd_or_ctrl && !mods.alt)
+            || (opt_arrow_panel && key == "down")
+        {
+            self.dock_area.update(cx, |d, cx| d.focus_next_panel(false, window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_prev_panel", &ev.keystroke)
+            || (key == "f6" && mods.shift && !cmd_or_ctrl && !mods.alt)
+            || (opt_arrow_panel && key == "up")
+        {
+            self.dock_area.update(cx, |d, cx| d.focus_next_panel(true, window, cx));
+            cx.stop_propagation();
+            return;
+        }
+
+        if shortcut_matches(cx, "quick_open", &ev.keystroke) {
+            self.open_search_with_mode(SearchMode::QuickOpen, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "search_panel_tabs", &ev.keystroke) {
+            self.open_search_with_mode(SearchMode::PanelTabs, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "save_query_as", &ev.keystroke) {
+            self.save_active_query(true, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "save_query", &ev.keystroke) {
+            self.save_active_query(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "search_everywhere", &ev.keystroke) {
+            self.open_search_with_mode(SearchMode::Everything, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "run_all_query", &ev.keystroke) {
+            self.run_active_query_mode(true, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "run_query", &ev.keystroke) {
+            self.run_active_query(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "toggle_comment", &ev.keystroke) && !self.has_modal_open() {
+            self.toggle_comment_active_editor(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "duplicate_line", &ev.keystroke) && !self.has_modal_open() {
+            self.duplicate_line_active_editor(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "refresh_catalog", &ev.keystroke) && !self.has_modal_open() {
+            self.refresh_active_catalog(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "explain_query", &ev.keystroke) {
+            self.explain_active_query(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "format_sql", &ev.keystroke) {
+            self.format_active_sql(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "toggle_left_dock", &ev.keystroke) {
+            if self.dock_area.read(cx).has_dock(DockPlacement::Left) {
+                self.dock_area
+                    .update(cx, |d, cx| d.toggle_dock(DockPlacement::Left, window, cx));
+            } else {
+                self.reveal_section(WorkspaceSection::Explorer, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "toggle_bottom_dock", &ev.keystroke) {
+            if self.dock_area.read(cx).has_dock(DockPlacement::Bottom) {
+                self.dock_area
+                    .update(cx, |d, cx| d.toggle_dock(DockPlacement::Bottom, window, cx));
+            } else {
+                self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "toggle_right_dock", &ev.keystroke) {
+            if self.dock_area.read(cx).has_dock(DockPlacement::Right) {
+                self.dock_area
+                    .update(cx, |d, cx| d.toggle_dock(DockPlacement::Right, window, cx));
+            } else {
+                self.reveal_section(WorkspaceSection::Inspector, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_sql_editor", &ev.keystroke) {
+            self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
+            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                tab.editor.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_data_grid", &ev.keystroke) {
+            self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                tab.grid
+                    .update(cx, |g, inner_cx| g.focus_handle(inner_cx).focus(window));
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "focus_explorer", &ev.keystroke) {
+            self.reveal_section(WorkspaceSection::Explorer, window, cx);
+            self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "open_theme_studio", &ev.keystroke) {
+            self.reveal_section(WorkspaceSection::Customize, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "open_connection_modal", &ev.keystroke) {
+            self.open_connection_modal_focused(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "open_tools_drawer", &ev.keystroke) {
+            self.reveal_section(WorkspaceSection::Tools, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "new_query_tab", &ev.keystroke) {
+            self.new_console_tab(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "close_active_tab", &ev.keystroke) {
+            if self.tabs.len() > 1 {
+                self.tabs.remove(self.active_tab_idx);
+                if self.active_tab_idx >= self.tabs.len() {
+                    self.active_tab_idx = self.tabs.len() - 1;
+                }
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // Standard Ctrl+Tab, Mod+Alt+Left/Right, & Option+Left/Right tab switching in focused panel
+        let ctrl_tab = mods.control && !mods.platform && !mods.alt && key == "tab";
+        let opt_tab = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt && (key == "left" || key == "right");
+        if ctrl_tab
+            || opt_tab
+            || shortcut_matches(cx, "next_tab", &ev.keystroke)
+            || shortcut_matches(cx, "prev_tab", &ev.keystroke)
+        {
+            let reverse = (ctrl_tab && mods.shift)
+                || (opt_tab && key == "left")
+                || shortcut_matches(cx, "prev_tab", &ev.keystroke);
+            let handled_dock_tabs = self
+                .dock_area
+                .update(cx, |d, cx| d.switch_tab_in_focused_panel(reverse, window, cx))
+                .map(|n| n > 1)
+                .unwrap_or(false);
+            if !handled_dock_tabs && self.tabs.len() > 1 {
+                let next_ix = if reverse {
+                    if self.active_tab_idx == 0 {
+                        self.tabs.len() - 1
+                    } else {
+                        self.active_tab_idx - 1
+                    }
+                } else {
+                    (self.active_tab_idx + 1) % self.tabs.len()
+                };
+                self.activate_console_tab(next_ix, true, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if cmd_or_ctrl
+            && !mods.shift
+            && !mods.alt
+            && let Ok(digit) = key.parse::<usize>()
+            && (1..=9).contains(&digit)
+        {
+            let ix = digit - 1;
+            let switched = self
+                .dock_area
+                .update(cx, |d, cx| d.select_tab_in_focused_panel(ix, window, cx));
+            if !switched && ix < self.tabs.len() {
+                self.activate_console_tab(ix, true, window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if cmd_or_ctrl && matches!(key, "/" | "i") {
+            if key == "i" {
+                self.reveal_section(WorkspaceSection::Inspector, window, cx);
+            } else {
+                self.show_shortcuts_modal = !self.show_shortcuts_modal;
+                if self.show_shortcuts_modal {
+                    self.focus_handle.focus(window);
+                }
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }
+    }
+
+}

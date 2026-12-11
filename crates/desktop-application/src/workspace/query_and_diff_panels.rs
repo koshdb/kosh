@@ -1,0 +1,1130 @@
+use gpui::{
+    Context,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
+};
+use database_domain::format_sql_pretty;
+use ui_components::{
+    ActiveTheme as _, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::Input,
+    scroll::ScrollableElement as _,
+    text::TextView,
+    v_flex,
+};
+
+use crate::dock_panel_host::WorkspaceSection;
+use crate::saved_query_library::{
+    AutoFormatMode, auto_format_text,
+};
+use crate::structured_value_viewer::{
+    build_syntax_folded_lines, render_fold_line_row_opts,
+};
+use crate::theme_and_preferences_bridge::{
+    ResolvedKoshTheme, adaptive_control_size, r_pill, r_xs, shortcut_label,
+};
+
+
+use super::persistence_helpers::*;
+use super::state::*;
+
+use super::KoshWorkspace;
+
+impl KoshWorkspace {
+    pub fn render_dock_section(
+        &mut self,
+        section: WorkspaceSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme.clone();
+        match section {
+            WorkspaceSection::Explorer => self.render_explorer_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::QueryEditor => self.render_editor_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::DataGrid => {
+                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                    div().size_full().overflow_hidden().child(tab.grid.clone()).into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            WorkspaceSection::Plan => {
+                let btn_sz = adaptive_control_size(&self.prefs);
+                let has_plan = self
+                    .tabs
+                    .get(self.active_tab_idx)
+                    .is_some_and(|t| !t.explain_text.trim().is_empty());
+                let plan_txt = self
+                    .tabs
+                    .get(self.active_tab_idx)
+                    .map(|t| t.explain_text.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        "Click 'Explain' in the SQL Console toolbar or 'Run Explain' above to view the execution plan."
+                            .to_string()
+                    });
+                let plan_copy = plan_txt.clone();
+                let plan_md = format!("```text\n{}\n```", plan_txt);
+                v_flex()
+                    .size_full()
+                    .rounded_bl(cx.theme().panel_radius)
+                    .rounded_br(cx.theme().panel_radius)
+                    .bg(gpui::transparent_black())
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .bg(gpui::transparent_black())
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_secondary)
+                                    .child(if has_plan {
+                                        "Execution Plan"
+                                    } else {
+                                        "Execution Plan (Not run)"
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        Button::new("plan-wrap-btn")
+                                            .with_size(btn_sz)
+                                            .label("Wrap")
+                                            .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.wrap_fold_lines = !this.wrap_fold_lines;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("plan-run-btn")
+                                            .ghost()
+                                            .with_size(btn_sz)
+                                            .label("Run Explain")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.explain_active_query(window, cx);
+                                            })),
+                                    )
+                                    .when(has_plan, |bar| {
+                                        bar.child(
+                                            Button::new("plan-copy-btn")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .label("Copy Plan")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        gpui::ClipboardItem::new_string(
+                                                            plan_copy.clone(),
+                                                        ),
+                                                    );
+                                                    this.status_notice =
+                                                        "Copied execution plan.".to_string();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child({
+                        let wrap = self.wrap_fold_lines;
+                        v_flex()
+                            .id("plan-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .p_2()
+                            .pb_4()
+                            .pr_3()
+                            .map(|el| {
+                                if wrap {
+                                    el.overflow_y_scrollbar()
+                                } else {
+                                    el.overflow_scrollbar()
+                                }
+                            })
+                            .child(
+                                TextView::markdown("plan-text-md", plan_md, window, cx)
+                                    .selectable(true),
+                            )
+                    })
+                    .into_any_element()
+            }
+            WorkspaceSection::SqlDiff => {
+                let btn_sz = adaptive_control_size(&self.prefs);
+                let (stmts, diff_err, staged_count, target_tbl) =
+                    match self.tabs.get(self.active_tab_idx) {
+                        Some(t) => {
+                            let g = t.grid.read(cx);
+                            let count = g.staged_change_count();
+                            let tbl = g.source_table_name();
+                            match g.preview_staged_sql() {
+                                Ok(s) => (s, None, count, tbl),
+                                Err(e) => (Vec::new(), Some(e), count, tbl),
+                            }
+                        }
+                        None => (Vec::new(), None, 0, None),
+                    };
+                let txt = if !stmts.is_empty() {
+                    stmts.join("\n")
+                } else if let Some(err) = diff_err.filter(|_| staged_count > 0) {
+                    format!(
+                        "-- {staged_count} staged cell edit(s) pending, cannot generate single-table SQL:\n-- {err}"
+                    )
+                } else {
+                    "-- No pending grid mutations.\n-- Double-click any cell (or press Enter / Edit) to modify cells and preview SQL here."
+                        .to_string()
+                };
+                let diff_md = format!("```sql\n{}\n```", txt);
+                let active_grid = self.tabs.get(self.active_tab_idx).map(|t| t.grid.clone());
+                v_flex()
+                    .size_full()
+                    .rounded_bl(cx.theme().panel_radius)
+                    .rounded_br(cx.theme().panel_radius)
+                    .bg(gpui::transparent_black())
+                    .overflow_hidden()
+                    .when(!stmts.is_empty() || staged_count > 0, |col| {
+                        let stmts_exec = stmts.clone();
+                        let txt_copy = txt.clone();
+                        let grid_discard = active_grid.clone();
+                        let tbl_suffix = target_tbl
+                            .as_ref()
+                            .map(|n| format!(" · {n}"))
+                            .unwrap_or_default();
+                        col.child(
+                            h_flex()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .bg(gpui::transparent_black())
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.warning)
+                                        .child(if !stmts.is_empty() {
+                                            format!(
+                                                "{} pending SQL statement(s){tbl_suffix}",
+                                                stmts.len()
+                                            )
+                                        } else {
+                                            format!("{staged_count} pending cell edit(s){tbl_suffix}")
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .when(!stmts.is_empty(), |bar| {
+                                            bar.child(
+                                                Button::new("diff-copy-btn")
+                                                    .ghost()
+                                                    .with_size(btn_sz)
+                                                    .label("Copy SQL")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui::ClipboardItem::new_string(
+                                                                txt_copy.clone(),
+                                                            ),
+                                                        );
+                                                        this.status_notice =
+                                                            "Copied SQL Diff statements."
+                                                                .to_string();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        })
+                                        .when_some(grid_discard, |bar, g| {
+                                            bar.child(
+                                                Button::new("diff-discard-btn")
+                                                    .ghost()
+                                                    .with_size(btn_sz)
+                                                    .label("Discard")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        g.update(cx, |grid, cx| {
+                                                            grid.discard_staged(cx);
+                                                        });
+                                                        this.status_notice =
+                                                            "Discarded pending grid mutations."
+                                                                .to_string();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                        })
+                                        .when(!stmts.is_empty(), |bar| {
+                                            bar.child(
+                                                Button::new("diff-commit-btn")
+                                                    .primary()
+                                                    .with_size(btn_sz)
+                                                    .label("Commit Transaction")
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.execute_commit_statements(
+                                                                stmts_exec.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
+                    .child({
+                        let wrap = self.wrap_fold_lines;
+                        v_flex()
+                            .id("diff-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .p_2()
+                            .pb_4()
+                            .pr_3()
+                            .map(|el| {
+                                if wrap {
+                                    el.overflow_y_scrollbar()
+                                } else {
+                                    el.overflow_scrollbar()
+                                }
+                            })
+                            .child(
+                                TextView::markdown("diff-text-md", diff_md, window, cx)
+                                    .selectable(true),
+                            )
+                    })
+                    .into_any_element()
+            }
+            WorkspaceSection::History => {
+                let btn_sz = adaptive_control_size(&self.prefs);
+                let limit = self.prefs.max_history_entries;
+                v_flex()
+                    .size_full()
+                    .rounded_bl(cx.theme().panel_radius)
+                    .rounded_br(cx.theme().panel_radius)
+                    .bg(gpui::transparent_black())
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .bg(gpui::transparent_black())
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_secondary)
+                                    .child(format!(
+                                        "Query History ({} / {} retained)",
+                                        self.history.len(),
+                                        limit
+                                    )),
+                            )
+                            .when(!self.history.is_empty(), |bar| {
+                                bar.child(
+                                Button::new("hist-clear-btn")
+                                    .ghost()
+                                    .with_size(btn_sz)
+                                    .label("Clear")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.history.clear();
+                                            save_history(
+                                                this.extensions.config_dir(),
+                                                &this.history,
+                                                this.prefs.max_history_entries,
+                                            );
+                                            this.status_notice =
+                                                "Cleared persisted query history.".to_string();
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .id("hist-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .p_1p5()
+                            .pb_4()
+                            .gap_1()
+                            .when(self.history.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .p_2()
+                                        .text_xs()
+                                        .text_color(theme.text_muted)
+                                        .child("No query history recorded yet."),
+                                )
+                            })
+                            .children(self.history.iter().enumerate().map(|(ix, h)| {
+                                let sql_to_load = if h.sql.is_empty() {
+                                    h.sql_preview.clone()
+                                } else {
+                                    h.sql.clone()
+                                };
+                                let sql_copy = sql_to_load.clone();
+                                let err_copy = h.error.clone();
+                                div()
+                                    .id(("hist-entry", ix))
+                                    .w_full()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded(r_xs(cx))
+                                    .bg(theme.bg_surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.bg_elevated))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                                            let sql_val = sql_to_load.clone();
+                                            tab.editor.update(cx, |ed, cx| {
+                                                ed.set_value(sql_val, window, cx);
+                                            });
+                                            this.reveal_section(
+                                                WorkspaceSection::QueryEditor,
+                                                window,
+                                                cx,
+                                            );
+                                            this.status_notice =
+                                                "Loaded query from history into SQL Console."
+                                                    .to_string();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_xs()
+                                            .child(
+                                                h_flex()
+                                                    .gap_2()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .text_color(theme.text_muted)
+                                                            .child(h.timestamp.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_color(theme.accent)
+                                                            .child(h.engine.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .font_family(cx.theme().mono_font_family.clone())
+                                                            .text_color(if h.ok {
+                                                                theme.text_primary
+                                                            } else {
+                                                                theme.danger
+                                                            })
+                                                            .truncate()
+                                                            .child(h.sql_preview.clone()),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .flex_none()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                    .child(div().text_color(theme.text_muted).child(
+                                                        if h.ok {
+                                                            format!(
+                                                                "{} rows · {:.1} ms",
+                                                                h.rows, h.duration_ms
+                                                            )
+                                                        } else {
+                                                            h.error
+                                                                .clone()
+                                                                .unwrap_or_else(|| "ERR".to_string())
+                                                        },
+                                                    ))
+                                                    .when_some(err_copy, |bar, err_s| {
+                                                        bar.child(
+                                                            Button::new(("hist-cp-err", ix))
+                                                                .ghost()
+                                                                .with_size(btn_sz)
+                                                                .label("Copy Err")
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(err_s.clone()));
+                                                                    this.status_notice = "Copied query error from history.".to_string();
+                                                                    cx.notify();
+                                                                })),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        Button::new(("hist-cp-sql", ix))
+                                                            .ghost()
+                                                            .with_size(btn_sz)
+                                                            .icon(IconName::Copy)
+                                                            .tooltip("Copy SQL from history")
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql_copy.clone()));
+                                                                this.status_notice = "Copied query from history.".to_string();
+                                                                cx.notify();
+                                                            })),
+                                                    ),
+                                            ),
+                                    )
+                            })),
+                    )
+                    .into_any_element()
+            }
+            WorkspaceSection::Inspector => self.render_inspector_panel(&theme, window, cx).into_any_element(),
+            WorkspaceSection::Ddl => {
+                let btn_sz = adaptive_control_size(&self.prefs);
+                let ddl_val = self.ddl_editor.read(cx).value().to_string();
+                let mono = cx.theme().mono_font_family.clone();
+                let r_b = r_xs(cx);
+                let ddl_hint = {
+                    let trimmed = ddl_val.trim_start();
+                    if trimmed.starts_with("// MongoDB") || trimmed.starts_with('{') {
+                        Some("json")
+                    } else if trimmed.starts_with('#') {
+                        Some("yaml")
+                    } else {
+                        Some("sql")
+                    }
+                };
+                let (fold_lines, all_scopes) =
+                    build_syntax_folded_lines(&ddl_val, ddl_hint, &self.ddl_collapsed_scopes);
+                v_flex()
+                    .size_full()
+                    .rounded_bl(cx.theme().panel_radius)
+                    .rounded_br(cx.theme().panel_radius)
+                    .bg(gpui::transparent_black())
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        Button::new("ddl-mode-edit")
+                                            .with_size(btn_sz)
+                                            .label("Editor")
+                                            .map(|b| if !self.ddl_fold_mode { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ddl_fold_mode = false;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ddl-mode-fold")
+                                            .with_size(btn_sz)
+                                            .label("Scope View")
+                                            .map(|b| if self.ddl_fold_mode { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ddl_fold_mode = true;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(self.ddl_fold_mode, |bar| {
+                                        let all_s = all_scopes.clone();
+                                        bar.child(
+                                            Button::new("ddl-wrap-btn")
+                                                .with_size(btn_sz)
+                                                .label("Wrap")
+                                                .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.wrap_fold_lines = !this.wrap_fold_lines;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ddl-exp-all")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .label("Expand All")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ddl_collapsed_scopes.clear();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ddl-col-all")
+                                                .ghost()
+                                                .with_size(btn_sz)
+                                                .label("Collapse All")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ddl_collapsed_scopes =
+                                                        all_s.iter().cloned().collect();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .child(
+                                        Button::new("ddl-format-btn")
+                                            .ghost()
+                                            .with_size(btn_sz)
+                                            .label("Format")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let raw = this.ddl_editor.read(cx).value().to_string();
+                                                let out = auto_format_text(&raw, AutoFormatMode::Auto);
+                                                let formatted = if out.ok {
+                                                    out.formatted
+                                                } else {
+                                                    format_sql_pretty(&raw)
+                                                };
+                                                this.ddl_editor.update(cx, |ed, cx| {
+                                                    ed.set_value(formatted, window, cx);
+                                                });
+                                                this.status_notice = "Formatted DDL / Schema view.".to_string();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ddl-to-console")
+                                            .ghost()
+                                            .with_size(btn_sz)
+                                            .label("Copy to Console")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let ddl = this.ddl_editor.read(cx).value().to_string();
+                                                this.insert_snippet_into_active(&ddl, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .when(!self.ddl_fold_mode, |col| {
+                        col.child(
+                            div()
+                                .flex_1()
+                                .w_full()
+                                .overflow_hidden()
+                                .child(
+                                    Input::new(&self.ddl_editor)
+                                        .appearance(false)
+                                        .h_full()
+                                        .bordered(false),
+                                ),
+                        )
+                    })
+                    .when(self.ddl_fold_mode, |col| {
+                        let ws_ent = cx.entity().clone();
+                        let wrap = self.wrap_fold_lines;
+                        col.child(
+                            v_flex()
+                                .id("ddl-fold-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .py_1()
+                                .pb_4()
+                                .pr_3()
+                                .map(|el| {
+                                    if wrap {
+                                        el.overflow_y_scrollbar()
+                                    } else {
+                                        el.overflow_scrollbar()
+                                    }
+                                })
+                                .children(fold_lines.iter().enumerate().map(|(ix, line)| {
+                                    let we = ws_ent.clone();
+                                    render_fold_line_row_opts(
+                                        line,
+                                        ix,
+                                        &theme,
+                                        mono.clone(),
+                                        cx.theme().mono_font_size,
+                                        r_b,
+                                        wrap,
+                                        move |sid, _, cx| {
+                                            we.update(cx, |this, cx| {
+                                                if !this.ddl_collapsed_scopes.insert(sid.clone()) {
+                                                    this.ddl_collapsed_scopes.remove(&sid);
+                                                }
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            }
+            WorkspaceSection::Customize => {
+                if self.customize_tab == CustomizeTab::Fonts {
+                    self.ensure_all_fonts_registered(cx);
+                }
+                self.render_customize_panel(&theme, window, cx).into_any_element()
+            }
+            WorkspaceSection::Tools => self.render_tools_and_extensions_panel(&theme, window, cx).into_any_element(),
+        }
+    }
+
+    pub(super) fn render_editor_pane(
+        &self,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_tab = self.tabs.get(self.active_tab_idx);
+        let btn_sz = adaptive_control_size(&self.prefs);
+        let active_conn_id = active_tab
+            .and_then(|t| t.connection_id)
+            .or(self.active_connection_id);
+        let active_db_label = active_conn_id.and_then(|cid| {
+            self.manager
+                .get_session(cid)
+                .and_then(|s| s.active_database())
+                .filter(|d| !d.is_empty())
+                .or_else(|| {
+                    self.profiles
+                        .iter()
+                        .find(|p| p.id == cid)
+                        .map(|p| p.database.clone())
+                        .filter(|d| !d.is_empty())
+                })
+        });
+        let breadcrumb = active_tab
+            .map(|t| {
+                let conn_name = t
+                    .connection_id
+                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| "Unbound".to_string());
+                match &self.active_table_context {
+                    Some((_, Some(sc), tbl)) => format!("{conn_name}  >  {sc}  >  {tbl}"),
+                    Some((_, None, tbl)) => format!("{conn_name}  >  {tbl}"),
+                    None => format!("{conn_name}  >  {}", t.title),
+                }
+            })
+            .unwrap_or_else(|| "SQL Console".to_string());
+
+        let tabs_count = self.tabs.len();
+        let active_tab_idx = self.active_tab_idx;
+        let console_pill_r = r_pill(cx);
+
+        v_flex()
+            .size_full()
+            .rounded_bl(cx.theme().panel_radius)
+            .rounded_br(cx.theme().panel_radius)
+            .bg(gpui::transparent_black())
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_h(rems(2.1))
+                    .py_0p5()
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .bg(gpui::transparent_black())
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .id("console-tab-scroll")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .h_full()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.console_tab_scroll)
+                            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                                let delta = match ev.delta {
+                                    ScrollDelta::Pixels(p) => {
+                                        if f32::from(p.x).abs() > f32::from(p.y).abs() {
+                                            f32::from(p.x)
+                                        } else {
+                                            f32::from(p.y)
+                                        }
+                                    }
+                                    ScrollDelta::Lines(l) => {
+                                        (if l.x.abs() > l.y.abs() { l.x } else { l.y }) * 32.0
+                                    }
+                                };
+                                if delta.abs() > 0.01 {
+                                    let mut cur = this.console_tab_scroll.offset();
+                                    let min_x =
+                                        -f32::from(this.console_tab_scroll.max_offset().width)
+                                            .max(0.0);
+                                    cur.x = px((f32::from(cur.x) + delta).clamp(min_x, 0.0));
+                                    this.console_tab_scroll.set_offset(cur);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }
+                            }))
+                            .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
+                                let is_cur = ix == active_tab_idx;
+                                let is_tab_loading = self.loading_tabs.contains(&tab.id);
+                                let title = tab.title.clone();
+                                let show_sep = !is_cur && ix + 1 < tabs_count && ix + 1 != active_tab_idx;
+                                let pill_bg = if is_cur {
+                                    theme.accent.opacity(0.16)
+                                } else {
+                                    gpui::transparent_black()
+                                };
+                                let pill_border = if is_cur {
+                                    theme.accent.opacity(0.45)
+                                } else {
+                                    gpui::transparent_black()
+                                };
+                                let tab_chip = h_flex()
+                                    .id(("tab-item", ix))
+                                    .relative()
+                                    .h(px(22.0))
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .px_2p5()
+                                    .gap_1p5()
+                                    .rounded(console_pill_r)
+                                    .border_1()
+                                    .border_color(pill_border)
+                                    .bg(pill_bg)
+                                    .when(!is_cur, |d| {
+                                        d.hover(|s| s.bg(theme.bg_surface))
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.activate_console_tab(ix, true, window, cx);
+                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.context_menu = Some(WorkspaceContextMenu {
+                                                position: ev.position,
+                                                target: WorkspaceMenuTarget::QueryTab(ix),
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .when(is_tab_loading, |h| {
+                                        h.child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded(r_pill(cx))
+                                                .bg(theme.warning),
+                                        )
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(rems(0.88))
+                                                    .font_weight(if is_cur {
+                                                        gpui::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui::FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if is_cur {
+                                                        theme.selection_border
+                                                    } else {
+                                                        theme.text_muted
+                                                    })
+                                                    .child(title),
+                                            )
+                                            .when(tab.dirty, |h| {
+                                                h.child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded(r_pill(cx))
+                                                        .bg(theme.accent),
+                                                )
+                                            }),
+                                    )
+                                    .when(tabs_count > 1, |h| {
+                                        h.child(
+                                            div()
+                                                .id(("close-tab", ix))
+                                                .text_size(rems(0.86))
+                                                .text_color(theme.text_muted)
+                                                .hover(|s| s.text_color(theme.danger))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if this.tabs.len() > 1 {
+                                                        this.tabs.remove(ix);
+                                                        let next = this
+                                                            .active_tab_idx
+                                                            .min(this.tabs.len() - 1);
+                                                        this.activate_console_tab(next, true, window, cx);
+                                                    }
+                                                }))
+                                                .child("×"),
+                                        )
+                                    });
+                                if show_sep {
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(tab_chip)
+                                        .child(
+                                            div()
+                                                .w(px(1.0))
+                                                .h(px(12.0))
+                                                .bg(theme.border),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    tab_chip.into_any_element()
+                                }
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .items_center()
+                            .child(
+                                Button::new("run-query-btn")
+                                    .primary()
+                                    .with_size(btn_sz)
+                                    .icon(if active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id)) {
+                                        IconName::LoaderCircle
+                                    } else {
+                                        IconName::Play
+                                    })
+                                    .label(if active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id)) {
+                                        "Running..."
+                                    } else {
+                                        "Run"
+                                    })
+                                    .tooltip(format!(
+                                        "Execute statement at cursor ({}) or full script ({})",
+                                        shortcut_label(cx, "run_query"),
+                                        shortcut_label(cx, "run_all_query"),
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.run_active_query(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("save-query-btn")
+                                    .with_size(btn_sz)
+                                    .label(if active_tab.is_some_and(|t| t.dirty) {
+                                        "Save*"
+                                    } else {
+                                        "Save"
+                                    })
+                                    .map(|b| {
+                                        if active_tab.is_some_and(|t| t.dirty) {
+                                            b.outline()
+                                        } else {
+                                            b.ghost()
+                                        }
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_active_query(false, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("format-sql-btn")
+                                    .ghost()
+                                    .with_size(btn_sz)
+                                    .label("Format")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.format_active_sql(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("explain-btn")
+                                    .ghost()
+                                    .with_size(btn_sz)
+                                    .label("Explain")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.explain_active_query(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            // Subtle DataGrip/VSCode Breadcrumb + Active Database Switcher bar
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_0p5()
+                    .gap_2()
+                    .bg(theme.bg_base)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .child(breadcrumb),
+                            )
+                            .when_some(active_conn_id, |bar, cid| {
+                                let label = active_db_label
+                                    .as_deref()
+                                    .map(|d| format!("DB: {d} ▾"))
+                                    .unwrap_or_else(|| "Select DB ▾".to_string());
+                                let no_db = active_db_label.is_none();
+                                bar.child(
+                                    Button::new("console-db-switch")
+                                        .with_size(btn_sz)
+                                        .compact()
+                                        .label(label)
+                                        .map(|b| if no_db { b.outline() } else { b.ghost() })
+                                        .tooltip("Switch active database / schema for this SQL Console")
+                                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            this.context_menu = Some(WorkspaceContextMenu {
+                                                position: ev.position(),
+                                                target: WorkspaceMenuTarget::DatabaseSwitcher(cid),
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .child(format!(
+                                "{} run · {} all · {} save · {} format",
+                                shortcut_label(cx, "run_query"),
+                                shortcut_label(cx, "run_all_query"),
+                                shortcut_label(cx, "save_query"),
+                                shortcut_label(cx, "format_sql"),
+                            )),
+                    ),
+            )
+            .when_some(active_tab, |col, tab| {
+                col.when_some(tab.last_error.as_ref(), |col, err| {
+                    let err_copy = err.clone();
+                    let missing_db = err.contains("1046")
+                        || err.to_ascii_lowercase().contains("no database selected");
+                    let err_conn_id = tab.connection_id.or(self.active_connection_id);
+                    col.child(
+                        h_flex()
+                            .w_full()
+                            .px_3()
+                            .py_1p5()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .bg(theme.deleted_row_bg)
+                            .border_b_1()
+                            .border_color(theme.danger)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(
+                                        TextView::markdown(
+                                            "query-err-selectable",
+                                            format!("`{}`", err.replace('`', "'")),
+                                            window,
+                                            cx,
+                                        )
+                                        .selectable(true),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .gap_1()
+                                    .items_center()
+                                    .when(missing_db, |h| {
+                                        h.child(
+                                            Button::new("err-pick-db-btn")
+                                                .primary()
+                                                .with_size(btn_sz)
+                                                .label("Select DB")
+                                                .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                                                    if let Some(cid) = err_conn_id {
+                                                        this.context_menu = Some(WorkspaceContextMenu {
+                                                            position: ev.position(),
+                                                            target: WorkspaceMenuTarget::DatabaseSwitcher(cid),
+                                                        });
+                                                    } else {
+                                                        this.reveal_section(WorkspaceSection::Explorer, window, cx);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("err-copy-btn")
+                                            .ghost()
+                                            .with_size(btn_sz)
+                                            .icon(IconName::Copy)
+                                            .label("Copy Error")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                    err_copy.clone(),
+                                                ));
+                                                this.status_notice = "Copied query error to clipboard.".to_string();
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                })
+                .child(
+                    div().flex_1().w_full().overflow_hidden().child(
+                        Input::new(&tab.editor)
+                            .appearance(false)
+                            .h_full()
+                            .bordered(false),
+                    ),
+                )
+            })
+    }
+
+}

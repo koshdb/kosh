@@ -1,0 +1,357 @@
+use gpui::{Context, Window};
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::crash_diagnostics::{
+    record_diag_error, record_diag_info, set_diag_active_engine,
+};
+use crate::dialog_states::ConnectionModalState;
+use crate::toast_notifications::{ActionToast, ToastLevel, push_action_toast, push_simple_toast};
+use crate::theme_and_preferences_bridge::GlobalKeymap;
+
+
+use super::persistence_helpers::*;
+
+use super::KoshWorkspace;
+
+impl KoshWorkspace {
+    pub(super) fn ensure_catalog_loaded(&mut self, cid: Uuid) {
+        if self.catalogs.contains_key(&cid) {
+            return;
+        }
+        if let Some(cat) = load_single_cached_catalog(self.extensions.config_dir(), cid) {
+            self.catalogs.insert(cid, cat);
+        }
+    }
+
+    pub(super) fn ensure_all_cached_catalogs_loaded(&mut self) {
+        let dir = self.extensions.config_dir();
+        let ids: Vec<Uuid> = self.profiles.iter().map(|p| p.id).collect();
+        for cid in ids {
+            if !self.catalogs.contains_key(&cid)
+                && let Some(cat) = load_single_cached_catalog(dir, cid)
+            {
+                self.catalogs.insert(cid, cat);
+            }
+        }
+    }
+
+    pub(super) fn sync_keymap(&mut self, cx: &mut Context<Self>) {
+        cx.set_global(GlobalKeymap(self.keymap.clone()));
+        let _ = self.extensions.save_keymap(&self.keymap);
+        cx.notify();
+    }
+
+    pub(super) fn sync_completion_context(&self) {
+        let mut snap = self.completion_snapshot.write();
+        if let Some(conn_id) = self.active_connection_id {
+            if let Some(p) = self.profiles.iter().find(|p| p.id == conn_id) {
+                snap.engine = p.engine.clone();
+            }
+            snap.catalog = self.catalogs.get(&conn_id).cloned();
+        }
+        snap.extra_snippets = self.extensions.snippets_for_autocomplete();
+    }
+
+    pub(super) fn connect_profile(
+        &mut self,
+        profile_id: Uuid,
+        run_active_tab_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connecting_ids.contains(&profile_id) {
+            return;
+        }
+        let Some(mut profile) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+            return;
+        };
+        if profile.query_timeout_secs == 0 {
+            profile.query_timeout_secs = self.prefs.query_timeout_secs.max(5);
+        }
+        self.active_connection_id = Some(profile_id);
+        self.connecting_ids.insert(profile_id);
+        self.expanded_nodes.insert(format!("conn:{profile_id}"));
+        self.status_notice = format!("Connecting to {}...", profile.name);
+        set_diag_active_engine(Some(profile.engine.display_name()));
+        record_diag_info("connect", format!("Connecting to {} ({})", profile.name, profile.engine.display_name()));
+        cx.notify();
+
+        let manager = self.manager.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mgr = manager.clone();
+            let prof = profile.clone();
+            let outcome = run_on_tokio(manager.runtime(), async move {
+                let session = mgr.connect(&prof).await?;
+                let catalog = session.introspect_catalog().await?;
+                Ok::<_, anyhow::Error>(catalog)
+            })
+            .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.connecting_ids.remove(&profile_id);
+                match outcome {
+                    Ok(catalog) => {
+                        let summary_product = catalog.server_product.clone();
+                        let summary_version = catalog.server_version.clone();
+                        let arc_cat = Arc::new(catalog);
+                        this.catalogs.insert(profile_id, arc_cat.clone());
+                        save_single_cached_catalog(this.extensions.config_dir(), profile_id, &arc_cat);
+                        if let Some(db) = arc_cat.databases.first() {
+                            this.expanded_nodes.insert(format!("db:{profile_id}:{}", db.name));
+                            if let Some(sc) = db.schemas.first() {
+                                this.expanded_nodes
+                                    .insert(format!("schema:{profile_id}:{}:{}", db.name, sc.name));
+                            }
+                        }
+                        if this.prefs.explorer_detailed {
+                            this.expand_default_detailed_nodes(profile_id);
+                        }
+                        this.sync_completion_context();
+                        this.rss_mb = read_process_rss_mb();
+                        this.status_notice = format!(
+                            "Connected: {} ({} {})",
+                            profile.name, summary_product, summary_version
+                        );
+                        push_simple_toast(
+                            "conn-ok",
+                            ToastLevel::Success,
+                            profile.name.clone(),
+                            format!("Connected ({summary_product} {summary_version})"),
+                            window,
+                            cx,
+                        );
+                        if run_active_tab_after {
+                            this.run_active_query(window, cx);
+                        }
+                    }
+                    Err(err) => {
+                        let summary = format!("Connection failed ({}): {err:#}", profile.name);
+                        record_diag_error("connect", &summary, Some(&format!("{err:?}")));
+                        this.status_notice = summary.clone();
+                        let ws_weak = cx.weak_entity();
+                        push_action_toast(
+                            ActionToast {
+                                id: "conn-err",
+                                level: ToastLevel::Error,
+                                title: &format!("Connection Failed: {}", profile.name),
+                                message: format!("{err:#}"),
+                                action_label: "Edit Connection",
+                            },
+                            move |window, cx| {
+                                let _ = ws_weak.update(cx, |this, cx| {
+                                    this.open_edit_connection_modal(profile_id, window, cx);
+                                });
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn switch_active_database(
+        &mut self,
+        conn_id: Uuid,
+        db_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = db_name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
+            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+        {
+            p.database = trimmed.clone();
+        }
+        let Some(session) = self.manager.get_session(conn_id) else {
+            self.status_notice = format!("Selected {trimmed} (connect to apply)");
+            cx.notify();
+            return;
+        };
+        self.status_notice = format!("Switching database -> {trimmed}...");
+        cx.notify();
+
+        let mgr = self.manager.clone();
+        let target_db = trimmed.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let sess = session.clone();
+            let db_for_task = target_db.clone();
+            let res = run_on_tokio(mgr.runtime(), async move {
+                sess.set_active_database(&db_for_task).await
+            })
+            .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(()) => {
+                        this.status_notice = format!("Active database: {target_db}");
+                        push_simple_toast(
+                            "db-switch",
+                            ToastLevel::Success,
+                            "Database Selected",
+                            format!("Active context switched to `{target_db}`"),
+                            window,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        this.status_notice = format!("Database switch failed: {err:#}");
+                        push_simple_toast(
+                            "db-switch-err",
+                            ToastLevel::Error,
+                            "Switch Database Failed",
+                            format!("{err:#}"),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn has_modal_open(&self) -> bool {
+        self.show_search_everywhere
+            || self.show_shortcuts_modal
+            || self.show_updates_modal
+            || self.post_update_notes_modal.is_some()
+            || self.crash_report_modal.is_some()
+            || self.connection_modal.is_some()
+            || self.save_query_modal.is_some()
+            || self.table_designer_modal.is_some()
+            || self.commit_diff_modal.is_some()
+    }
+
+    pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.connection_modal.take() {
+            let is_edit = m.editing_profile_id.is_some();
+            let profile = m.build_profile(cx);
+            let id = profile.id;
+            if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == id) {
+                *existing = profile;
+                let mgr = self.manager.clone();
+                let mgr_async = mgr.clone();
+                mgr.block_on(async move {
+                    let _ = mgr_async.disconnect(id).await;
+                });
+                self.catalogs.remove(&id);
+                remove_single_cached_catalog(self.extensions.config_dir(), id);
+            } else {
+                self.profiles.push(profile);
+            }
+            save_profiles(self.extensions.config_dir(), &self.profiles);
+            self.status_notice = if is_edit {
+                "Updated connection & encrypted credentials.".to_string()
+            } else {
+                "Saved connection securely.".to_string()
+            };
+            self.connect_profile(id, false, window, cx);
+        }
+    }
+
+    pub(super) fn open_edit_connection_modal(
+        &mut self,
+        profile_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prof) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+            return;
+        };
+        self.context_menu = None;
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            self.previous_focus = window.focused(cx);
+        }
+        let modal = ConnectionModalState::from_profile(&prof, window, cx);
+        let name_inp = modal.name_input.clone();
+        self.connection_modal = Some(modal);
+        name_inp.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn toggle_connection_hidden(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let mut next_hidden = false;
+        let mut name = String::new();
+        if let Some(prof) = self.profiles.iter_mut().find(|p| p.id == profile_id) {
+            prof.hidden = !prof.hidden;
+            next_hidden = prof.hidden;
+            name = prof.name.clone();
+        }
+        if name.is_empty() {
+            return;
+        }
+        if next_hidden && !self.show_hidden_connections {
+            self.expanded_nodes.remove(&format!("conn:{profile_id}"));
+            if self.active_connection_id == Some(profile_id) {
+                self.active_connection_id = self
+                    .profiles
+                    .iter()
+                    .find(|p| !p.hidden)
+                    .map(|p| p.id);
+                self.sync_completion_context();
+            }
+        }
+        save_profiles(self.extensions.config_dir(), &self.profiles);
+        self.status_notice = if next_hidden {
+            format!("Hidden connection \"{name}\" from Explorer.")
+        } else {
+            format!("Restored connection \"{name}\" to Explorer.")
+        };
+        cx.notify();
+    }
+
+    pub(super) fn duplicate_connection(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let Some(mut clone) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+            return;
+        };
+        clone.id = Uuid::new_v4();
+        clone.name = format!("{} (Copy)", clone.name);
+        clone.hidden = false;
+        let cloned_name = clone.name.clone();
+        self.profiles.push(clone);
+        save_profiles(self.extensions.config_dir(), &self.profiles);
+        self.status_notice = format!("Duplicated connection \"{cloned_name}\".");
+        cx.notify();
+    }
+
+    pub(super) fn remove_connection(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        let Some(idx) = self.profiles.iter().position(|p| p.id == profile_id) else {
+            return;
+        };
+        let removed = self.profiles.remove(idx);
+        let mgr = self.manager.clone();
+        let mgr_async = mgr.clone();
+        mgr.block_on(async move {
+            let _ = mgr_async.disconnect(profile_id).await;
+        });
+        self.connecting_ids.remove(&profile_id);
+        self.catalogs.remove(&profile_id);
+        self.expanded_nodes.remove(&format!("conn:{profile_id}"));
+        remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
+        save_profiles(self.extensions.config_dir(), &self.profiles);
+        if self.active_connection_id == Some(profile_id) {
+            self.active_connection_id = self
+                .profiles
+                .iter()
+                .find(|p| !p.hidden)
+                .or_else(|| self.profiles.first())
+                .map(|p| p.id);
+            self.sync_completion_context();
+        }
+        self.status_notice = format!("Removed connection \"{}\" and purged credentials.", removed.name);
+        cx.notify();
+    }
+
+}

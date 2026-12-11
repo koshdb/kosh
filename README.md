@@ -7,7 +7,7 @@
 **Native GPU-accelerated multi-database IDE** built in **Rust** and **GPUI**, matching **DataGrip** and **DBeaver** ergonomics with multi-cell/multi-row editing, staged transactional SQL diffs, schema-aware autocomplete, sandboxed **pure-Rust Rhai** customization, built-in auto-updater with release notes, local crash diagnostics, and native installers for **macOS**, **Windows**, and **Linux**.
 
 - **Website & Downloads**: [https://kosh.cc.cd](https://kosh.cc.cd)
-- **Beta Release**: [`v0.2.0-beta.5`](https://github.com/koshdb/kosh/releases/tag/v0.2.0-beta.5)
+- **Beta Release**: [`v0.2.0-beta.6`](https://github.com/koshdb/kosh/releases/tag/v0.2.0-beta.6)
 - **Contributing**: See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md)
 
 ---
@@ -17,16 +17,16 @@
 ```mermaid
 flowchart LR
     subgraph App["Desktop IDE Layer"]
-        UI["crates/ui (kosh-ui + kosh-ui-assets) — Customized GPUI Kit + SQL/JSON"]
-        IDE["crates/kosh-app (kosh binary) — Workspace, DataGrid, Modals, Auto-Updater"]
+        UI["crates/ui (ui-components + ui-assets) — Customized GPUI Kit + SQL/JSON"]
+        IDE["crates/desktop-application (kosh binary) — Workspace, DataGrid, Modals, Auto-Updater"]
         UI --> IDE
     end
 
     subgraph Engine["Core & Data Layer"]
-        CORE["crates/kosh-core — Value, GridData, GridSelection, StagedChanges, DDL"]
-        EXT["crates/kosh-extensions — Pure-Rust Rhai VM, Themes, Snippets, Prefs"]
-        DRV["crates/kosh-drivers — Async Session & ConnectionManager (rustls)"]
-        SDK["crates/kosh-driver-sdk — JSON-RPC 2.0 Stdio ExternalDriver SDK"]
+        CORE["crates/database-domain — Value, GridData, GridSelection, StagedChanges, DDL"]
+        EXT["crates/extension-runtime — Pure-Rust Rhai VM, Themes, Snippets, Prefs"]
+        DRV["crates/database-drivers — Async Session & ConnectionManager (rustls)"]
+        SDK["crates/driver-plugin-sdk — JSON-RPC 2.0 Stdio ExternalDriver SDK"]
     end
 
     subgraph Targets["Database Targets"]
@@ -55,11 +55,11 @@ flowchart TD
     ROOT --> CI[".github/workflows/release.yml (Cross-platform CI)"]
 
     CRATES --> C1["ui/assets & ui/core (Vendored gpui-kit UI, IBM Plex Sans + Lilex fonts, SVG icons)"]
-    CRATES --> C2["kosh-core (Grid memory model, multi-cell diff, DDL synthesis, autocomplete)"]
-    CRATES --> C3["kosh-drivers (11 built-in async engines + external JSON-RPC bridge)"]
-    CRATES --> C4["kosh-driver-sdk (Out-of-process driver trait + stdio RPC + example)"]
-    CRATES --> C5["kosh-extensions (Sandboxed pure-Rust Rhai script host, themes, preferences)"]
-    CRATES --> C6["kosh-app (Main GUI binary `kosh`, DataGrid, Editor, Updater, Diagnostics)"]
+    CRATES --> C2["database-domain (Grid memory model, multi-cell diff, DDL synthesis, autocomplete)"]
+    CRATES --> C3["database-drivers (11 built-in async engines + external JSON-RPC bridge)"]
+    CRATES --> C4["driver-plugin-sdk (Out-of-process driver trait + stdio RPC + example)"]
+    CRATES --> C5["extension-runtime (Sandboxed pure-Rust Rhai script host, themes, preferences)"]
+    CRATES --> C6["desktop-application (Main GUI binary `kosh`, DataGrid, Editor, Updater, Diagnostics)"]
 
     PKG --> P1["macos/ (Info.plist, entitlements, DMG/PKG script, Homebrew cask)"]
     PKG --> P2["windows/ (WiX MSI, NSIS .exe, MSIX manifest, .rc icon, Winget YAML)"]
@@ -69,12 +69,12 @@ flowchart TD
 
 | Path | Role |
 | --- | --- |
-| [`crates/ui/core`](crates/ui/core) & [`crates/ui/assets`](crates/ui/assets) | Customized GPUI components cloned from `longbridge/gpui-kit` (stripped of `webview`/`chart`/25+ unused grammars; tuned splitters, titlebar, IBM Plex Sans & Lilex fonts, SQL/JSON highlighting). |
-| [`crates/kosh-core`](crates/kosh-core) | Compact `Value`/`GridData` storage, multi-cell & multi-row `GridSelection`, `StagedChanges` SQL generator, DDL & routine templates, `sqlparser` autocomplete. |
-| [`crates/kosh-drivers`](crates/kosh-drivers) | Async drivers for PostgreSQL, MySQL, MariaDB, SQLite, libSQL, DuckDB, MongoDB, Redis, Valkey, ClickHouse, MSSQL (`rustls`, zero OpenSSL dependency, bounded pools & timeouts). |
-| [`crates/kosh-driver-sdk`](crates/kosh-driver-sdk) | JSON-RPC 2.0 stdio SDK (`ExternalDriver` trait + `serve_stdio`) and demo driver in `examples/community_driver.rs`. |
-| [`crates/kosh-extensions`](crates/kosh-extensions) | Sandboxed pure-Rust **Rhai** runtime (`100k` ops cap), `extension.toml` loader, themes, custom SQL snippets, and saved UI preferences. |
-| [`crates/kosh-app`](crates/kosh-app) | Native `kosh` desktop binary wiring workspace tabs, virtualized grid, Visual Table Designer, DDL inspector, auto-updater, diagnostics, and live Rhai console. |
+| [`crates/user-interface/components`](crates/user-interface/components) & [`crates/user-interface/assets`](crates/user-interface/assets) | Customized GPUI components cloned from `longbridge/gpui-kit` (stripped of `webview`/`chart`/25+ unused grammars; tuned splitters, titlebar, IBM Plex Sans & Lilex fonts, SQL/JSON highlighting). |
+| [`crates/database-domain`](crates/database-domain) | Compact `Value`/`GridData` storage, multi-cell & multi-row `GridSelection`, `StagedChanges` SQL generator, DDL & routine templates, `sqlparser` autocomplete. |
+| [`crates/database-drivers`](crates/database-drivers) | Async drivers for PostgreSQL, MySQL, MariaDB, SQLite, libSQL, DuckDB, MongoDB, Redis, Valkey, ClickHouse, MSSQL (`rustls`, zero OpenSSL dependency, bounded pools & timeouts). |
+| [`crates/driver-plugin-sdk`](crates/driver-plugin-sdk) | JSON-RPC 2.0 stdio SDK (`ExternalDriver` trait + `serve_stdio`) and demo driver in `examples/community_driver.rs`. |
+| [`crates/extension-runtime`](crates/extension-runtime) | Sandboxed pure-Rust **Rhai** runtime (`100k` ops cap), `extension.toml` loader, themes, custom SQL snippets, and saved UI preferences. |
+| [`crates/desktop-application`](crates/desktop-application) | Native `kosh` desktop binary wiring workspace tabs, virtualized grid, Visual Table Designer, DDL inspector, auto-updater, diagnostics, and live Rhai console. |
 | [`packaging/`](packaging) | Native platform manifests & installer scripts for macOS, Windows, and Linux; [`flake.nix`](flake.nix) for Nix; [`Packager.toml`](Packager.toml) for `cargo-packager`. |
 
 ---
@@ -100,16 +100,16 @@ make check                      # cargo check --workspace --tests --examples
 make test                       # cargo test --workspace
 
 # 3. Launch in Dev Mode (fast debug build + hot local iteration)
-make run                        # cargo run -p kosh-app
+make run                        # cargo run -p desktop-application
 
 # 4. Build optimized Release binary (outputs target/release/kosh)
-make build-release              # cargo build --release -p kosh-app
+make build-release              # cargo build --release -p desktop-application
 
 # 5. Install locally into ~/.cargo/bin/kosh
-cargo install --path crates/kosh-app --locked
+cargo install --path crates/desktop-application --locked
 
 # Optional: check pure-Rust network drivers only (excludes C/C++ SQLite/DuckDB)
-cargo check -p kosh-drivers --no-default-features --features pure-rust
+cargo check -p database-drivers --no-default-features --features pure-rust
 ```
 
 ---
@@ -123,36 +123,36 @@ cargo check -p kosh-drivers --no-default-features --features pure-rust
 | **Build Universal `.app` / `.dmg` / `.pkg`** | `make bundle-macos-universal` *(runs `./packaging/macos/build_universal_dmg.sh universal`)* |
 | **Build Host-Arch Only** | `make bundle-macos-native` *(outputs in `dist/macos/`)* |
 | **Open `.app` directly** | `open dist/macos/Kosh.app` *(if Gatekeeper warns on ad-hoc builds: `xattr -dr com.apple.quarantine dist/macos/Kosh.app`)* |
-| **Install from `.dmg`** | `open dist/macos/Kosh-0.2.0-beta.5-universal.dmg` -> drag **Kosh.app** into **Applications** |
-| **Install from `.pkg`** | `sudo installer -pkg dist/macos/Kosh-0.2.0-beta.5-universal.pkg -target /` |
+| **Install from `.dmg`** | `open dist/macos/Kosh-0.2.0-beta.6-universal.dmg` -> drag **Kosh.app** into **Applications** |
+| **Install from `.pkg`** | `sudo installer -pkg dist/macos/Kosh-0.2.0-beta.6-universal.pkg -target /` |
 | **Homebrew Cask** | Defined in [`packaging/macos/kosh.rb`](packaging/macos/kosh.rb) (`brew install --cask kosh` once published) |
 
 ### Windows (`x64` & `ARM64`, Windows 10/11)
 
 ```powershell
 # Dev / Release executable -> open directly
-cargo build --release -p kosh-app
+cargo build --release -p desktop-application
 .\target\release\kosh.exe
 
 # Cross-compile ARM64 Windows release
 rustup target add aarch64-pc-windows-msvc
-cargo build --release --target aarch64-pc-windows-msvc -p kosh-app
+cargo build --release --target aarch64-pc-windows-msvc -p desktop-application
 
 # Build WiX v4 MSI installer (requires `dotnet tool install --global wix`)
-wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.2.0-beta.5-x64.msi
+wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.2.0-beta.6-x64.msi
 
 # Build NSIS user installer (requires NSIS / makensis) -> outputs dist\windows\Kosh-Setup.exe
 makensis packaging\windows\nsis\installer.nsi
 ```
 
-- **Open / Install**: Double-click `Kosh-0.2.0-beta.5-x64.msi` (or `msiexec /i dist\windows\Kosh-0.2.0-beta.5-x64.msi`) or run `dist\windows\Kosh-Setup.exe` (installs to `%LOCALAPPDATA%\Programs\Kosh` with Start Menu & Desktop shortcuts). MSIX (`packaging/windows/msix/AppxManifest.xml`) and Winget (`packaging/windows/winget/cd.cc.kosh.Kosh.yaml`) manifests are also included.
+- **Open / Install**: Double-click `Kosh-0.2.0-beta.6-x64.msi` (or `msiexec /i dist\windows\Kosh-0.2.0-beta.6-x64.msi`) or run `dist\windows\Kosh-Setup.exe` (installs to `%LOCALAPPDATA%\Programs\Kosh` with Start Menu & Desktop shortcuts). MSIX (`packaging/windows/msix/AppxManifest.xml`) and Winget (`packaging/windows/winget/cd.cc.kosh.Kosh.yaml`) manifests are also included.
 
 ### Linux (`x86_64` & `aarch64`)
 
 | Distro / Format | Build Command | Install & Open Command |
 | --- | --- | --- |
-| **Debian / Ubuntu (`.deb`)** | `cargo install cargo-deb && cargo deb -p kosh-app` | `sudo apt install ./target/debian/kosh_*.deb && kosh` |
-| **Fedora / RHEL / openSUSE (`.rpm`)** | `cargo install cargo-generate-rpm && cargo build --release -p kosh-app && cargo generate-rpm -p crates/kosh-app` | `sudo dnf install ./target/generate-rpm/kosh-*.rpm && kosh` |
+| **Debian / Ubuntu (`.deb`)** | `cargo install cargo-deb && cargo deb -p desktop-application` | `sudo apt install ./target/debian/kosh_*.deb && kosh` |
+| **Fedora / RHEL / openSUSE (`.rpm`)** | `cargo install cargo-generate-rpm && cargo build --release -p desktop-application && cargo generate-rpm -p crates/desktop-application` | `sudo dnf install ./target/generate-rpm/kosh-*.rpm && kosh` |
 | **Arch / Manjaro (`makepkg`)** | `cd packaging/linux/arch && makepkg -si` | Installed cleanly via `pacman`; run `kosh` |
 | **Nix / NixOS (`flake.nix`)** | `nix build` | Run directly with `nix run` or `./result/bin/kosh` (`nix develop` for dev shell) |
 | **AppImage** | `make bundle-appimage` *(uses `./packaging/linux/appimage/build_appimage.sh`)* | `chmod +x dist/linux/Kosh-*.AppImage && ./dist/linux/Kosh-*.AppImage` *(or `./dist/linux/Kosh.AppDir/AppRun`)* |
@@ -186,4 +186,4 @@ flowchart LR
   });
   kosh::ui_set_defaults(#{ theme: "darcula", font_size: 14.0, row_height: 28.0 });
   ```
-- **Add Community Database Drivers (`kosh-driver-sdk`)**: Implement `kosh_driver_sdk::ExternalDriver` (`serve_stdio`) in Rust (see [`community_driver.rs`](crates/kosh-driver-sdk/examples/community_driver.rs), test building with `cargo build -p kosh-driver-sdk --examples`) and register the binary under `[driver]` in `extension.toml`.
+- **Add Community Database Drivers (`driver-plugin-sdk`)**: Implement `driver_plugin_sdk::ExternalDriver` (`serve_stdio`) in Rust (see [`community_driver.rs`](crates/driver-plugin-sdk/examples/community_driver.rs), test building with `cargo build -p driver-plugin-sdk --examples`) and register the binary under `[driver]` in `extension.toml`.

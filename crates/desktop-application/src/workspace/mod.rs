@@ -1,0 +1,1924 @@
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Point, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
+};
+use parking_lot::RwLock;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+use database_domain::{
+    CatalogSnapshot, ConnectionProfile, EngineKind,
+};
+use database_drivers::ConnectionManager;
+use extension_runtime::{
+    ExtensionHost, KeymapConfig, UiPreferences,
+};
+use ui_components::{
+    ActiveTheme as _, Icon, IconName, Sizable as _,
+    TitleBar,
+    button::{Button, ButtonVariants as _},
+    Placement,
+    dock::{DockArea, DockItem, FocusedPanelRegion, PanelStyle, PanelView},
+    h_flex,
+    input::{InputEvent, InputState},
+    slider::{SliderEvent, SliderState},
+    tooltip::Tooltip,
+    v_flex,
+};
+
+use crate::application_menu_bar::*;
+use crate::code_completion_provider::{CompletionSnapshot, KoshCompletionProvider};
+use crate::crash_diagnostics::{
+    CrashReport, DiagnosticsStore,
+};
+use crate::workspace_layout_persistence::{
+    PersistedWindowBounds, WorkspaceLayoutSnapshot, dock_state_contains_required_panels,
+    save_workspace_layout,
+};
+use crate::dialog_states::{
+    ConnectionModalState, TableDesignerModalState, ThemeCreatorState,
+};
+use crate::dock_panel_host::{WorkspaceDockPanel, WorkspaceSection};
+use crate::saved_query_library::{
+    AutoFormatMode, SavedQuery, auto_format_text, load_saved_queries,
+};
+use crate::structured_value_viewer::build_syntax_folded_lines;
+use crate::theme_and_preferences_bridge::{
+    DataTypeCategory, GlobalKeymap, ResolvedKoshTheme, adaptive_control_size,
+    apply_theme_and_prefs,
+    hex_hsla, r_md, r_pill, r_xs, shortcut_label, sync_window_backdrop,
+};
+use crate::release_auto_updater::{AutoUpdater, PostUpdateNotes, ReleaseInfo, UpdateStatus};
+
+
+mod appearance_studio_panel;
+mod connection_actions;
+mod explorer_panel;
+mod inspector_panel;
+mod keyboard_commands;
+mod modal_overlays;
+mod persistence_helpers;
+mod query_and_diff_panels;
+mod query_execution;
+mod scripting_tools_panel;
+mod state;
+
+use persistence_helpers::*;
+use state::*;
+
+pub struct KoshWorkspace {
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) manager: Arc<ConnectionManager>,
+    pub(crate) extensions: Arc<ExtensionHost>,
+    pub(crate) diagnostics: Arc<DiagnosticsStore>,
+    pub(crate) updater: Arc<AutoUpdater>,
+    pub(crate) prefs: UiPreferences,
+    pub(crate) keymap: KeymapConfig,
+    pub(crate) recording_shortcut_id: Option<String>,
+    pub(crate) theme: ResolvedKoshTheme,
+    pub(crate) completion_snapshot: Arc<RwLock<CompletionSnapshot>>,
+    pub(crate) completion_provider: Rc<KoshCompletionProvider>,
+
+    // Connections & Introspection
+    pub(crate) profiles: Vec<ConnectionProfile>,
+    pub(crate) active_connection_id: Option<Uuid>,
+    pub(crate) active_table_context: Option<(Uuid, Option<String>, String)>,
+    pub(crate) catalogs: HashMap<Uuid, Arc<CatalogSnapshot>>,
+    pub(crate) table_cache: HashMap<(Uuid, Option<String>, String), CachedTablePage>,
+    pub(crate) loading_tabs: HashSet<Uuid>,
+    pub(crate) connecting_ids: HashSet<Uuid>,
+    pub(crate) expanded_nodes: HashSet<String>,
+    pub(crate) explorer_filter: Entity<InputState>,
+    pub(crate) explorer_scroll: ScrollHandle,
+    pub(crate) explorer_row_positions: Rc<RefCell<HashMap<String, usize>>>,
+    pub(crate) explorer_anim_gen: u64,
+
+    // Query Tabs
+    pub(crate) tabs: Vec<QueryTab>,
+    pub(crate) active_tab_idx: usize,
+    pub(crate) console_tab_scroll: ScrollHandle,
+    pub(crate) tab_anim_gen: u64,
+
+    // Native Docking Area & Dock Panels (react-dockable + DataGrip)
+    pub(crate) dock_area: Entity<DockArea>,
+    pub(crate) dock_panels: HashMap<&'static str, Arc<dyn PanelView>>,
+    pub(crate) last_window_bounds: Option<PersistedWindowBounds>,
+    pub(crate) layout_save_gen: u64,
+
+    // Saved Queries
+    pub(crate) saved_queries: Vec<SavedQuery>,
+    pub(crate) save_query_modal: Option<SaveQueryModalState>,
+
+    // Inspector & DDL (syntax-highlighted + collapsible scopes)
+    pub(crate) inspector_cell: Option<CellInspectorState>,
+    pub(crate) inspector_input: Entity<InputState>,
+    pub(crate) inspector_json_mode: bool,
+    pub(crate) inspector_collapsed_scopes: HashSet<String>,
+    pub(crate) syncing_inspector: bool,
+    pub(crate) ddl_editor: Entity<InputState>,
+    pub(crate) ddl_fold_mode: bool,
+    pub(crate) ddl_collapsed_scopes: HashSet<String>,
+    pub(crate) wrap_fold_lines: bool,
+
+    // Appearance, Fonts & Theme Studio
+    pub(crate) customize_tab: CustomizeTab,
+    pub(crate) expanded_type_style_cat: Option<DataTypeCategory>,
+    pub(crate) fonts_preloaded: bool,
+    pub(crate) available_fonts: Vec<String>,
+    pub(crate) font_filter_input: Entity<InputState>,
+    pub(crate) theme_creator: ThemeCreatorState,
+    pub(crate) ui_font_size_slider: Entity<SliderState>,
+    pub(crate) font_size_slider: Entity<SliderState>,
+    pub(crate) row_height_slider: Entity<SliderState>,
+    pub(crate) radius_slider: Entity<SliderState>,
+    pub(crate) panel_gap_slider: Entity<SliderState>,
+    pub(crate) opacity_slider: Entity<SliderState>,
+    pub(crate) blur_slider: Entity<SliderState>,
+    pub(crate) focus_width_slider: Entity<SliderState>,
+    pub(crate) page_size_slider: Entity<SliderState>,
+    pub(crate) timeout_slider: Entity<SliderState>,
+    pub(crate) history_limit_slider: Entity<SliderState>,
+    pub(crate) ui_scale_slider: Entity<SliderState>,
+    pub(crate) needs_backdrop_sync: bool,
+
+    // Built-in Micro-Tools, Pure-Rust Rhai Console & Diagnostics
+    pub(crate) tools_subtab: ToolsSubTab,
+    pub(crate) tool_input: Entity<InputState>,
+    pub(crate) tool_output: String,
+    pub(crate) tool_format_mode: AutoFormatMode,
+    pub(crate) tool_format_badge: String,
+    pub(crate) tool_format_ok: bool,
+    pub(crate) tool_uuid: String,
+    pub(crate) tool_epoch: String,
+    pub(crate) tool_iso: String,
+    pub(crate) script_console_input: Entity<InputState>,
+    pub(crate) script_output_log: String,
+    pub(crate) ext_create_name_input: Entity<InputState>,
+    pub(crate) ext_install_source_input: Entity<InputState>,
+
+    // Non-macOS fallback menu bar + Search & Modals
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) non_mac_menu_bar: Entity<ui_components::menu::AppMenuBar>,
+    pub(crate) show_search_everywhere: bool,
+    pub(crate) search_mode: SearchMode,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) search_scroll: ScrollHandle,
+    pub(crate) search_selected_idx: usize,
+    pub(crate) cached_workspace_files: Vec<PathBuf>,
+    pub(crate) cached_workspace_files_at: Option<std::time::Instant>,
+    pub(crate) cached_search_results: Vec<SearchCandidate>,
+    pub(crate) show_hidden_connections: bool,
+    pub(crate) hovered_connection_id: Option<Uuid>,
+    pub(crate) show_shortcuts_modal: bool,
+    pub(crate) show_updates_modal: bool,
+    pub(crate) available_release: Option<ReleaseInfo>,
+    pub(crate) post_update_notes_modal: Option<PostUpdateNotes>,
+    pub(crate) crash_report_modal: Option<CrashReport>,
+    pub(crate) connection_modal: Option<ConnectionModalState>,
+    pub(crate) table_designer_modal: Option<TableDesignerModalState>,
+    pub(crate) commit_diff_modal: Option<Vec<String>>,
+    pub(crate) context_menu: Option<WorkspaceContextMenu>,
+    pub(crate) color_picker: Option<ActiveColorPicker>,
+    pub(crate) previous_focus: Option<FocusHandle>,
+
+    // Metrics & History
+    pub(crate) history: Vec<HistoryEntry>,
+    pub(crate) status_notice: String,
+    pub(crate) rss_mb: f64,
+    pub(crate) _subscriptions: Vec<Subscription>,
+}
+
+impl Focusable for KoshWorkspace {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Drop for KoshWorkspace {
+    fn drop(&mut self) {
+        self.diagnostics.clear_running_marker();
+    }
+}
+
+impl KoshWorkspace {
+    pub fn new(
+        manager: Arc<ConnectionManager>,
+        extensions: Arc<ExtensionHost>,
+        diagnostics: Arc<DiagnosticsStore>,
+        updater: Arc<AutoUpdater>,
+        saved_layout: Option<WorkspaceLayoutSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut prefs = extensions.load_preferences();
+        if !ui_assets::BUNDLED_UI_FONTS.contains(&prefs.ui_font_family.as_str())
+            && !ui_assets::BUNDLED_MONO_FONTS.contains(&prefs.ui_font_family.as_str())
+        {
+            prefs.ui_font_family = "IBM Plex Sans".to_string();
+        }
+        if !ui_assets::BUNDLED_MONO_FONTS.contains(&prefs.mono_font_family.as_str()) {
+            prefs.mono_font_family = "Lilex".to_string();
+        }
+        if prefs.ui_scale <= 0.1 {
+            prefs.ui_scale = 1.0;
+        }
+        let keymap = extensions.load_keymap();
+        cx.set_global(GlobalKeymap(keymap.clone()));
+        let theme_spec = extensions.theme_by_id(&prefs.active_theme_id);
+        apply_theme_and_prefs(&theme_spec, &prefs, cx);
+        let theme = ResolvedKoshTheme::from_spec_with_opacity(
+            theme_spec.clone(),
+            prefs.background_opacity,
+        );
+
+        let mut profiles = load_saved_profiles(extensions.config_dir());
+        if profiles.is_empty() {
+            let demo_sqlite_path = extensions.config_dir().join("kosh_sample_playground.sqlite");
+            let mut sqlite_demo =
+                ConnectionProfile::new("Kosh Sample SQLite", EngineKind::Sqlite);
+            sqlite_demo.file_path = Some(demo_sqlite_path.to_string_lossy().to_string());
+            sqlite_demo.database = demo_sqlite_path.to_string_lossy().to_string();
+            sqlite_demo
+                .options
+                .insert("seed_sample".to_string(), "true".to_string());
+
+            let demo_duckdb_path = extensions.config_dir().join("kosh_analytics.duckdb");
+            let mut duck_demo = ConnectionProfile::new("Kosh Analytics DuckDB", EngineKind::DuckDb);
+            duck_demo.file_path = Some(demo_duckdb_path.to_string_lossy().to_string());
+            duck_demo.database = demo_duckdb_path.to_string_lossy().to_string();
+            profiles = vec![sqlite_demo, duck_demo];
+            save_profiles(extensions.config_dir(), &profiles);
+        }
+
+        for drv in extensions.external_drivers() {
+            manager.register_external_driver(drv);
+        }
+
+        let initial_conn_id = profiles
+            .iter()
+            .find(|p| !p.hidden)
+            .or_else(|| profiles.first())
+            .map(|p| p.id);
+        let initial_engine = initial_conn_id
+            .and_then(|id| profiles.iter().find(|p| p.id == id))
+            .map(|p| p.engine.clone())
+            .unwrap_or(EngineKind::Sqlite);
+
+        let completion_snapshot = Arc::new(RwLock::new(CompletionSnapshot {
+            engine: initial_engine.clone(),
+            catalog: None,
+            extra_snippets: extensions.snippets_for_autocomplete(),
+        }));
+        let completion_provider = Rc::new(KoshCompletionProvider::new(completion_snapshot.clone()));
+
+        let (starter_title, starter_query) = starter_tab_for_engine(&initial_engine);
+        let tab1 = Self::build_tab(
+            starter_title,
+            initial_conn_id,
+            initial_engine,
+            starter_query,
+            &theme,
+            &prefs,
+            &completion_provider,
+            window,
+            cx,
+        );
+
+        let explorer_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter objects...")
+                .clean_on_escape()
+        });
+        let inspector_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .code_editor("json")
+                .line_number(true)
+                .default_value("// Select a cell in the Data Grid to inspect, edit, or view FK links.")
+        });
+        let ddl_editor = cx.new(|cx| {
+            InputState::new(window, cx)
+                .code_editor("sql")
+                .line_number(true)
+                .default_value("-- Select any Table, View, or Routine in Explorer to inspect its DDL.")
+        });
+        let script_console_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .code_editor("text")
+                .line_number(true)
+                .default_value(
+                    "// Pure-Rust Rhai Customization Console (100k ops sandbox)\n\
+                     kosh::log(\"Customizing Kosh live in pure Rust!\");\n\
+                     kosh::register_snippet(\"sql\", #{\n  trigger: \"recent_orders\",\n  label: \"recent_orders (Last 25 Orders)\",\n  body: \"SELECT * FROM orders ORDER BY id DESC LIMIT 25;\"\n});\n\
+                     \"Snippets updated!\"\n",
+                )
+        });
+        let font_filter_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter built-in fonts...")
+                .clean_on_escape()
+        });
+        let tool_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .code_editor("json")
+                .line_number(true)
+                .default_value("{\"kosh\":\"fast\",\"rust\":true,\"extensions\":[\"rhai\",\"sdk\"]}")
+        });
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search tables, commands, connections, themes, tools...")
+        });
+        let ext_create_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("New extension name (e.g. Postgres Snippets Pack)")
+        });
+        let ext_install_source_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("GitHub repo URL or local extension folder path...")
+        });
+
+        // Use ONLY Kosh's bundled cross-platform UTF-8 fonts (ignore installed OS fonts).
+        let mut available_fonts: Vec<String> = Vec::new();
+        for f in ui_assets::BUNDLED_UI_FONTS
+            .iter()
+            .chain(ui_assets::BUNDLED_MONO_FONTS.iter())
+        {
+            available_fonts.push((*f).to_string());
+        }
+        let theme_creator = ThemeCreatorState::from_spec(&theme_spec, window, cx);
+
+        let ui_font_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(11.0)
+                .max(18.0)
+                .step(0.5)
+                .default_value(prefs.ui_font_size)
+        });
+        let font_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(10.0)
+                .max(24.0)
+                .step(0.5)
+                .default_value(prefs.editor_font_size)
+        });
+        let row_height_slider = cx.new(|_| {
+            SliderState::new()
+                .min(22.0)
+                .max(44.0)
+                .step(1.0)
+                .default_value(prefs.grid_row_height)
+        });
+        let radius_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(12.0)
+                .step(1.0)
+                .default_value(prefs.border_radius)
+        });
+        let panel_gap_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(12.0)
+                .step(1.0)
+                .default_value(prefs.panel_gap)
+        });
+        let opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1.0)
+                .step(0.02)
+                .default_value(prefs.background_opacity)
+        });
+        let blur_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(64.0)
+                .step(2.0)
+                .default_value(prefs.window_blur_radius.clamp(0.0, 64.0))
+        });
+        let focus_width_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(4.0)
+                .step(0.5)
+                .default_value(prefs.focus_border_width)
+        });
+        let page_size_slider = cx.new(|_| {
+            SliderState::new()
+                .min(50.0)
+                .max(2500.0)
+                .step(50.0)
+                .default_value(prefs.page_size as f32)
+        });
+        let timeout_slider = cx.new(|_| {
+            SliderState::new()
+                .min(5.0)
+                .max(120.0)
+                .step(5.0)
+                .default_value(prefs.query_timeout_secs as f32)
+        });
+        let history_limit_slider = cx.new(|_| {
+            SliderState::new()
+                .min(25.0)
+                .max(1000.0)
+                .step(25.0)
+                .default_value((prefs.max_history_entries.clamp(25, 1000)) as f32)
+        });
+        let ui_scale_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.85)
+                .max(1.5)
+                .step(0.05)
+                .default_value(prefs.ui_scale.clamp(0.85, 1.5))
+        });
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe(&explorer_filter, |_, _, _: &InputEvent, cx| cx.notify()));
+        subs.push(cx.subscribe(&font_filter_input, |_, _, _: &InputEvent, cx| cx.notify()));
+        subs.push(cx.subscribe(&tool_input, |this, ed, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) && this.tool_format_mode == AutoFormatMode::Auto {
+                let raw = ed.read(cx).value().to_string();
+                let probe = auto_format_text(&raw, AutoFormatMode::Auto);
+                this.tool_format_badge = probe.detected_label.to_string();
+                this.tool_format_ok = probe.ok;
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.search_selected_idx = 0;
+                this.search_scroll.set_offset(Point::default());
+                this.refresh_search_results(cx);
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&inspector_input, |this, ed, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change)
+                && !this.syncing_inspector
+                && let Some(cell) = &mut this.inspector_cell
+            {
+                let coord = cell.coord;
+                let txt = ed.read(cx).value().to_string();
+                let is_null_token = txt.trim() == "[NULL]";
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| {
+                        g.set_cell_value_from_inspector(coord, &txt, is_null_token, cx);
+                        cell.raw_value = g.effective_cell_value(coord.row, coord.col);
+                    });
+                }
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&ui_font_size_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.ui_font_size = val.start();
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&font_size_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.editor_font_size = val.start();
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&row_height_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.grid_row_height = val.start();
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&radius_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.border_radius = val.start();
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&panel_gap_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.panel_gap = val.start();
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe_in(&opacity_slider, window, |this, _, ev: &SliderEvent, window, cx| {
+            let SliderEvent::Change(val) = ev;
+            let op = val.start().clamp(0.0, 1.0);
+            this.prefs.background_opacity = op;
+            if op < 0.995 && this.prefs.window_backdrop == "opaque" {
+                this.prefs.window_backdrop = "transparent".to_string();
+            } else if op >= 0.995
+                && this.prefs.window_blur_radius <= 0.5
+                && this.prefs.window_backdrop == "transparent"
+            {
+                this.prefs.window_backdrop = "opaque".to_string();
+            }
+            let _ = window;
+            this.needs_backdrop_sync = true;
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe_in(&blur_slider, window, |this, _, ev: &SliderEvent, window, cx| {
+            let SliderEvent::Change(val) = ev;
+            let blur = val.start().clamp(0.0, 64.0);
+            this.prefs.window_blur_radius = blur;
+            if blur > 0.5 {
+                if this.prefs.window_backdrop == "opaque" {
+                    this.prefs.window_backdrop = "transparent".to_string();
+                }
+                if this.prefs.background_opacity >= 0.98 {
+                    this.prefs.background_opacity = 0.78;
+                    this.opacity_slider
+                        .update(cx, |s, cx| s.set_value(0.78, window, cx));
+                }
+            } else if this.prefs.background_opacity >= 0.995
+                && this.prefs.window_backdrop != "vibrant"
+            {
+                this.prefs.window_backdrop = "opaque".to_string();
+            }
+            this.needs_backdrop_sync = true;
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&focus_width_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.focus_border_width = val.start();
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&page_size_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.page_size = val.start() as usize;
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&timeout_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.query_timeout_secs = val.start() as u64;
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&history_limit_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            let limit = (val.start().round() as usize).clamp(25, 1000);
+            this.prefs.max_history_entries = limit;
+            this.history.truncate(limit);
+            save_history(this.extensions.config_dir(), &this.history, limit);
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&ui_scale_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.ui_scale = val.start().clamp(0.85, 1.5);
+            this.apply_preferences(cx);
+        }));
+
+        // Live-update Theme Studio whenever user edits a hex field
+        for inp in [
+            &theme_creator.bg_base_input,
+            &theme_creator.bg_sidebar_input,
+            &theme_creator.bg_surface_input,
+            &theme_creator.border_input,
+            &theme_creator.accent_input,
+            &theme_creator.text_primary_input,
+            &theme_creator.selection_bg_input,
+            &theme_creator.success_input,
+            &theme_creator.warning_input,
+            &theme_creator.danger_input,
+        ] {
+            subs.push(cx.subscribe(inp, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.preview_theme_creator_live(cx);
+                }
+            }));
+        }
+
+        // Create all dockable panels wired to this workspace
+        let ws_weak = cx.entity().downgrade();
+        let sections = [
+            WorkspaceSection::Explorer,
+            WorkspaceSection::QueryEditor,
+            WorkspaceSection::DataGrid,
+            WorkspaceSection::Plan,
+            WorkspaceSection::SqlDiff,
+            WorkspaceSection::History,
+            WorkspaceSection::Inspector,
+            WorkspaceSection::Ddl,
+            WorkspaceSection::Customize,
+            WorkspaceSection::Tools,
+        ];
+        let mut dock_panels: HashMap<&'static str, Arc<dyn PanelView>> = HashMap::new();
+        for sec in sections {
+            let panel = cx.new(|cx| WorkspaceDockPanel::new(sec, ws_weak.clone(), cx));
+            let reg_panel = panel.clone();
+            ui_components::dock::register_panel(cx, sec.panel_id_name(), move |_, _, _, _, _| {
+                Box::new(reg_panel.clone())
+            });
+            let legacy_name = sec.panel_id_name().replacen("Kosh", "DBSutra", 1);
+            let reg_legacy = panel.clone();
+            ui_components::dock::register_panel(cx, &legacy_name, move |_, _, _, _, _| {
+                Box::new(reg_legacy.clone())
+            });
+            dock_panels.insert(sec.panel_id_name(), Arc::new(panel));
+        }
+
+        let dock_area = cx.new(|cx| {
+            DockArea::new("kosh-main-dock", Some(1), window, cx).panel_style(PanelStyle::TabBar)
+        });
+        let restored_dock = saved_layout
+            .as_ref()
+            .and_then(|s| s.dock_area.clone())
+            .filter(|state| {
+                dock_state_contains_required_panels(
+                    state,
+                    &[WorkspaceSection::QueryEditor.panel_id_name()],
+                )
+            })
+            .and_then(|state| {
+                dock_area
+                    .update(cx, |area, cx| area.load(state, window, cx))
+                    .ok()
+            })
+            .is_some();
+        if !restored_dock {
+            Self::apply_layout_to_dock_area(
+                &dock_area,
+                &dock_panels,
+                &prefs.layout_preset,
+                window,
+                cx,
+            );
+            dock_area.update(cx, |area, cx| {
+                area.focus_panel_by_name(WorkspaceSection::QueryEditor.panel_id_name(), window, cx);
+            });
+        }
+
+        let last_window_bounds = Some(PersistedWindowBounds::from(window.window_bounds()));
+        let ws_close = ws_weak.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = ws_close.update(cx, |this, cx| {
+                this.persist_workspace_layout_now(Some(window), cx);
+            });
+            true
+        });
+        subs.push(cx.subscribe_in(
+            &dock_area,
+            window,
+            |this, _, ev: &ui_components::dock::DockEvent, window, cx| {
+                if matches!(ev, ui_components::dock::DockEvent::LayoutChanged) {
+                    this.schedule_layout_save(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.last_window_bounds = Some(PersistedWindowBounds::from(window.window_bounds()));
+            this.schedule_layout_save(window, cx);
+        }));
+        subs.push(cx.on_app_quit(|this, cx| {
+            this.persist_workspace_layout_now(None, cx);
+            async {}
+        }));
+
+        let saved_queries = load_saved_queries(extensions.config_dir());
+        let initial_probe = {
+            let raw = tool_input.read(cx).value().to_string();
+            auto_format_text(&raw, AutoFormatMode::Auto)
+        };
+
+        let prev_crash = diagnostics.take_previous_crash();
+        let post_update_notes = updater.check_post_update_notes();
+        let auto_check_on_launch = prefs.auto_check_updates;
+
+        let max_history_limit = prefs.max_history_entries;
+        let now = chrono::Utc::now();
+        let mut ws = Self {
+            focus_handle: cx.focus_handle(),
+            manager,
+            extensions: extensions.clone(),
+            diagnostics,
+            updater,
+            prefs,
+            keymap,
+            recording_shortcut_id: None,
+            theme,
+            completion_snapshot,
+            completion_provider,
+            profiles,
+            active_connection_id: initial_conn_id,
+            active_table_context: None,
+            catalogs: load_initial_cached_catalogs(extensions.config_dir(), initial_conn_id),
+            table_cache: HashMap::new(),
+            loading_tabs: HashSet::new(),
+            connecting_ids: HashSet::new(),
+            expanded_nodes: HashSet::new(),
+            explorer_filter,
+            explorer_scroll: ScrollHandle::new(),
+            explorer_row_positions: Rc::new(RefCell::new(HashMap::new())),
+            explorer_anim_gen: 0,
+            tabs: vec![tab1],
+            active_tab_idx: 0,
+            console_tab_scroll: ScrollHandle::new(),
+            tab_anim_gen: 0,
+            dock_area,
+            dock_panels,
+            last_window_bounds,
+            layout_save_gen: 0,
+            saved_queries,
+            save_query_modal: None,
+            inspector_cell: None,
+            inspector_input,
+            inspector_json_mode: false,
+            inspector_collapsed_scopes: HashSet::new(),
+            syncing_inspector: false,
+            ddl_editor,
+            ddl_fold_mode: false,
+            ddl_collapsed_scopes: HashSet::new(),
+            wrap_fold_lines: false,
+            customize_tab: CustomizeTab::Appearance,
+            expanded_type_style_cat: None,
+            fonts_preloaded: false,
+            available_fonts,
+            font_filter_input,
+            theme_creator,
+            ui_font_size_slider,
+            font_size_slider,
+            row_height_slider,
+            radius_slider,
+            panel_gap_slider,
+            opacity_slider,
+            blur_slider,
+            focus_width_slider,
+            page_size_slider,
+            timeout_slider,
+            history_limit_slider,
+            ui_scale_slider,
+            needs_backdrop_sync: true,
+            tools_subtab: ToolsSubTab::MicroTools,
+            tool_input,
+            tool_output: initial_probe.summary,
+            tool_format_mode: AutoFormatMode::Auto,
+            tool_format_badge: initial_probe.detected_label.to_string(),
+            tool_format_ok: initial_probe.ok,
+            tool_uuid: Uuid::new_v4().to_string(),
+            tool_epoch: now.timestamp().to_string(),
+            tool_iso: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            script_console_input,
+            script_output_log: "Pure-Rust Rhai runtime ready (100k ops sandbox).".to_string(),
+            ext_create_name_input,
+            ext_install_source_input,
+            #[cfg(not(target_os = "macos"))]
+            non_mac_menu_bar: ui_components::menu::AppMenuBar::new(window, cx),
+            show_search_everywhere: false,
+            search_mode: SearchMode::Everything,
+            search_input,
+            search_scroll: ScrollHandle::new(),
+            search_selected_idx: 0,
+            cached_workspace_files: Vec::new(),
+            cached_workspace_files_at: None,
+            cached_search_results: Vec::new(),
+            show_hidden_connections: false,
+            hovered_connection_id: None,
+            show_shortcuts_modal: false,
+            show_updates_modal: false,
+            available_release: None,
+            post_update_notes_modal: post_update_notes,
+            crash_report_modal: prev_crash,
+            connection_modal: None,
+            table_designer_modal: None,
+            commit_diff_modal: None,
+            context_menu: None,
+            color_picker: None,
+            previous_focus: None,
+            history: load_history(extensions.config_dir(), max_history_limit),
+            status_notice: "Connecting to Kosh Sample SQLite...".to_string(),
+            rss_mb: read_process_rss_mb(),
+            _subscriptions: subs,
+        };
+
+        ws.expanded_nodes.insert("exp:saved-queries".to_string());
+        if let Some(id) = initial_conn_id {
+            ws.expanded_nodes.insert(format!("conn:{id}"));
+            if ws.prefs.explorer_detailed {
+                ws.expand_default_detailed_nodes(id);
+            }
+            let is_sample_sqlite = ws
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .is_some_and(|p| p.engine == EngineKind::Sqlite && p.name.contains("Sample"));
+            ws.connect_profile(id, is_sample_sqlite, window, cx);
+        }
+
+        if auto_check_on_launch {
+            ws.schedule_background_update_check(window, cx);
+        }
+        if saved_layout.is_none() {
+            ws.schedule_layout_save(window, cx);
+        }
+
+        ws
+    }
+
+    pub(crate) fn apply_layout_to_dock_area(
+        dock_area: &Entity<DockArea>,
+        panels: &HashMap<&'static str, Arc<dyn PanelView>>,
+        preset: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(ex) = panels.get(WorkspaceSection::Explorer.panel_id_name()).cloned() else {
+            return;
+        };
+        let Some(qe) = panels.get(WorkspaceSection::QueryEditor.panel_id_name()).cloned() else {
+            return;
+        };
+        let Some(dg) = panels.get(WorkspaceSection::DataGrid.panel_id_name()).cloned() else {
+            return;
+        };
+        let p = |sec: WorkspaceSection| -> Arc<dyn PanelView> {
+            panels
+                .get(sec.panel_id_name())
+                .cloned()
+                .unwrap_or_else(|| qe.clone())
+        };
+        let _ = (&ex, &dg);
+        dock_area.update(cx, |area, cx| {
+            area.clear_edge_docks(cx);
+            let weak = cx.entity().downgrade();
+            match preset {
+                "vscode-minimal" => {
+                    let center_right = DockItem::v_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::QueryEditor)], &weak, window, cx),
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::DataGrid),
+                                    p(WorkspaceSection::SqlDiff),
+                                    p(WorkspaceSection::Plan),
+                                    p(WorkspaceSection::History),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            )
+                            .size(px(310.0)),
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    let root = DockItem::h_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::Explorer)], &weak, window, cx)
+                                .size(px(250.0)),
+                            center_right,
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    area.set_center(root, window, cx);
+                }
+                "side-by-side" => {
+                    let root = DockItem::h_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::Explorer)], &weak, window, cx)
+                                .size(px(240.0)),
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::QueryEditor),
+                                    p(WorkspaceSection::Ddl),
+                                    p(WorkspaceSection::Tools),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            ),
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::DataGrid),
+                                    p(WorkspaceSection::SqlDiff),
+                                    p(WorkspaceSection::Plan),
+                                    p(WorkspaceSection::History),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            ),
+                            DockItem::tabs(
+                                vec![p(WorkspaceSection::Inspector), p(WorkspaceSection::Customize)],
+                                &weak,
+                                window,
+                                cx,
+                            )
+                            .size(px(310.0)),
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    area.set_center(root, window, cx);
+                }
+                "dba-split" => {
+                    let bottom_split = DockItem::h_split(
+                        vec![
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::DataGrid),
+                                    p(WorkspaceSection::SqlDiff),
+                                    p(WorkspaceSection::Plan),
+                                    p(WorkspaceSection::History),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            ),
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::Inspector),
+                                    p(WorkspaceSection::Ddl),
+                                    p(WorkspaceSection::Customize),
+                                    p(WorkspaceSection::Tools),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            )
+                            .size(px(340.0)),
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    let main_v = DockItem::v_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::QueryEditor)], &weak, window, cx)
+                                .size(px(250.0)),
+                            bottom_split,
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    let root = DockItem::h_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::Explorer)], &weak, window, cx)
+                                .size(px(250.0)),
+                            main_v,
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    area.set_center(root, window, cx);
+                }
+                _ => {
+                    // "datagrip-studio" default: every panel lives in the dockable center Split tree so ALL panels (including Explorer) can be dragged, split, stacked, or re-docked anywhere.
+                    let middle_v = DockItem::v_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::QueryEditor)], &weak, window, cx)
+                                .size(px(270.0)),
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::DataGrid),
+                                    p(WorkspaceSection::Plan),
+                                    p(WorkspaceSection::SqlDiff),
+                                    p(WorkspaceSection::History),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            ),
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    let root = DockItem::h_split(
+                        vec![
+                            DockItem::tabs(vec![p(WorkspaceSection::Explorer)], &weak, window, cx)
+                                .size(px(255.0)),
+                            middle_v,
+                            DockItem::tabs(
+                                vec![
+                                    p(WorkspaceSection::Inspector),
+                                    p(WorkspaceSection::Ddl),
+                                    p(WorkspaceSection::Customize),
+                                    p(WorkspaceSection::Tools),
+                                ],
+                                &weak,
+                                window,
+                                cx,
+                            )
+                            .size(px(330.0)),
+                        ],
+                        &weak,
+                        window,
+                        cx,
+                    );
+                    area.set_center(root, window, cx);
+                }
+            }
+        });
+    }
+
+    pub(crate) fn capture_layout_snapshot(&self, window: Option<&Window>, cx: &App) -> WorkspaceLayoutSnapshot {
+        let window_bounds = window
+            .map(|w| PersistedWindowBounds::from(w.window_bounds()))
+            .or(self.last_window_bounds);
+        let dock_area = Some(self.dock_area.read(cx).dump(cx));
+        WorkspaceLayoutSnapshot {
+            version: crate::workspace_layout_persistence::WORKSPACE_LAYOUT_VERSION,
+            window_bounds,
+            dock_area,
+        }
+    }
+
+    pub(crate) fn persist_workspace_layout_now(&mut self, window: Option<&Window>, cx: &App) {
+        if let Some(w) = window {
+            self.last_window_bounds = Some(PersistedWindowBounds::from(w.window_bounds()));
+        }
+        let snap = self.capture_layout_snapshot(window, cx);
+        let _ = save_workspace_layout(self.extensions.config_dir(), &snap);
+    }
+
+    pub(crate) fn schedule_layout_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout_save_gen = self.layout_save_gen.wrapping_add(1);
+        let gen_token = self.layout_save_gen;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(180))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.layout_save_gen == gen_token {
+                    this.persist_workspace_layout_now(Some(window), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn switch_layout_preset(&mut self, preset: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.layout_preset = preset.to_string();
+        Self::apply_layout_to_dock_area(&self.dock_area, &self.dock_panels, preset, window, cx);
+        self.dock_area.update(cx, |area, cx| {
+            area.focus_panel_by_name(WorkspaceSection::QueryEditor.panel_id_name(), window, cx);
+        });
+        let _ = self.extensions.save_preferences(&self.prefs);
+        self.persist_workspace_layout_now(Some(window), cx);
+        self.status_notice = format!("Workspace layout: {preset}");
+        cx.notify();
+    }
+
+    pub(crate) fn preferred_siblings_for(section: WorkspaceSection) -> &'static [&'static str] {
+        match section {
+            WorkspaceSection::Explorer => const { &[WorkspaceSection::Explorer.panel_id_name()] },
+            WorkspaceSection::QueryEditor => const {
+                &[
+                    WorkspaceSection::QueryEditor.panel_id_name(),
+                    WorkspaceSection::Ddl.panel_id_name(),
+                    WorkspaceSection::Tools.panel_id_name(),
+                ]
+            },
+            WorkspaceSection::DataGrid
+            | WorkspaceSection::SqlDiff
+            | WorkspaceSection::Plan
+            | WorkspaceSection::History => const {
+                &[
+                    WorkspaceSection::DataGrid.panel_id_name(),
+                    WorkspaceSection::SqlDiff.panel_id_name(),
+                    WorkspaceSection::Plan.panel_id_name(),
+                    WorkspaceSection::History.panel_id_name(),
+                ]
+            },
+            WorkspaceSection::Inspector
+            | WorkspaceSection::Ddl
+            | WorkspaceSection::Customize
+            | WorkspaceSection::Tools => const {
+                &[
+                    WorkspaceSection::Inspector.panel_id_name(),
+                    WorkspaceSection::Ddl.panel_id_name(),
+                    WorkspaceSection::Customize.panel_id_name(),
+                    WorkspaceSection::Tools.panel_id_name(),
+                ]
+            },
+        }
+    }
+
+    pub fn reveal_section(&self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {
+        let name = section.panel_id_name();
+        let panel = self.dock_panels.get(name).cloned();
+        let siblings = Self::preferred_siblings_for(section);
+        self.dock_area.update(cx, |area, cx| {
+            if !area.focus_panel_by_name(name, window, cx)
+                && let Some(panel) = panel
+            {
+                area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
+                area.focus_panel_by_name(name, window, cx);
+            }
+        });
+        if matches!(section, WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid)
+            && let Some(h) = self.section_focus_handle(section, cx)
+        {
+            h.focus(window);
+        }
+    }
+
+    pub fn reveal_section_preserving_focus(
+        &self,
+        section: WorkspaceSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = section.panel_id_name();
+        let panel = self.dock_panels.get(name).cloned();
+        let siblings = Self::preferred_siblings_for(section);
+        let prev_focus = window.focused(cx);
+        self.dock_area.update(cx, |area, cx| {
+            if !area.reveal_panel_preserving_focus(name, window, cx)
+                && let Some(panel) = panel
+            {
+                area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
+                area.reveal_panel_preserving_focus(name, window, cx);
+            }
+        });
+        if let Some(prev) = prev_focus {
+            window.focus(&prev);
+        }
+    }
+
+    pub fn section_focus_handle(&self, section: WorkspaceSection, cx: &App) -> Option<FocusHandle> {
+        match section {
+            WorkspaceSection::QueryEditor => {
+                self.tabs.get(self.active_tab_idx).map(|t| t.editor.focus_handle(cx))
+            }
+            WorkspaceSection::DataGrid => {
+                self.tabs.get(self.active_tab_idx).map(|t| t.grid.focus_handle(cx))
+            }
+            WorkspaceSection::Inspector => Some(self.inspector_input.focus_handle(cx)),
+            WorkspaceSection::Ddl => Some(self.ddl_editor.focus_handle(cx)),
+            _ => None,
+        }
+    }
+
+    pub fn panel_dynamic_title(&self, section: WorkspaceSection, cx: &App) -> String {
+        match section {
+            WorkspaceSection::SqlDiff => {
+                let n = self
+                    .tabs
+                    .get(self.active_tab_idx)
+                    .map(|t| t.grid.read(cx).staged_change_count())
+                    .unwrap_or(0);
+                if n > 0 {
+                    format!("SQL Diff ({n})")
+                } else {
+                    "SQL Diff".to_string()
+                }
+            }
+            WorkspaceSection::History => format!("History ({})", self.history.len()),
+            _ => section.title_label().to_string(),
+        }
+    }
+
+}
+
+impl Render for KoshWorkspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_backdrop_sync {
+            self.needs_backdrop_sync = false;
+            sync_window_backdrop(window, &self.prefs);
+        }
+        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
+            let mut region = cx
+                .try_global::<FocusedPanelRegion>()
+                .copied()
+                .unwrap_or_default();
+            if region.overlay_bounds.is_some() {
+                region.overlay_bounds = None;
+                cx.set_global(region);
+            }
+        }
+
+        let theme = self.theme.clone();
+        let active_profile = self
+            .active_connection_id
+            .and_then(|id| self.profiles.iter().find(|p| p.id == id))
+            .cloned();
+
+        let (
+            active_diag,
+            active_diag_ok,
+            active_sel_summary,
+            active_staged_n,
+            active_rows,
+            active_cols,
+            active_latency,
+        ) = if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            let grid = tab.grid.read(cx);
+            (
+                tab.diagnostic.clone(),
+                tab.diagnostic_ok,
+                grid.selection_summary(),
+                grid.staged_change_count(),
+                grid.visible_row_count(),
+                grid.col_count(),
+                grid.result().execution_time_ms,
+            )
+        } else {
+            (String::new(), true, String::new(), 0, 0, 0, 0.0)
+        };
+
+        let chrome_r = cx.theme().panel_radius;
+        let chrome_gap = px(self.prefs.panel_gap.clamp(0.0, 12.0));
+        let bar_rounded = chrome_r > px(0.5);
+        let status_float = bar_rounded || chrome_gap > px(0.0);
+        let status_mx = if chrome_gap > px(0.0) {
+            chrome_gap
+        } else if bar_rounded {
+            px(4.0)
+        } else {
+            px(0.0)
+        };
+        let status_mb = if chrome_gap > px(0.0) {
+            chrome_gap.min(px(6.0))
+        } else if bar_rounded {
+            px(3.0)
+        } else {
+            px(0.0)
+        };
+
+        v_flex()
+            .id("kosh-workspace-root")
+            .key_context("KoshWorkspace")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .text_color(theme.text_primary)
+            .on_action(cx.listener(|this, _: &NewQueryTab, win, cx| this.new_console_tab(win, cx)))
+            .on_action(cx.listener(|this, _: &SaveQuery, win, cx| this.save_active_query(false, win, cx)))
+            .on_action(cx.listener(|this, _: &SaveQueryAs, win, cx| this.save_active_query(true, win, cx)))
+            .on_action(cx.listener(|this, _: &NewConnectionModal, win, cx| {
+                this.open_connection_modal_focused(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTableDesigner, win, cx| {
+                this.open_table_designer_modal_focused(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReloadExtensions, _, cx| {
+                let _ = this.extensions.reload_all();
+                for drv in this.extensions.external_drivers() {
+                    this.manager.register_external_driver(drv);
+                }
+                this.sync_completion_context();
+                this.apply_preferences(cx);
+                this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseActiveQueryTab, win, cx| {
+                if this.tabs.len() > 1 {
+                    this.tabs.remove(this.active_tab_idx);
+                    let next = this.active_tab_idx.min(this.tabs.len() - 1);
+                    this.activate_console_tab(next, true, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FormatActiveSql, win, cx| this.format_active_sql(win, cx)))
+            .on_action(cx.listener(|this, _: &BatchEditSelection, win, cx| {
+                this.reveal_section(WorkspaceSection::DataGrid, win, cx);
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.begin_edit_selection(win, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SetSelectionNull, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.set_selected_cells_null(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionTsv, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.copy_selection_tsv(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionCsv, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.copy_selection_csv(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionJson, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.copy_selection_json(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionMarkdown, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.copy_selection_markdown(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PasteSelectionTsv, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.paste_tsv_into_selection(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StageAddRow, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.stage_add_row(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StageDeleteRows, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.stage_delete_selected_rows(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &UndoStagedGridChange, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.undo_staged(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearchEverywhere, win, cx| {
+                this.open_search_with_mode(SearchMode::Everything, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenQuickOpen, win, cx| {
+                this.open_search_with_mode(SearchMode::QuickOpen, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPanelTabSwitcher, win, cx| {
+                this.open_search_with_mode(SearchMode::PanelTabs, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTabInFocusedPanel, win, cx| {
+                let handled = this
+                    .dock_area
+                    .update(cx, |d, cx| d.switch_tab_in_focused_panel(false, win, cx))
+                    .map(|n| n > 1)
+                    .unwrap_or(false);
+                if !handled && this.tabs.len() > 1 {
+                    let next_ix = (this.active_tab_idx + 1) % this.tabs.len();
+                    this.activate_console_tab(next_ix, true, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevTabInFocusedPanel, win, cx| {
+                let handled = this
+                    .dock_area
+                    .update(cx, |d, cx| d.switch_tab_in_focused_panel(true, win, cx))
+                    .map(|n| n > 1)
+                    .unwrap_or(false);
+                if !handled && this.tabs.len() > 1 {
+                    let next_ix = if this.active_tab_idx == 0 {
+                        this.tabs.len() - 1
+                    } else {
+                        this.active_tab_idx - 1
+                    };
+                    this.activate_console_tab(next_ix, true, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextDockPanel, win, cx| {
+                this.dock_area.update(cx, |d, cx| d.focus_next_panel(false, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevDockPanel, win, cx| {
+                this.dock_area.update(cx, |d, cx| d.focus_next_panel(true, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelLeft, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelRight, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelUp, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelDown, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &RevealExplorer, win, cx| {
+                this.reveal_section(WorkspaceSection::Explorer, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealEditor, win, cx| {
+                this.reveal_section(WorkspaceSection::QueryEditor, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealDataGrid, win, cx| {
+                this.reveal_section(WorkspaceSection::DataGrid, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealInspector, win, cx| {
+                this.reveal_section(WorkspaceSection::Inspector, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealDdl, win, cx| {
+                this.reveal_section(WorkspaceSection::Ddl, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealCustomize, win, cx| {
+                this.reveal_section(WorkspaceSection::Customize, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealTools, win, cx| {
+                this.reveal_section(WorkspaceSection::Tools, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealPlan, win, cx| {
+                this.reveal_section(WorkspaceSection::Plan, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealSqlDiff, win, cx| {
+                this.reveal_section(WorkspaceSection::SqlDiff, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealHistory, win, cx| {
+                this.reveal_section(WorkspaceSection::History, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutDataGripStudio, win, cx| {
+                this.switch_layout_preset("datagrip-studio", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutVsCodeMinimal, win, cx| {
+                this.switch_layout_preset("vscode-minimal", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutSideBySide, win, cx| {
+                this.switch_layout_preset("side-by-side", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutDbaSplit, win, cx| {
+                this.switch_layout_preset("dba-split", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunActiveQuery, win, cx| this.run_active_query(win, cx)))
+            .on_action(cx.listener(|this, _: &ExplainActiveQuery, win, cx| {
+                this.explain_active_query(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CommitStagedChanges, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.request_commit(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DiscardStagedChanges, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.discard_staged(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RefreshActiveCatalog, win, cx| {
+                if let Some(cid) = this.active_connection_id {
+                    this.connect_profile(cid, false, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ui_components::input::Undo, window, cx| {
+                if !this.any_text_input_focused(window, cx)
+                    && let Some(tab) = this.tabs.get(this.active_tab_idx)
+                {
+                    tab.grid.update(cx, |g, cx| g.undo_staged(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeyboardShortcuts, win, cx| {
+                if !this.has_modal_open() {
+                    this.previous_focus = win.focused(cx);
+                }
+                this.show_shortcuts_modal = true;
+                this.focus_handle.focus(win);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ExpandViewerScopes, _, cx| {
+                this.inspector_collapsed_scopes.clear();
+                this.ddl_collapsed_scopes.clear();
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.expand_all_scopes(cx));
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CollapseViewerScopes, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.collapse_all_scopes(cx));
+                }
+                let insp_val = this.inspector_input.read(cx).value().to_string();
+                let (_, insp_scopes) = build_syntax_folded_lines(&insp_val, Some("json"), &HashSet::new());
+                this.inspector_collapsed_scopes = insp_scopes.into_iter().collect();
+                let ddl_val = this.ddl_editor.read(cx).value().to_string();
+                let ddl_hint = {
+                    let trimmed = ddl_val.trim_start();
+                    if trimmed.starts_with("// MongoDB") || trimmed.starts_with('{') {
+                        Some("json")
+                    } else if trimmed.starts_with('#') {
+                        Some("yaml")
+                    } else {
+                        Some("sql")
+                    }
+                };
+                let (_, ddl_scopes) = build_syntax_folded_lines(&ddl_val, ddl_hint, &HashSet::new());
+                this.ddl_collapsed_scopes = ddl_scopes.into_iter().collect();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, win, cx| {
+                this.show_updates_modal = true;
+                this.trigger_update_check(false, win, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ViewReleaseNotes, win, cx| {
+                this.open_release_notes_modal(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDiagnostics, win, cx| {
+                this.tools_subtab = ToolsSubTab::Diagnostics;
+                this.reveal_section(WorkspaceSection::Tools, win, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, win, cx| {
+                this.adjust_ui_zoom(0.05, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, win, cx| {
+                this.adjust_ui_zoom(-0.05, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetZoom, win, cx| {
+                this.prefs.ui_scale = 1.0;
+                this.ui_scale_slider.update(cx, |s, cx| s.set_value(1.0, win, cx));
+                this.apply_preferences(cx);
+                this.status_notice = "UI zoom reset to 100%.".to_string();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.context_menu.is_some() {
+                        this.context_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .font_family(cx.theme().font_family.clone())
+            .text_size(cx.theme().font_size)
+            .on_key_down(cx.listener(Self::handle_workspace_key_down))
+            // 1. Clean Window TitleBar (native menus live in macOS top screen menu bar; non-macOS gets AppMenuBar)
+            .child(
+                TitleBar::new()
+                    .when(bar_rounded, |tb| {
+                        let top_mx = if cfg!(target_os = "macos") {
+                            px(2.0).min(chrome_gap.max(px(2.0)))
+                        } else {
+                            status_mx
+                        };
+                        tb.mx(top_mx)
+                            .rounded(chrome_r)
+                            .border_1()
+                            .border_color(theme.border)
+                    })
+                    .child({
+                    #[allow(unused_mut)]
+                    let mut left_group = h_flex()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_shrink()
+                        .items_center()
+                        .child(
+                            Icon::new(IconName::Kosh)
+                                .size(px(15.0))
+                                .text_color(theme.accent),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(theme.accent)
+                                .child("KOSH"),
+                        );
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        left_group = left_group.child(div().h(px(24.0)).child(self.non_mac_menu_bar.clone()));
+                    }
+                    h_flex()
+                        .w_full()
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            left_group.when_some(active_profile.as_ref(), |h, prof| {
+                                let env_col = hex_hsla(prof.environment.accent_hex());
+                                h.child(
+                                    h_flex()
+                                        .gap_1()
+                                        .max_w(px(180.0))
+                                        .items_center()
+                                        .child(div().w(px(6.0)).h(px(6.0)).rounded(r_pill(cx)).bg(env_col))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .truncate()
+                                                .text_color(theme.text_secondary)
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    prof.name,
+                                                    prof.engine.short_badge()
+                                                )),
+                                        ),
+                                )
+                            }),
+                        )
+                        // Center IDE-native Quick Open / Search Everywhere Trigger
+                        .child(
+                            h_flex()
+                                .id("tb-search-everywhere")
+                                .flex_1()
+                                .min_w(px(140.0))
+                                .max_w(px(360.0))
+                                .h(px(24.0))
+                                .px_2()
+                                .gap_1p5()
+                                .items_center()
+                                .justify_between()
+                                .rounded(r_md(cx))
+                                .bg(theme.bg_base.opacity(0.78))
+                                .border_1()
+                                .border_color(theme.border.opacity(0.9))
+                                .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.85)))
+                                .cursor_pointer()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Search Everywhere (⌘K) · Quick Open (⌘P) · Switch Panels (⇧⌘P)")
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_search_with_mode(SearchMode::Everything, window, cx);
+                                }))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .flex()
+                                                .items_center()
+                                                .text_color(theme.text_muted)
+                                                .child(Icon::new(IconName::Search).size(px(12.5))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(rems(0.82))
+                                                .truncate()
+                                                .text_color(theme.text_muted)
+                                                .child("Search commands, tables, tabs..."),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .h(px(16.0))
+                                        .px_1p5()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(r_xs(cx))
+                                        .bg(theme.text_muted.opacity(0.14))
+                                        .text_size(rems(0.76))
+                                        .line_height(rems(1.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .whitespace_nowrap()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_color(theme.text_secondary)
+                                        .child(shortcut_label(cx, "search_everywhere")),
+                                ),
+                        )
+                        .child({
+                            let btn_sz = adaptive_control_size(&self.prefs);
+                            h_flex()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .items_center()
+                                .child(
+                                    Button::new("tb-new-conn")
+                                        .outline()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Plus)
+                                        .label("DB")
+                                        .tooltip("New Database Connection")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_connection_modal_focused(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("tb-new-console")
+                                        .outline()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Plus)
+                                        .label("Tab")
+                                        .tooltip("New Query Console Tab")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.new_console_tab(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("tb-layout-cycle")
+                                        .ghost()
+                                        .with_size(btn_sz)
+                                        .label(format!("Layout: {}", self.prefs.layout_preset))
+                                        .tooltip("Switch Workspace Layout Preset")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let next = match this.prefs.layout_preset.as_str() {
+                                                "datagrip-studio" => "vscode-minimal",
+                                                "vscode-minimal" => "side-by-side",
+                                                "side-by-side" => "dba-split",
+                                                _ => "datagrip-studio",
+                                            };
+                                            this.switch_layout_preset(next, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("tb-shortcuts")
+                                        .ghost()
+                                        .with_size(btn_sz)
+                                        .label("?")
+                                        .tooltip(format!(
+                                            "Keyboard Shortcuts ({})",
+                                            shortcut_label(cx, "shortcuts_help")
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.show_shortcuts_modal {
+                                                this.close_all_modals(window, cx);
+                                            } else {
+                                                if !this.has_modal_open() {
+                                                    this.previous_focus = window.focused(cx);
+                                                }
+                                                this.show_shortcuts_modal = true;
+                                                this.focus_handle.focus(window);
+                                                cx.notify();
+                                            }
+                                        })),
+                                )
+                        })
+                }),
+            )
+            // 2. Full-Width Drag-and-Drop DockArea Workspace (Every panel including Explorer is dockable)
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(self.dock_area.clone()),
+            )
+            // 3. Clean IDE Status Bar
+            .child(
+                h_flex()
+                    .h(px(25.0))
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .overflow_hidden()
+                    .bg(theme.bg_sidebar)
+                    .when(status_float, |bar| {
+                        bar.mx(status_mx)
+                            .mb(status_mb)
+                            .rounded(chrome_r)
+                            .border_1()
+                            .border_color(theme.border)
+                    })
+                    .when(!status_float, |bar| {
+                        bar.w_full().border_t_1().border_color(theme.border)
+                    })
+                    .text_xs()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2p5()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.text_secondary)
+                                    .child(self.status_notice.clone()),
+                            )
+                            .when(!active_sel_summary.is_empty(), |h| {
+                                h.child(
+                                    div()
+                                        .px_1p5()
+                                        .rounded(r_xs(cx))
+                                        .bg(theme.accent_muted)
+                                        .text_color(theme.selection_border)
+                                        .child(active_sel_summary),
+                                )
+                            })
+                            .when(active_staged_n > 0, |h| {
+                                h.child(
+                                    div()
+                                        .px_1p5()
+                                        .rounded(r_xs(cx))
+                                        .bg(theme.modified_cell_bg)
+                                        .text_color(theme.warning)
+                                        .child(format!("{active_staged_n} staged")),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_2p5()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_color(if active_diag_ok {
+                                        theme.success
+                                    } else {
+                                        theme.warning
+                                    })
+                                    .child(active_diag),
+                            )
+                            .when(active_cols > 0 || active_latency > 0.0, |h| {
+                                let label = if active_cols > 0 {
+                                    format!("{active_rows} rows · {active_cols} cols · {active_latency:.1} ms")
+                                } else {
+                                    format!("{active_latency:.1} ms")
+                                };
+                                h.child(
+                                    div()
+                                        .text_color(theme.text_muted)
+                                        .child(label),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("sb-zoom-pill")
+                                    .cursor_pointer()
+                                    .text_color(theme.text_muted)
+                                    .hover(|s| s.text_color(theme.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.prefs.ui_scale = 1.0;
+                                        this.ui_scale_slider.update(cx, |s, cx| s.set_value(1.0, window, cx));
+                                        this.apply_preferences(cx);
+                                    }))
+                                    .child(format!("Zoom {:.0}%", self.prefs.ui_scale * 100.0)),
+                            )
+                            .child({
+                                let err_n = self.diagnostics.error_count();
+                                let col = if err_n > 0 { theme.danger } else { theme.text_muted };
+                                div()
+                                    .id("sb-diag-pill")
+                                    .cursor_pointer()
+                                    .text_color(col)
+                                    .hover(|s| s.text_color(theme.text_primary))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.tools_subtab = ToolsSubTab::Diagnostics;
+                                        this.reveal_section(WorkspaceSection::Tools, window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child(if err_n == 0 {
+                                        "Diagnostics".to_string()
+                                    } else {
+                                        format!("{err_n} error(s)")
+                                    })
+                            })
+                            .child({
+                                let st = self.updater.status();
+                                let col = match &st {
+                                    UpdateStatus::UpdateAvailable(_) | UpdateStatus::ReadyToRestart { .. } => theme.accent,
+                                    UpdateStatus::Downloading { .. } | UpdateStatus::Verifying { .. } | UpdateStatus::Installing { .. } => theme.warning,
+                                    UpdateStatus::Errored { .. } => theme.danger,
+                                    _ => theme.text_muted,
+                                };
+                                div()
+                                    .id("sb-update-pill")
+                                    .cursor_pointer()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(r_xs(cx))
+                                    .bg(theme.bg_surface)
+                                    .text_color(col)
+                                    .hover(|s| s.bg(theme.bg_elevated))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_updates_modal = true;
+                                        if matches!(this.updater.status(), UpdateStatus::Idle | UpdateStatus::Errored { .. }) {
+                                            this.trigger_update_check(false, window, cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(match st {
+                                        UpdateStatus::Idle => format!("v{}", self.updater.current_version()),
+                                        other => other.short_label(),
+                                    })
+                            })
+                            .child(
+                                div()
+                                    .text_color(theme.text_muted)
+                                    .child(format!("RAM {:.0} MB", self.rss_mb)),
+                            ),
+                    ),
+            )
+            // 4. Overlays / Modals
+            .when(self.show_search_everywhere, |root| {
+                root.child(self.render_search_everywhere_modal(&theme, window, cx))
+            })
+            .when(self.show_shortcuts_modal, |root| {
+                root.child(self.render_shortcuts_modal(&theme, window, cx))
+            })
+            .when(self.show_updates_modal, |root| {
+                root.child(self.render_updates_modal(&theme, cx))
+            })
+            .when_some(self.post_update_notes_modal.clone(), |root, notes| {
+                root.child(self.render_release_notes_modal(&theme, notes, cx))
+            })
+            .when_some(self.crash_report_modal.clone(), |root, report| {
+                root.child(self.render_crash_report_modal(&theme, report, window, cx))
+            })
+            .when(self.connection_modal.is_some(), |root| {
+                root.child(self.render_connection_modal(&theme, window, cx))
+            })
+            .when(self.save_query_modal.is_some(), |root| {
+                root.child(self.render_save_query_modal(&theme, cx))
+            })
+            .when(self.table_designer_modal.is_some(), |root| {
+                root.child(self.render_table_designer_modal(&theme, cx))
+            })
+            .when_some(self.commit_diff_modal.clone(), |root, stmts| {
+                root.child(self.render_commit_diff_modal(&theme, stmts, window, cx))
+            })
+            .when_some(self.context_menu.clone(), |root, cm| {
+                root.child(self.render_workspace_context_menu(cm, &theme, window, cx))
+            })
+            .when(self.color_picker.is_some(), |root| {
+                root.child(self.render_color_picker_popover(&theme, window, cx))
+            })
+    }
+}
+

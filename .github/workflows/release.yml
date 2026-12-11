@@ -101,7 +101,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --target ${{ matrix.target }} -p kosh-app
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
       - name: Build Windows MSI, NSIS Setup, and Portable Zip
@@ -177,7 +177,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils
-      - run: cargo build --release --locked -p kosh-app
+      - run: cargo build --release --locked -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
       - run: cargo install cargo-deb cargo-generate-rpm --locked
@@ -188,11 +188,11 @@ jobs:
         run: |
           mkdir -p dist/linux
           DEB_VER="${KOSH_VERSION//-/\~}"
-          cargo deb -p kosh-app --no-build --deb-version "$DEB_VER"
+          cargo deb -p desktop-application --no-build --deb-version "$DEB_VER"
           DEB_SRC="$(ls target/debian/*.deb | head -n 1)"
           cp "$DEB_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.deb_arch }}.deb"
 
-          cargo generate-rpm -p crates/kosh-app
+          cargo generate-rpm -p crates/desktop-application
           RPM_SRC="$(ls target/generate-rpm/*.rpm | head -n 1)"
           cp "$RPM_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
 

@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/ui/assets",
-    "crates/ui/core",
-    "crates/kosh-core",
-    "crates/kosh-driver-sdk",
-    "crates/kosh-drivers",
-    "crates/kosh-extensions",
-    "crates/kosh-app",
+    "crates/user-interface/assets",
+    "crates/user-interface/components",
+    "crates/database-domain",
+    "crates/driver-plugin-sdk",
+    "crates/database-drivers",
+    "crates/extension-runtime",
+    "crates/desktop-application",
 ]
 
 [workspace.package]
@@ -60,8 +60,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
-kosh-ui = { path = "crates/ui/core" }
-kosh-ui-assets = { path = "crates/ui/assets" }
+ui-components = { path = "crates/user-interface/components" }
+ui-assets = { path = "crates/user-interface/assets" }
 webpki-roots = "1"
 
 # Database drivers (all using rustls/bundled native code so cross-platform builds need no external OpenSSL)

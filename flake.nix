@@ -28,7 +28,7 @@
           version = "0.2.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [ "-p" "kosh-app" ];
+          cargoBuildFlags = [ "-p" "desktop-application" ];
 
           nativeBuildInputs = with pkgs; [
             cmake

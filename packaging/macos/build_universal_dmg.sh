@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/macos"
 APP_BUNDLE="$DIST_DIR/Kosh.app"
-VERSION="${KOSH_VERSION:-0.2.0-beta.5}"
+VERSION="${KOSH_VERSION:-0.2.0-beta.6}"
 MODE="${1:-universal}" # pass "native" for host arch only, or "universal" for lipo fat binary
 
 mkdir -p "$DIST_DIR"
@@ -15,9 +15,9 @@ mkdir -p "$DIST_DIR"
 if [[ "$MODE" == "universal" ]]; then
     echo "==> Building Kosh for Apple Silicon (aarch64-apple-darwin)..."
     rustup target add aarch64-apple-darwin x86_64-apple-darwin || true
-    MACOSX_DEPLOYMENT_TARGET=11.0 KOSH_VERSION="$VERSION" cargo build --release --target aarch64-apple-darwin -p kosh-app
+    MACOSX_DEPLOYMENT_TARGET=11.0 KOSH_VERSION="$VERSION" cargo build --release --target aarch64-apple-darwin -p desktop-application
     echo "==> Building Kosh for Intel (x86_64-apple-darwin)..."
-    MACOSX_DEPLOYMENT_TARGET=11.0 KOSH_VERSION="$VERSION" cargo build --release --target x86_64-apple-darwin -p kosh-app
+    MACOSX_DEPLOYMENT_TARGET=11.0 KOSH_VERSION="$VERSION" cargo build --release --target x86_64-apple-darwin -p desktop-application
     mkdir -p "$APP_BUNDLE/Contents/MacOS"
     lipo -create \
         "$ROOT_DIR/target/aarch64-apple-darwin/release/kosh" \
@@ -25,7 +25,7 @@ if [[ "$MODE" == "universal" ]]; then
         -output "$APP_BUNDLE/Contents/MacOS/kosh"
 else
     echo "==> Building Kosh for host architecture..."
-    KOSH_VERSION="$VERSION" cargo build --release -p kosh-app
+    KOSH_VERSION="$VERSION" cargo build --release -p desktop-application
     mkdir -p "$APP_BUNDLE/Contents/MacOS"
     cp "$ROOT_DIR/target/release/kosh" "$APP_BUNDLE/Contents/MacOS/kosh"
 fi

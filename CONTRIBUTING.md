@@ -19,17 +19,17 @@ cargo test --workspace
 cargo check --workspace --all-targets
 
 # Launch the desktop application
-cargo run -p kosh-app
+cargo run -p desktop-application
 ```
 
 ## Workspace Layout
 
-- `crates/kosh-core`: Core value types, virtual grid model, selection ranges, staged SQL mutation engine, DDL builder, and SQL intelligence.
-- `crates/kosh-drivers`: Native async database drivers (`rustls` TLS) and connection manager.
-- `crates/kosh-driver-sdk`: JSON-RPC 2.0 out-of-process external driver SDK.
-- `crates/kosh-extensions`: Rhai extension sandbox, keymaps, theme specs, and user preferences.
-- `crates/ui`: Customized GPUI widget library (`kosh-ui`) and bundled SVG/font assets (`kosh-ui-assets`).
-- `crates/kosh-app`: Desktop application entrypoint, dockable panels, data grid, structured viewer, and modals.
+- `crates/database-domain`: Core value types, virtual grid model, selection ranges, staged SQL mutation engine, DDL builder, and SQL intelligence.
+- `crates/database-drivers`: Native async database drivers (`rustls` TLS) and connection manager.
+- `crates/driver-plugin-sdk`: JSON-RPC 2.0 out-of-process external driver SDK.
+- `crates/extension-runtime`: Rhai extension sandbox, keymaps, theme specs, and user preferences.
+- `crates/ui`: Customized GPUI widget library (`ui-components`) and bundled SVG/font assets (`ui-assets`).
+- `crates/desktop-application`: Desktop application entrypoint, dockable panels, data grid, structured viewer, and modals.
 
 ## Pull Request Checklist
 

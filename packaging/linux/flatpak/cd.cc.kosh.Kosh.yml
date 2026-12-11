@@ -22,7 +22,7 @@ modules:
       env:
         CARGO_HOME: /run/build/kosh/cargo
     build-commands:
-      - cargo build --release --offline -p kosh-app
+      - cargo build --release --offline -p desktop-application
       - install -Dm755 target/release/kosh /app/bin/kosh
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop /app/share/applications/cd.cc.kosh.Kosh.desktop
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml /app/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml

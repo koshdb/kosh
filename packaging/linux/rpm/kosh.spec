@@ -20,7 +20,7 @@ ClickHouse, and SQL Server, with Lua customization and external driver plugins.
 %autosetup
 
 %build
-cargo build --release --locked -p kosh-app
+cargo build --release --locked -p desktop-application
 
 %install
 install -Dm755 target/release/kosh %{buildroot}%{_bindir}/kosh
