@@ -76,8 +76,8 @@ pub struct DataGridView {
     editor_kind: CellEditorKind,
     active_cell_bounds: Option<Bounds<Pixels>>,
     editing_cell_bounds: Option<Bounds<Pixels>>,
-    calendar_state: Entity<CalendarState>,
-    time_state: Entity<TimePickerState>,
+    calendar_state: Option<Entity<CalendarState>>,
+    time_state: Option<Entity<TimePickerState>>,
 
     // Right-click context menu & JSON/Text viewer modes
     context_menu: Option<GridContextMenu>,
@@ -113,9 +113,6 @@ impl DataGridView {
                 .placeholder("Filter rows...")
                 .clean_on_escape()
         });
-        let calendar_state = cx.new(|cx| CalendarState::new(window, cx));
-        let time_state = cx.new(|cx| TimePickerState::new(cx).show_seconds(true));
-
         let sub_enter = cx.subscribe_in(&edit_input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::PressEnter { .. } => this.apply_inline_edit(window, cx),
@@ -130,26 +127,6 @@ impl DataGridView {
                 cx.notify();
             }
         });
-
-        let sub_cal = cx.subscribe_in(
-            &calendar_state,
-            window,
-            |this, _, ev: &CalendarEvent, window, cx| {
-                if let CalendarEvent::Selected(Date::Single(Some(date))) = ev {
-                    let next = match this.editor_kind {
-                        CellEditorKind::DateTime => {
-                            let tm = this.time_state.read(cx).value().format_24h_hms();
-                            format!("{} {tm}", date.format("%Y-%m-%d"))
-                        }
-                        _ => date.format("%Y-%m-%d").to_string(),
-                    };
-                    this.edit_input.update(cx, |input, cx| {
-                        input.set_value(next, window, cx);
-                    });
-                    cx.notify();
-                }
-            },
-        );
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -184,8 +161,8 @@ impl DataGridView {
             editor_kind: CellEditorKind::Text,
             active_cell_bounds: None,
             editing_cell_bounds: None,
-            calendar_state,
-            time_state,
+            calendar_state: None,
+            time_state: None,
             context_menu: None,
             view_mode: ResultViewMode::Table,
             loading_status: None,
@@ -194,8 +171,50 @@ impl DataGridView {
             cached_viewer_lines: Vec::new(),
             cached_viewer_scopes: Vec::new(),
             theme: metrics.theme,
-            _subs: vec![sub_enter, sub_filter, sub_cal],
+            _subs: vec![sub_enter, sub_filter],
         }
+    }
+
+    fn ensure_calendar_state(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<CalendarState> {
+        if let Some(cal) = &self.calendar_state {
+            return cal.clone();
+        }
+        let cal = cx.new(|cx| CalendarState::new(window, cx));
+        let sub = cx.subscribe_in(&cal, window, |this, _, ev: &CalendarEvent, window, cx| {
+            if let CalendarEvent::Selected(Date::Single(Some(date))) = ev {
+                let next = match this.editor_kind {
+                    CellEditorKind::DateTime => {
+                        let tm = this
+                            .time_state
+                            .as_ref()
+                            .map(|tp| tp.read(cx).value().format_24h_hms())
+                            .unwrap_or_else(|| "00:00:00".to_string());
+                        format!("{} {tm}", date.format("%Y-%m-%d"))
+                    }
+                    _ => date.format("%Y-%m-%d").to_string(),
+                };
+                this.edit_input.update(cx, |input, cx| {
+                    input.set_value(next, window, cx);
+                });
+                cx.notify();
+            }
+        });
+        self._subs.push(sub);
+        self.calendar_state = Some(cal.clone());
+        cal
+    }
+
+    fn ensure_time_state(&mut self, cx: &mut Context<Self>) -> Entity<TimePickerState> {
+        if let Some(tp) = &self.time_state {
+            return tp.clone();
+        }
+        let tp = cx.new(|cx| TimePickerState::new(cx).show_seconds(true));
+        self.time_state = Some(tp.clone());
+        tp
     }
 
     pub fn set_theme_and_metrics(&mut self, metrics: GridMetricsConfig, cx: &mut Context<Self>) {
@@ -237,6 +256,10 @@ impl DataGridView {
             .base_handle
             .set_offset(point(px(0.0), px(0.0)));
         self.sort_col = None;
+        if self.view_mode == ResultViewMode::Table {
+            self.cached_viewer_lines = Vec::new();
+            self.cached_viewer_scopes = Vec::new();
+        }
         self.rebuild_display_rows(cx);
         cx.notify();
     }
@@ -373,7 +396,12 @@ impl DataGridView {
     pub fn set_view_mode(&mut self, mode: ResultViewMode, cx: &mut Context<Self>) {
         if self.view_mode != mode {
             self.view_mode = mode;
-            self.rebuild_viewer_lines();
+            if mode == ResultViewMode::Table {
+                self.cached_viewer_lines = Vec::new();
+                self.cached_viewer_scopes = Vec::new();
+            } else {
+                self.rebuild_viewer_lines();
+            }
             cx.notify();
         }
     }
@@ -661,7 +689,8 @@ impl DataGridView {
             let date_slice = raw_val.split(['T', ' ']).next().unwrap_or("").trim();
             let parsed_date = NaiveDate::parse_from_str(date_slice, "%Y-%m-%d")
                 .unwrap_or_else(|_| chrono::Local::now().naive_local().date());
-            self.calendar_state.update(cx, |cal, cx| {
+            let cal_ent = self.ensure_calendar_state(window, cx);
+            cal_ent.update(cx, |cal, cx| {
                 cal.set_date(parsed_date, window, cx);
             });
         }
@@ -671,7 +700,8 @@ impl DataGridView {
             } else {
                 TimeValue::parse_loose(&raw_val)
             };
-            self.time_state.update(cx, |tp, cx| {
+            let tp_ent = self.ensure_time_state(cx);
+            tp_ent.update(cx, |tp, cx| {
                 tp.set_value(tv, cx);
             });
         }
@@ -1858,59 +1888,63 @@ impl DataGridView {
             );
 
         let body: Option<gpui::AnyElement> = match &self.editor_kind {
-            CellEditorKind::Date => Some(
+            CellEditorKind::Date => self.calendar_state.as_ref().map(|cal| {
                 v_flex()
                     .gap_2()
-                    .child(Calendar::new(&self.calendar_state).with_size(Size::Small))
-                    .into_any_element(),
-            ),
+                    .child(Calendar::new(cal).with_size(Size::Small))
+                    .into_any_element()
+            }),
 
-            CellEditorKind::Time => {
+            CellEditorKind::Time => self.time_state.as_ref().map(|tp| {
                 let cal_input = self.edit_input.clone();
-                Some(
-                    v_flex()
-                        .gap_2()
-                        .child(
-                            TimePickerPanel::new("cell-time-only", self.time_state.clone())
-                                .on_change(move |tv, window, cx| {
-                                    let formatted = tv.format_24h_hms();
-                                    cal_input.update(cx, |inp, cx| {
-                                        inp.set_value(formatted, window, cx);
-                                    });
-                                }),
-                        )
-                        .into_any_element(),
-                )
-            }
+                v_flex()
+                    .gap_2()
+                    .child(
+                        TimePickerPanel::new("cell-time-only", tp.clone()).on_change(
+                            move |tv, window, cx| {
+                                let formatted = tv.format_24h_hms();
+                                cal_input.update(cx, |inp, cx| {
+                                    inp.set_value(formatted, window, cx);
+                                });
+                            },
+                        ),
+                    )
+                    .into_any_element()
+            }),
 
             CellEditorKind::DateTime => {
-                let cal_state = self.calendar_state.clone();
-                let edit_input = self.edit_input.clone();
-                Some(
-                    h_flex()
-                        .items_start()
-                        .gap_2p5()
-                        .child(Calendar::new(&self.calendar_state).with_size(Size::Small))
-                        .child(
-                            TimePickerPanel::new("cell-datetime-tp", self.time_state.clone())
-                                .on_change(move |tv, window, cx| {
-                                    let d_str = cal_state
-                                        .read(cx)
-                                        .date()
-                                        .start()
-                                        .unwrap_or_else(|| {
-                                            chrono::Local::now().naive_local().date()
-                                        })
-                                        .format("%Y-%m-%d")
-                                        .to_string();
-                                    let full = format!("{d_str} {}", tv.format_24h_hms());
-                                    edit_input.update(cx, |inp, cx| {
-                                        inp.set_value(full, window, cx);
-                                    });
-                                }),
-                        )
-                        .into_any_element(),
-                )
+                if let (Some(cal), Some(tp)) = (&self.calendar_state, &self.time_state) {
+                    let cal_state = cal.clone();
+                    let edit_input = self.edit_input.clone();
+                    Some(
+                        h_flex()
+                            .items_start()
+                            .gap_2p5()
+                            .child(Calendar::new(cal).with_size(Size::Small))
+                            .child(
+                                TimePickerPanel::new("cell-datetime-tp", tp.clone()).on_change(
+                                    move |tv, window, cx| {
+                                        let d_str = cal_state
+                                            .read(cx)
+                                            .date()
+                                            .start()
+                                            .unwrap_or_else(|| {
+                                                chrono::Local::now().naive_local().date()
+                                            })
+                                            .format("%Y-%m-%d")
+                                            .to_string();
+                                        let full = format!("{d_str} {}", tv.format_24h_hms());
+                                        edit_input.update(cx, |inp, cx| {
+                                            inp.set_value(full, window, cx);
+                                        });
+                                    },
+                                ),
+                            )
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                }
             }
 
             CellEditorKind::Boolean => {
@@ -2882,10 +2916,28 @@ impl Render for DataGridView {
                     )
                     .child("#");
 
-                let col_header_elems: Vec<gpui::AnyElement> = (0..col_count)
-                    .map(|c| {
+                let vp_w = self
+                    .table_viewport_bounds
+                    .map(|b| f32::from(b.size.width))
+                    .unwrap_or(2800.0);
+                let scroll_x = -f32::from(hx).min(0.0);
+                let (h_vis_start, h_vis_end, h_left_sp, h_right_sp) =
+                    visible_col_window(&col_widths, scroll_x, vp_w);
+
+                let mut col_header_elems: Vec<gpui::AnyElement> =
+                    Vec::with_capacity(h_vis_end.saturating_sub(h_vis_start) + 2);
+                if h_left_sp > 0.0 {
+                    col_header_elems.push(
+                        div()
+                            .w(px(h_left_sp))
+                            .h_full()
+                            .flex_none()
+                            .into_any_element(),
+                    );
+                }
+                for (c, meta) in columns.iter().enumerate().take(h_vis_end).skip(h_vis_start) {
+                    col_header_elems.push({
                         let w = col_widths.get(c).copied().unwrap_or(140.0);
-                        let meta = &columns[c];
                         let is_fk = meta.is_foreign_key || self.fk_for_column(c).is_some();
                         let sort_asc = match self.sort_col {
                             Some((sc, asc)) if sc == c => Some(asc),
@@ -3042,8 +3094,17 @@ impl Render for DataGridView {
                                     ),
                             )
                             .into_any_element()
-                    })
-                    .collect();
+                    });
+                }
+                if h_right_sp > 0.0 {
+                    col_header_elems.push(
+                        div()
+                            .w(px(h_right_sp))
+                            .h_full()
+                            .flex_none()
+                            .into_any_element(),
+                    );
+                }
 
                 let header_h = if self.show_column_types {
                     self.header_height.max(HEADER_HEIGHT)
@@ -3113,6 +3174,12 @@ impl Render for DataGridView {
                         let existing_rows = view.result.grid.row_count;
                         let row_pinned = view.pin_serial_column;
                         let row_hx = view.scroll_handle.0.borrow().base_handle.offset().x;
+                        let row_vp_w = view
+                            .table_viewport_bounds
+                            .map(|b| f32::from(b.size.width))
+                            .unwrap_or(2800.0);
+                        let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
+                            visible_col_window(&view.col_widths, -f32::from(row_hx).min(0.0), row_vp_w);
                         let mut rendered = Vec::with_capacity(range.len());
 
                         for vis_r in range {
@@ -3242,7 +3309,10 @@ impl Render for DataGridView {
                                     row.child(div().w(px(GUTTER_WIDTH)).h_full().flex_none())
                                 })
                                 .when(!row_pinned, |row| row.children(row_gutter_opt.take()))
-                                .children((0..col_count).map(|c| {
+                                .when(r_left_sp > 0.0, |row| {
+                                    row.child(div().w(px(r_left_sp)).h_full().flex_none())
+                                })
+                                .children((r_vis_start..r_vis_end).map(|c| {
                                     let w = view.col_widths.get(c).copied().unwrap_or(140.0);
                                     let coord = CellCoord::new(r, c);
                                     let is_selected = view.selection.is_cell_selected(coord);
@@ -3554,6 +3624,9 @@ impl Render for DataGridView {
                                         })
                                         .into_any_element()
                                 }))
+                                .when(r_right_sp > 0.0, |row| {
+                                    row.child(div().w(px(r_right_sp)).h_full().flex_none())
+                                })
                                 .when(row_pinned, |row| {
                                     row.children(
                                         row_gutter_opt
@@ -3884,5 +3957,25 @@ mod tests {
         sel.extend_cell_range(CellCoord::new(2, 2));
         let rows = [vec![Value::I64(10), Value::Text("a".into()), Value::I64(99)]];
         let _ = (sel, rows);
+    }
+
+    #[test]
+    fn visible_col_window_preserves_total_width_and_virtualizes_wide_tables() {
+        let widths = vec![140.0; 200];
+        let total_w: f32 = widths.iter().sum();
+
+        let (s0, e0, l0, r0) = visible_col_window(&widths, 0.0, 900.0);
+        assert_eq!(s0, 0);
+        assert!(e0 < 20, "expected <20 visible cols at left edge, got {e0}");
+        let vis0: f32 = widths[s0..e0].iter().sum();
+        assert!((l0 + vis0 + r0 - total_w).abs() < 0.01);
+
+        let (sm, em, lm, rm) = visible_col_window(&widths, 14_000.0, 900.0);
+        assert!(sm > 80 && em < 130);
+        let vis_m: f32 = widths[sm..em].iter().sum();
+        assert!((lm + vis_m + rm - total_w).abs() < 0.01);
+
+        let (sz, ez, lz, rz) = visible_col_window(&[], 0.0, 900.0);
+        assert_eq!((sz, ez, lz, rz), (0, 0, 0.0, 0.0));
     }
 }

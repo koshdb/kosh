@@ -2058,7 +2058,7 @@ impl KoshWorkspace {
         &self,
         theme: &ResolvedKoshTheme,
         report: CrashReport,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let md_preview = format_crash_report_markdown(&report);
@@ -2107,19 +2107,96 @@ impl KoshWorkspace {
                         .child("Passwords, connection tokens, and credentials are scrubbed automatically. Submit or copy this trace so we can fix it immediately."),
                 )
                 .child(
-                    div()
+                    v_flex()
                         .id("crash-report-scroll")
-                        .max_h(px(300.0))
+                        .max_h(px(320.0))
                         .overflow_scrollbar()
                         .p_2p5()
+                        .gap_2()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
                         .border_color(theme.border)
                         .child(
-                            TextView::markdown("crash-report-md", md_preview, window, cx)
-                                .selectable(true),
-                        ),
+                            v_flex()
+                                .gap_1()
+                                .text_xs()
+                                .children([
+                                    ("Incident ID", report.incident_id.clone()),
+                                    ("App Version", format!("{} ({} / {})", report.app_version, report.os, report.arch)),
+                                    ("Location", report.panic_location.clone()),
+                                    ("Active Engine", report.active_engine.clone().unwrap_or_else(|| "None".to_string())),
+                                    ("Timestamp (UTC)", report.timestamp_utc.clone()),
+                                ].into_iter().map(|(k, v)| {
+                                    h_flex()
+                                        .gap_2()
+                                        .items_baseline()
+                                        .child(
+                                            div()
+                                                .w(px(110.0))
+                                                .flex_none()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(theme.text_muted)
+                                                .child(k),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_color(theme.text_primary)
+                                                .child(v),
+                                        )
+                                }))
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .p_2()
+                                .rounded(r_sm(cx))
+                                .bg(theme.deleted_row_bg)
+                                .border_1()
+                                .border_color(theme.danger.opacity(0.45))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(theme.danger)
+                                        .child("Error Message"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_color(theme.text_primary)
+                                        .child(report.message.clone()),
+                                ),
+                        )
+                        .when(!report.backtrace.is_empty(), |col| {
+                            col.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_secondary)
+                                            .child("Stack Trace"),
+                                    )
+                                    .child(
+                                        div()
+                                            .p_2()
+                                            .rounded(r_sm(cx))
+                                            .bg(theme.bg_surface)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .font_family(cx.theme().mono_font_family.clone())
+                                            .text_size(rems(0.75))
+                                            .text_color(theme.text_secondary)
+                                            .child(report.backtrace.clone()),
+                                    ),
+                            )
+                        }),
                 )
                 .child(
                     h_flex()

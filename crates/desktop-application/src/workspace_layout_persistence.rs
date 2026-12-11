@@ -32,8 +32,8 @@ impl Default for PersistedWindowBounds {
             mode: WindowBoundsMode::Windowed,
             x: 80.0,
             y: 60.0,
-            width: 1420.0,
-            height: 900.0,
+            width: 1240.0,
+            height: 760.0,
         }
     }
 }
@@ -104,7 +104,8 @@ pub fn resolve_initial_window_bounds(
             && b.width >= 320.0
             && b.height >= 240.0
     }) else {
-        let default_b = Bounds::centered(None, size(px(1420.0), px(900.0)), cx);
+        let def = PersistedWindowBounds::default();
+        let default_b = Bounds::centered(None, size(px(def.width), px(def.height)), cx);
         return WindowBounds::Windowed(default_b);
     };
 

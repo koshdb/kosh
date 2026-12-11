@@ -534,6 +534,8 @@ impl KoshWorkspace {
             cx.background_executor()
                 .timer(Duration::from_secs(2))
                 .await;
+            // Release startup font-discovery, shader-compile, and initial schema-load allocator pages.
+            super::persistence_helpers::trim_allocator_caches();
             let upd = updater.clone();
             let res = run_on_tokio(manager.runtime(), async move {
                 upd.check_for_updates(include_beta).await
@@ -566,6 +568,8 @@ impl KoshWorkspace {
                         cx,
                     );
                 }
+                super::persistence_helpers::trim_allocator_caches();
+                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
                 cx.notify();
             });
         })
@@ -641,6 +645,8 @@ impl KoshWorkspace {
                         }
                     }
                 }
+                super::persistence_helpers::trim_allocator_caches();
+                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
                 cx.notify();
             });
         })
@@ -717,6 +723,8 @@ impl KoshWorkspace {
                         this.status_notice = format!("Update failed: {msg}");
                     }
                 }
+                super::persistence_helpers::trim_allocator_caches();
+                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
                 cx.notify();
             });
         })
@@ -830,6 +838,8 @@ impl KoshWorkspace {
                         this.status_notice = format!("Extension install failed: {msg}");
                     }
                 }
+                super::persistence_helpers::trim_allocator_caches();
+                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
                 cx.notify();
             });
         })
@@ -839,7 +849,7 @@ impl KoshWorkspace {
     pub(super) fn render_diagnostics_subtab(
         &self,
         theme: &ResolvedKoshTheme,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let events = self.diagnostics.recent_events();
@@ -1021,16 +1031,27 @@ impl KoshWorkspace {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(
-                                        TextView::markdown(
-                                            SharedString::from(format!("diag-ev-{ev_ix}")),
-                                            ev.summary.clone(),
-                                            window,
-                                            cx,
-                                        )
-                                        .selectable(true),
-                                    ),
-                            ),
+                                    .text_xs()
+                                    .text_color(theme.text_primary)
+                                    .child(ev.summary.clone()),
+                            )
+                            .child({
+                                let summary_cp = ev.summary.clone();
+                                Button::new(SharedString::from(format!("diag-cp-{ev_ix}")))
+                                    .ghost()
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .icon(IconName::Copy)
+                                    .tooltip("Copy event text")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            summary_cp.clone(),
+                                        ));
+                                        this.status_notice =
+                                            "Copied diagnostic event to clipboard.".to_string();
+                                        cx.notify();
+                                    }))
+                            }),
                     )
                     .child(
                         div()

@@ -97,6 +97,7 @@ impl KoshWorkspace {
                         let arc_cat = Arc::new(catalog);
                         this.catalogs.insert(profile_id, arc_cat.clone());
                         save_single_cached_catalog(this.extensions.config_dir(), profile_id, &arc_cat);
+                        this.prune_idle_catalogs();
                         if let Some(db) = arc_cat.databases.first() {
                             this.expanded_nodes.insert(format!("db:{profile_id}:{}", db.name));
                             if let Some(sc) = db.schemas.first() {
@@ -108,6 +109,7 @@ impl KoshWorkspace {
                             this.expand_default_detailed_nodes(profile_id);
                         }
                         this.sync_completion_context();
+                        trim_allocator_caches();
                         this.rss_mb = read_process_rss_mb();
                         this.status_notice = format!(
                             "Connected: {} ({} {})",
@@ -358,6 +360,36 @@ impl KoshWorkspace {
         }
         self.status_notice = format!("Removed connection \"{}\" and purged credentials.", removed.name);
         cx.notify();
+    }
+
+    /// Evict disconnected/unexpanded catalog snapshots when more than 4 idle catalogs
+    /// are loaded in memory, keeping active, connected, and tab-referenced catalogs hot.
+    pub(super) fn prune_idle_catalogs(&mut self) {
+        const MAX_IDLE_CATALOGS: usize = 4;
+        if self.catalogs.len() <= MAX_IDLE_CATALOGS {
+            return;
+        }
+        let tab_conns: std::collections::HashSet<Uuid> =
+            self.tabs.iter().filter_map(|t| t.connection_id).collect();
+        let evictable: Vec<Uuid> = self
+            .catalogs
+            .keys()
+            .copied()
+            .filter(|cid| {
+                Some(*cid) != self.active_connection_id
+                    && !self.manager.is_connected(*cid)
+                    && !tab_conns.contains(cid)
+                    && !self.expanded_nodes.contains(&format!("conn:{cid}"))
+            })
+            .collect();
+        let mut excess = self.catalogs.len().saturating_sub(MAX_IDLE_CATALOGS);
+        for cid in evictable {
+            if excess == 0 {
+                break;
+            }
+            self.catalogs.remove(&cid);
+            excess -= 1;
+        }
     }
 
 }

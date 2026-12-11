@@ -586,6 +586,9 @@ impl KoshWorkspace {
         self.show_console_info_popover = false;
         self.color_picker = None;
         self.recording_shortcut_id = None;
+        self.cached_search_results = Vec::new();
+        self.prune_idle_catalogs();
+        super::persistence_helpers::trim_allocator_caches();
         if let Some(prev) = self.previous_focus.take() {
             prev.focus(window);
         } else if let Some(tab) = self.tabs.get(self.active_tab_idx) {
