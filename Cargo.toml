@@ -49,7 +49,7 @@ smallvec = "1"
 smol = "2"
 sqlparser = "0.64"
 sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
-sysinfo = "0.38"
+sysinfo = "0.40"
 tar = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "time", "sync", "macros", "process"] }
