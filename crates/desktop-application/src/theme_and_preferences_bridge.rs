@@ -372,11 +372,10 @@ pub fn classify_data_type(type_name: &str, value_hint: Option<&Value>) -> DataTy
     }
 
     let lower = type_name.to_ascii_lowercase();
-    if lower.contains("uuid") || lower.contains("objectid") || lower == "oid" || lower.contains("ulid") {
-        DataTypeCategory::Identifier
-    } else if lower.contains("bool") || lower == "bit" {
-        DataTypeCategory::Boolean
-    } else if lower.contains("json")
+    let base_lower = lower.trim_end_matches("[]").trim_start_matches('_');
+    if lower.contains("[]")
+        || lower.starts_with('_')
+        || lower.contains("json")
         || lower.contains("document")
         || lower.contains("bson")
         || lower.contains("array")
@@ -384,28 +383,41 @@ pub fn classify_data_type(type_name: &str, value_hint: Option<&Value>) -> DataTy
         || lower.contains("tuple")
         || lower.contains("struct")
         || lower.contains("variant")
+        || lower.contains("range")
+        || lower.contains("hstore")
+        || lower.contains("vector")
     {
         DataTypeCategory::Structured
-    } else if lower.contains("byte")
-        || lower.contains("blob")
-        || lower.contains("binary")
-        || lower.contains("bindata")
+    } else if base_lower.contains("uuid")
+        || base_lower.contains("uniqueidentifier")
+        || base_lower.contains("objectid")
+        || base_lower == "oid"
+        || base_lower.contains("ulid")
+    {
+        DataTypeCategory::Identifier
+    } else if base_lower.contains("bool") || base_lower == "bit" {
+        DataTypeCategory::Boolean
+    } else if base_lower.contains("byte")
+        || base_lower.contains("blob")
+        || base_lower.contains("binary")
+        || base_lower.contains("bindata")
+        || base_lower == "varbit"
     {
         DataTypeCategory::Binary
-    } else if lower.contains("time")
-        || lower.contains("date")
-        || lower.contains("interval")
-        || lower == "year"
+    } else if base_lower.contains("time")
+        || base_lower.contains("date")
+        || base_lower.contains("interval")
+        || base_lower == "year"
     {
         DataTypeCategory::Temporal
-    } else if lower.contains("int")
-        || lower.contains("float")
-        || lower.contains("double")
-        || lower.contains("dec")
-        || lower.contains("num")
-        || lower.contains("real")
-        || lower.contains("serial")
-        || lower.contains("money")
+    } else if base_lower.contains("int")
+        || base_lower.contains("float")
+        || base_lower.contains("double")
+        || base_lower.contains("dec")
+        || base_lower.contains("num")
+        || base_lower.contains("real")
+        || base_lower.contains("serial")
+        || base_lower.contains("money")
     {
         DataTypeCategory::Numeric
     } else {
@@ -472,6 +484,26 @@ pub fn column_type_visual(
     if is_pk {
         return (IconName::KeyRound, theme.warning);
     }
+    let lower = type_name.to_ascii_lowercase();
+    if lower.contains("geom")
+        || lower.contains("geog")
+        || lower == "point"
+        || lower == "linestring"
+        || lower == "polygon"
+        || lower == "multipoint"
+        || lower == "multilinestring"
+        || lower == "multipolygon"
+        || lower == "geometrycollection"
+        || lower == "circle"
+        || lower == "lseg"
+        || lower == "box"
+        || lower == "path"
+    {
+        return (IconName::Map, hex_hsla("#10B981"));
+    }
+    if lower == "inet" || lower == "cidr" || lower.starts_with("macaddr") {
+        return (IconName::Globe, hex_hsla("#3B82F6"));
+    }
     let cat = classify_data_type(type_name, None);
     let icon = match cat {
         DataTypeCategory::Numeric => IconName::Hash,
@@ -535,7 +567,7 @@ pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &m
         theme.panel_radius = px(prefs.border_radius);
         theme.show_focus_indicator = prefs.show_focus_indicator;
         theme.focus_border_width = px(prefs.focus_border_width);
-        theme.scrollbar_show = ScrollbarShow::Always;
+        theme.scrollbar_show = ScrollbarShow::Hover;
         theme.shadow = spec.is_dark;
 
         theme.colors.background = resolved.bg_base;
@@ -573,14 +605,14 @@ pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &m
         theme.colors.list_hover = resolved.bg_elevated;
         theme.colors.list_active = resolved.selection_bg;
         theme.colors.list_active_border = resolved.selection_border;
-        theme.colors.selection = resolved.selection_bg;
+        theme.colors.selection = Hsla {
+            a: if spec.is_dark { 0.36 } else { 0.24 },
+            ..resolved.accent
+        };
         theme.colors.success = resolved.success;
         theme.colors.warning = resolved.warning;
         theme.colors.danger = resolved.danger;
-        theme.colors.scrollbar = Hsla {
-            a: 0.06,
-            ..resolved.border
-        };
+        theme.colors.scrollbar = gpui::transparent_black();
         theme.colors.scrollbar_thumb = Hsla {
             a: if spec.is_dark { 0.45 } else { 0.38 },
             ..resolved.text_muted

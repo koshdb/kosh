@@ -19,7 +19,7 @@ use ui_components::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    scroll::{Scrollbar, ScrollbarShow},
+    scroll::Scrollbar,
     time_picker::{TimePickerPanel, TimePickerState, TimeValue},
     v_flex,
 };
@@ -1117,6 +1117,74 @@ impl DataGridView {
         )));
     }
 
+    pub fn copy_selection_update_sql(&self, cx: &mut Context<Self>) {
+        let rows = self.selected_row_indices();
+        if rows.is_empty() || self.result.columns.is_empty() {
+            return;
+        }
+        let table_sql = self
+            .result
+            .source_table
+            .as_ref()
+            .map(|t| self.engine.quote_table_ref(t.schema.as_deref(), &t.name))
+            .unwrap_or_else(|| self.engine.quote_identifier("table_name"));
+
+        let pk_cols: Vec<usize> = self
+            .result
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.is_primary_key)
+            .map(|(i, _)| i)
+            .collect();
+        let key_indices: Vec<usize> = if !pk_cols.is_empty() {
+            pk_cols
+        } else {
+            vec![0]
+        };
+
+        let mut stmts = Vec::with_capacity(rows.len());
+        for r in rows {
+            let set_clauses: Vec<String> = self
+                .result
+                .columns
+                .iter()
+                .enumerate()
+                .filter(|(c_ix, _)| !key_indices.contains(c_ix) || self.result.columns.len() == 1)
+                .map(|(c_ix, meta)| {
+                    format!(
+                        "{} = {}",
+                        self.engine.quote_identifier(&meta.name),
+                        sql_literal(&self.effective_cell_value(r, c_ix))
+                    )
+                })
+                .collect();
+            let where_clauses: Vec<String> = key_indices
+                .iter()
+                .filter_map(|&k_ix| {
+                    let meta = self.result.columns.get(k_ix)?;
+                    let val = self.effective_cell_value(r, k_ix);
+                    let col_q = self.engine.quote_identifier(&meta.name);
+                    if val.is_null() {
+                        Some(format!("{col_q} IS NULL"))
+                    } else {
+                        Some(format!("{col_q} = {}", sql_literal(&val)))
+                    }
+                })
+                .collect();
+            stmts.push(format!(
+                "UPDATE {table_sql} SET {} WHERE {};",
+                set_clauses.join(", "),
+                where_clauses.join(" AND ")
+            ));
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(stmts.join("\n")));
+        cx.emit(DataGridEvent::StatusNotice(format!(
+            "Copied {} UPDATE statement(s)",
+            stmts.len()
+        )));
+    }
+
     pub fn copy_selection_sql_in(&self, cx: &mut Context<Self>) {
         let cells = self.selection.all_selected_cells(self.result.columns.len());
         let (quoted_col, vals): (Option<String>, Vec<Value>) = if !cells.is_empty() {
@@ -1753,7 +1821,7 @@ impl DataGridView {
                     .child(
                         Button::new("pop-set-null")
                             .ghost()
-                            .with_size(Size::XSmall)
+                            .with_size(self.control_size)
                             .label("NULL")
                             .on_click({
                                 let view = view.clone();
@@ -1765,7 +1833,7 @@ impl DataGridView {
                     .child(
                         Button::new("pop-cancel")
                             .ghost()
-                            .with_size(Size::XSmall)
+                            .with_size(self.control_size)
                             .label("Esc")
                             .on_click({
                                 let view = view.clone();
@@ -1778,7 +1846,7 @@ impl DataGridView {
             .child(
                 Button::new("pop-apply")
                     .primary()
-                    .with_size(Size::XSmall)
+                    .with_size(self.control_size)
                     .icon(IconName::Check)
                     .label("Apply")
                     .on_click({
@@ -2624,6 +2692,7 @@ impl Render for DataGridView {
                                 let g5 = gv_copy.clone();
                                 let g6 = gv_copy.clone();
                                 let g7 = gv_copy.clone();
+                                let g8 = gv_copy.clone();
                                 menu.item(
                                     PopupMenuItem::new("TSV (Tab-Separated)")
                                         .on_click(move |_, _, cx| {
@@ -2664,6 +2733,14 @@ impl Render for DataGridView {
                                         .on_click(move |_, _, cx| {
                                             g6.update(cx, |this, cx| {
                                                 this.copy_selection_insert_sql(cx);
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("SQL UPDATE Statements")
+                                        .on_click(move |_, _, cx| {
+                                            g8.update(cx, |this, cx| {
+                                                this.copy_selection_update_sql(cx);
                                             });
                                         }),
                                 )
@@ -2753,26 +2830,14 @@ impl Render for DataGridView {
                                 .child(
                                     div()
                                         .absolute()
-                                        .top_0()
-                                        .right_0()
-                                        .bottom(px(SCROLLBAR_WIDTH))
-                                        .w(px(SCROLLBAR_WIDTH))
-                                        .child(
-                                            Scrollbar::vertical(&self.viewer_scroll)
-                                                .scrollbar_show(ScrollbarShow::Always),
-                                        ),
+                                        .inset_0()
+                                        .child(Scrollbar::vertical(&self.viewer_scroll)),
                                 )
                                 .child(
                                     div()
                                         .absolute()
-                                        .left_0()
-                                        .right(px(SCROLLBAR_WIDTH))
-                                        .bottom_0()
-                                        .h(px(SCROLLBAR_WIDTH))
-                                        .child(
-                                            Scrollbar::horizontal(&self.viewer_scroll)
-                                                .scrollbar_show(ScrollbarShow::Always),
-                                        ),
+                                        .inset_0()
+                                        .child(Scrollbar::horizontal(&self.viewer_scroll)),
                                 ),
                         ),
                 )
@@ -3244,7 +3309,7 @@ impl Render for DataGridView {
                                                         .appearance(false)
                                                         .bordered(false)
                                                         .focus_bordered(false)
-                                                        .with_size(Size::XSmall),
+                                                        .with_size(view.control_size),
                                                 ),
                                             )
                                             .into_any_element();
@@ -3625,31 +3690,19 @@ impl Render for DataGridView {
                                     div()
                                         .absolute()
                                         .top(px(header_h))
+                                        .left_0()
                                         .right_0()
-                                        .bottom(px(SCROLLBAR_WIDTH))
-                                        .w(px(SCROLLBAR_WIDTH))
-                                        .bg(theme.bg_sidebar.opacity(0.68))
-                                        .border_l_1()
-                                        .border_color(theme.border.opacity(0.35))
-                                        .child(
-                                            Scrollbar::vertical(&self.scroll_handle)
-                                                .scrollbar_show(ScrollbarShow::Always),
-                                        ),
+                                        .bottom_0()
+                                        .child(Scrollbar::vertical(&self.scroll_handle)),
                                 )
                                 .child(
                                     div()
                                         .absolute()
+                                        .top(px(header_h))
                                         .left_0()
-                                        .right(px(SCROLLBAR_WIDTH))
+                                        .right_0()
                                         .bottom_0()
-                                        .h(px(SCROLLBAR_WIDTH))
-                                        .bg(theme.bg_sidebar.opacity(0.68))
-                                        .border_t_1()
-                                        .border_color(theme.border.opacity(0.35))
-                                        .child(
-                                            Scrollbar::horizontal(&self.scroll_handle)
-                                                .scrollbar_show(ScrollbarShow::Always),
-                                        ),
+                                        .child(Scrollbar::horizontal(&self.scroll_handle)),
                                 ),
                         ),
                 )

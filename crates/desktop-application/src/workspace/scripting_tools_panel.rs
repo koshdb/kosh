@@ -291,8 +291,9 @@ impl KoshWorkspace {
                     .id("ext-scroll")
                     .flex_1()
                     .min_h_0()
-                    .pb_6()
-                    .overflow_y_scrollbar()
+                    .min_w_0()
+                    .pb_2()
+                    .overflow_scrollbar()
                     .child(
                         h_flex()
                             .px_2()
@@ -850,8 +851,9 @@ impl KoshWorkspace {
             .id("diag-scroll")
             .flex_1()
             .min_h_0()
-            .pb_6()
-            .overflow_y_scrollbar()
+            .min_w_0()
+            .pb_2()
+            .overflow_scrollbar()
             .child(
                 h_flex()
                     .px_2()
@@ -1022,7 +1024,7 @@ impl KoshWorkspace {
                                     .child(
                                         TextView::markdown(
                                             SharedString::from(format!("diag-ev-{ev_ix}")),
-                                            format!("`{}`", ev.summary.replace('`', "'")),
+                                            ev.summary.clone(),
                                             window,
                                             cx,
                                         )

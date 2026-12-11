@@ -296,10 +296,9 @@ impl Element for Inline {
         let mut state = self.state.lock().unwrap();
 
         let text_layout = self.styled_text.layout().clone();
-        self.styled_text
-            .paint(global_id, None, bounds, &mut (), &mut (), window, cx);
 
-        // layout selections
+        // layout selections and paint selection background BEFORE drawing text glyphs
+        // so selected characters remain crisp and legible instead of covered by an opaque box.
         let (is_selectable, is_selection, selection) =
             self.layout_selections(&text_layout, window, cx);
 
@@ -318,6 +317,9 @@ impl Element for Inline {
         if let Some(selection) = &state.selection {
             Self::paint_selection(selection, &text_layout, &bounds, window, cx);
         }
+
+        self.styled_text
+            .paint(global_id, None, bounds, &mut (), &mut (), window, cx);
 
         // mouse move, update hovered link
         window.on_mouse_event({

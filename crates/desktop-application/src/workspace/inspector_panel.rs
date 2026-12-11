@@ -76,8 +76,8 @@ impl KoshWorkspace {
                 .size_full()
                 .min_h_0()
                 .py_1()
-                .pb_4()
-                .pr_3()
+                .pb_2()
+                .pr_1()
                 .map(|el| {
                     if wrap {
                         el.overflow_y_scrollbar()
@@ -271,14 +271,14 @@ impl KoshWorkspace {
                         .id("insp-rel-scroll")
                         .size_full()
                         .min_h_0()
+                        .min_w_0()
                         .px_2()
                         .py_1p5()
-                        .pb_3()
                         .gap_1()
                         .bg(gpui::transparent_black())
                         .border_t_1()
                         .border_color(theme.border)
-                        .overflow_y_scrollbar()
+                        .overflow_scrollbar()
                         .child(
                             div()
                                 .text_size(rems(0.84))
@@ -288,6 +288,7 @@ impl KoshWorkspace {
                         )
                             .children(outbound.into_iter().enumerate().map(|(i, fk)| {
                                 let fk_jump = fk.clone();
+                                let fk_open = fk.clone();
                                 let cur_cell = self.inspector_cell.clone();
                                 let fallback_row = cur_cell.as_ref().map(|c| c.coord.row);
                                 let selected_vals = self
@@ -325,33 +326,58 @@ impl KoshWorkspace {
                                                     .text_color(theme.text_primary)
                                                     .child(format!("{} -> {}.{}", fk.column, fk.ref_table, fk.ref_column)),
                                             )
-                                            .when(!selected_vals.is_empty(), |h| {
-                                                let vals_jump = selected_vals.clone();
-                                                let label = if jump_count > 1 {
-                                                    format!("Jump ({jump_count})")
-                                                } else {
-                                                    "Jump".to_string()
-                                                };
-                                                h.child(
-                                                    Button::new(("insp-fk-go", i))
-                                                        .ghost()
-                                                        .with_size(btn_sz)
-                                                        .icon(IconName::ExternalLink)
-                                                        .label(label)
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            this.navigate_to_table_with_values(
-                                                                Some(cid),
-                                                                fk_jump.ref_schema.clone(),
-                                                                fk_jump.ref_table.clone(),
-                                                                fk_jump.ref_column.clone(),
-                                                                vals_jump.clone(),
-                                                                None,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        })),
-                                                )
-                                            }),
+                                            .child(
+                                                h_flex()
+                                                    .flex_shrink_0()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .when(!selected_vals.is_empty(), |h| {
+                                                        let vals_jump = selected_vals.clone();
+                                                        let label = if jump_count > 1 {
+                                                            format!("Jump ({jump_count})")
+                                                        } else {
+                                                            "Jump".to_string()
+                                                        };
+                                                        h.child(
+                                                            Button::new(("insp-fk-go", i))
+                                                                .ghost()
+                                                                .with_size(btn_sz)
+                                                                .icon(IconName::ExternalLink)
+                                                                .label(label)
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.navigate_to_table_with_values(
+                                                                        Some(cid),
+                                                                        fk_jump.ref_schema.clone(),
+                                                                        fk_jump.ref_table.clone(),
+                                                                        fk_jump.ref_column.clone(),
+                                                                        vals_jump.clone(),
+                                                                        None,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                    })
+                                                    .child(
+                                                        Button::new(("insp-fk-open", i))
+                                                            .ghost()
+                                                            .with_size(btn_sz)
+                                                            .icon(IconName::FolderOpen)
+                                                            .label("Open")
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                if let Some(cat) = this.catalogs.get(&cid)
+                                                                    && let Some(t) = cat
+                                                                        .find_table(
+                                                                            fk_open.ref_schema.as_deref(),
+                                                                            &fk_open.ref_table,
+                                                                        )
+                                                                        .cloned()
+                                                                {
+                                                                    this.open_table_data(cid, &t, window, cx);
+                                                                }
+                                                            })),
+                                                    ),
+                                            ),
                                     )
                                     .when(is_active_fk_col && !distinct_opts.is_empty(), |col| {
                                         let active_coord = cur_cell.as_ref().map(|c| c.coord);

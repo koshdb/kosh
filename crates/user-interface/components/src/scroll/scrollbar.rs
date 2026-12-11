@@ -8,8 +8,8 @@ use std::{
 
 use crate::{ActiveTheme, AxisExt};
 use gpui::{
-    App, Axis, BorderStyle, Bounds, ContentMask, Corner, CursorStyle, Edges, Element, ElementId,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    App, Axis, Bounds, ContentMask, Corner, CursorStyle, Element, ElementId,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Position, ScrollHandle, ScrollWheelEvent, Size, Style, Timer, UniformListScrollHandle, Window,
     fill, point, px, relative, size,
 };
@@ -125,6 +125,7 @@ struct ScrollbarState(Rc<Cell<ScrollbarStateInner>>);
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy)]
 struct ScrollbarStateInner {
+    hovered_content: bool,
     hovered_axis: Option<Axis>,
     hovered_on_thumb: Option<Axis>,
     dragged_axis: Option<Axis>,
@@ -139,6 +140,7 @@ struct ScrollbarStateInner {
 impl Default for ScrollbarState {
     fn default() -> Self {
         Self(Rc::new(Cell::new(ScrollbarStateInner {
+            hovered_content: false,
             hovered_axis: None,
             hovered_on_thumb: None,
             dragged_axis: None,
@@ -160,6 +162,12 @@ impl Deref for ScrollbarState {
 }
 
 impl ScrollbarStateInner {
+    fn with_hovered_content(&self, hovered: bool) -> Self {
+        let mut state = *self;
+        state.hovered_content = hovered;
+        state
+    }
+
     fn with_drag_pos(&self, axis: Axis, pos: Point<Pixels>) -> Self {
         let mut state = *self;
         if axis.is_vertical() {
@@ -385,76 +393,51 @@ impl Scrollbar {
         self
     }
 
-    // Get the width of the scrollbar.
-    pub(crate) const fn width() -> Pixels {
-        WIDTH
-    }
-
-    fn style_for_active(cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
+    fn style_for_active(cx: &App) -> (Hsla, Pixels, Pixels, Pixels) {
         (
             cx.theme().scrollbar_thumb_hover,
-            cx.theme().scrollbar,
-            cx.theme().border,
             THUMB_ACTIVE_WIDTH,
             THUMB_ACTIVE_INSET,
             THUMB_ACTIVE_RADIUS,
         )
     }
 
-    fn style_for_hovered_thumb(cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
+    fn style_for_hovered_thumb(cx: &App) -> (Hsla, Pixels, Pixels, Pixels) {
         (
             cx.theme().scrollbar_thumb_hover,
-            cx.theme().scrollbar,
-            cx.theme().border,
             THUMB_ACTIVE_WIDTH,
             THUMB_ACTIVE_INSET,
             THUMB_ACTIVE_RADIUS,
         )
     }
 
-    fn style_for_hovered_bar(cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
+    fn style_for_hovered_bar(cx: &App) -> (Hsla, Pixels, Pixels, Pixels) {
         (
             cx.theme().scrollbar_thumb,
-            cx.theme().scrollbar,
-            gpui::transparent_black(),
             THUMB_ACTIVE_WIDTH,
             THUMB_ACTIVE_INSET,
             THUMB_ACTIVE_RADIUS,
         )
     }
 
-    fn style_for_normal(&self, cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
+    fn style_for_normal(&self, cx: &App) -> (Hsla, Pixels, Pixels, Pixels) {
         let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
         let (width, inset, radius) = match scrollbar_show {
             ScrollbarShow::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
             _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
         };
 
-        (
-            cx.theme().scrollbar_thumb,
-            cx.theme().scrollbar,
-            gpui::transparent_black(),
-            width,
-            inset,
-            radius,
-        )
+        (cx.theme().scrollbar_thumb, width, inset, radius)
     }
 
-    fn style_for_idle(&self, cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
+    fn style_for_idle(&self, cx: &App) -> (Hsla, Pixels, Pixels, Pixels) {
         let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
         let (width, inset, radius) = match scrollbar_show {
             ScrollbarShow::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
             _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
         };
 
-        (
-            gpui::transparent_black(),
-            gpui::transparent_black(),
-            gpui::transparent_black(),
-            width,
-            inset,
-            radius,
-        )
+        (gpui::transparent_black(), width, inset, radius)
     }
 }
 
@@ -479,8 +462,6 @@ pub struct AxisPrepaintState {
     bar_hitbox: Hitbox,
     bounds: Bounds<Pixels>,
     radius: Pixels,
-    bg: Hsla,
-    border: Hsla,
     thumb_bounds: Bounds<Pixels>,
     // Bounds of thumb to be rendered.
     thumb_fill_bounds: Bounds<Pixels>,
@@ -605,18 +586,23 @@ impl Element for Scrollbar {
             let scrollbar_show = self.scrollbar_show.unwrap_or(cx.theme().scrollbar_show);
             let is_always_to_show = scrollbar_show.is_always();
             let is_hover_to_show = scrollbar_show.is_hover();
+            let is_hovered_content = state.get().hovered_content;
             let is_hovered_on_bar = state.get().hovered_axis == Some(axis);
             let is_hovered_on_thumb = state.get().hovered_on_thumb == Some(axis);
             let is_offset_changed = state.get().last_scroll_offset != self.scroll_handle.offset();
 
-            let (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius) =
+            let (thumb_bg, thumb_width, inset, radius) =
                 if state.get().dragged_axis == Some(axis) {
                     Self::style_for_active(cx)
-                } else if is_hover_to_show && (is_hovered_on_bar || is_hovered_on_thumb) {
+                } else if is_hover_to_show
+                    && (is_hovered_on_bar || is_hovered_on_thumb || is_hovered_content)
+                {
                     if is_hovered_on_thumb {
                         Self::style_for_hovered_thumb(cx)
-                    } else {
+                    } else if is_hovered_on_bar {
                         Self::style_for_hovered_bar(cx)
+                    } else {
+                        self.style_for_normal(cx)
                     }
                 } else if is_offset_changed {
                     self.style_for_normal(cx)
@@ -705,8 +691,6 @@ impl Element for Scrollbar {
                 bar_hitbox,
                 bounds,
                 radius,
-                bg: bar_bg,
-                border: bar_border,
                 thumb_bounds,
                 thumb_fill_bounds,
                 thumb_bg,
@@ -772,55 +756,54 @@ impl Element for Scrollbar {
                     let margin_end = state.margin_end;
                     let is_vertical = axis.is_vertical();
 
-                    window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
+                    if state.thumb_bg.a > 0.001 {
+                        window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
+                    }
 
                     window.paint_layer(hitbox_bounds, |cx| {
-                        cx.paint_quad(fill(state.bounds, state.bg));
-
-                        cx.paint_quad(PaintQuad {
-                            bounds,
-                            corner_radii: (0.).into(),
-                            background: gpui::transparent_black().into(),
-                            border_widths: Edges::default(),
-                            border_color: state.border,
-                            border_style: BorderStyle::default(),
-                        });
-
-                        cx.paint_quad(
-                            fill(state.thumb_fill_bounds, state.thumb_bg).corner_radii(radius),
-                        );
+                        // Paint ONLY the floating thumb overlay on top of content — zero container or track chrome.
+                        if state.thumb_bg.a > 0.001 {
+                            cx.paint_quad(
+                                fill(state.thumb_fill_bounds, state.thumb_bg).corner_radii(radius),
+                            );
+                        }
                     });
+
+                    let allow_event_in_overlay = move |cx: &App| -> bool {
+                        if let Some(ov) = cx
+                            .try_global::<crate::dock::FocusedPanelRegion>()
+                            .and_then(|r| r.overlay_bounds)
+                        {
+                            hitbox_bounds.left() >= ov.left() - px(2.)
+                                && hitbox_bounds.right() <= ov.right() + px(2.)
+                                && hitbox_bounds.top() >= ov.top() - px(2.)
+                                && hitbox_bounds.bottom() <= ov.bottom() + px(2.)
+                        } else {
+                            true
+                        }
+                    };
 
                     window.on_mouse_event({
                         let state = scrollbar_state.clone();
                         let scroll_handle = self.scroll_handle.clone();
 
                         move |event: &ScrollWheelEvent, phase, _, cx| {
-                            if phase.bubble() && hitbox_bounds.contains(&event.position) {
-                                if let Some(ov) = cx
-                                    .try_global::<crate::dock::FocusedPanelRegion>()
-                                    .and_then(|r| r.overlay_bounds)
-                                {
-                                    let inside_overlay = hitbox_bounds.left() >= ov.left() - px(2.)
-                                        && hitbox_bounds.right() <= ov.right() + px(2.)
-                                        && hitbox_bounds.top() >= ov.top() - px(2.)
-                                        && hitbox_bounds.bottom() <= ov.bottom() + px(2.);
-                                    if !inside_overlay {
-                                        return;
-                                    }
-                                }
-                                if scroll_handle.offset() != state.get().last_scroll_offset {
-                                    state.set(state.get().with_last_scroll(
-                                        scroll_handle.offset(),
-                                        Some(Instant::now()),
-                                    ));
-                                    cx.notify(view_id);
-                                }
+                            if phase.bubble()
+                                && hitbox_bounds.contains(&event.position)
+                                && allow_event_in_overlay(cx)
+                                && scroll_handle.offset() != state.get().last_scroll_offset
+                            {
+                                state.set(state.get().with_last_scroll(
+                                    scroll_handle.offset(),
+                                    Some(Instant::now()),
+                                ));
+                                cx.notify(view_id);
                             }
                         }
                     });
 
                     let safe_range = (-scroll_area_size + container_size)..px(0.);
+                    let thumb_visible_now = state.thumb_bg.a > 0.001;
 
                     if is_hover_to_show || is_visible {
                         window.on_mouse_event({
@@ -828,7 +811,12 @@ impl Element for Scrollbar {
                             let scroll_handle = self.scroll_handle.clone();
 
                             move |event: &MouseDownEvent, phase, _, cx| {
-                                if phase.bubble() && bounds.contains(&event.position) {
+                                if phase.bubble()
+                                    && thumb_visible_now
+                                    && allow_event_in_overlay(cx)
+                                    && (thumb_bounds.contains(&event.position)
+                                        || bounds.contains(&event.position))
+                                {
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {
@@ -879,12 +867,33 @@ impl Element for Scrollbar {
 
                         move |event: &MouseMoveEvent, _, _, cx| {
                             let mut notify = false;
+                            let allowed_in_overlay = if let Some(ov) = cx
+                                .try_global::<crate::dock::FocusedPanelRegion>()
+                                .and_then(|r| r.overlay_bounds)
+                            {
+                                hitbox_bounds.left() >= ov.left() - px(2.)
+                                    && hitbox_bounds.right() <= ov.right() + px(2.)
+                                    && hitbox_bounds.top() >= ov.top() - px(2.)
+                                    && hitbox_bounds.bottom() <= ov.bottom() + px(2.)
+                            } else {
+                                true
+                            };
+                            let content_hovered =
+                                allowed_in_overlay && hitbox_bounds.contains(&event.position);
+                            if state.get().hovered_content != content_hovered {
+                                state.set(state.get().with_hovered_content(content_hovered));
+                                notify = true;
+                            }
+
                             // When is hover to show mode or it was visible,
                             // we need to update the hovered state and increase the last_scroll_time.
                             let need_hover_to_update = is_hover_to_show || is_visible;
                             // Update hovered state for scrollbar
                             let was_hovered = state.get().hovered_axis == Some(axis);
-                            if bounds.contains(&event.position) && need_hover_to_update {
+                            if allowed_in_overlay
+                                && bounds.contains(&event.position)
+                                && need_hover_to_update
+                            {
                                 if !was_hovered {
                                     state.set(state.get().with_hovered(Some(axis)));
                                     notify = true;
@@ -895,16 +904,14 @@ impl Element for Scrollbar {
                             }
 
                             // Update hovered state for scrollbar thumb
-                            if thumb_bounds.contains(&event.position) {
+                            if allowed_in_overlay && thumb_bounds.contains(&event.position) {
                                 if state.get().hovered_on_thumb != Some(axis) {
                                     state.set(state.get().with_hovered_on_thumb(Some(axis)));
                                     notify = true;
                                 }
-                            } else {
-                                if state.get().hovered_on_thumb == Some(axis) {
-                                    state.set(state.get().with_hovered_on_thumb(None));
-                                    notify = true;
-                                }
+                            } else if state.get().hovered_on_thumb == Some(axis) {
+                                state.set(state.get().with_hovered_on_thumb(None));
+                                notify = true;
                             }
 
                             // Move thumb position on dragging

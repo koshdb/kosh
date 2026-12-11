@@ -1,7 +1,7 @@
 use gpui::{
-    Context,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, ScrollDelta, ScrollWheelEvent, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
+    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use database_domain::format_sql_pretty;
 use ui_components::{
@@ -144,8 +144,6 @@ impl KoshWorkspace {
                             .min_h_0()
                             .w_full()
                             .p_2()
-                            .pb_4()
-                            .pr_3()
                             .map(|el| {
                                 if wrap {
                                     el.overflow_y_scrollbar()
@@ -293,8 +291,6 @@ impl KoshWorkspace {
                             .min_h_0()
                             .w_full()
                             .p_2()
-                            .pb_4()
-                            .pr_3()
                             .map(|el| {
                                 if wrap {
                                     el.overflow_y_scrollbar()
@@ -364,9 +360,10 @@ impl KoshWorkspace {
                             .id("hist-scroll")
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scrollbar()
+                            .min_w_0()
+                            .overflow_scrollbar()
                             .p_1p5()
-                            .pb_4()
+                            .pb_2()
                             .gap_1()
                             .when(self.history.is_empty(), |col| {
                                 col.child(
@@ -456,18 +453,35 @@ impl KoshWorkspace {
                                                     .items_center()
                                                     .gap_1()
                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                    .child(div().text_color(theme.text_muted).child(
+                                                    .child(
                                                         if h.ok {
-                                                            format!(
-                                                                "{} rows · {:.1} ms",
-                                                                h.rows, h.duration_ms
-                                                            )
+                                                            div()
+                                                                .text_color(theme.text_muted)
+                                                                .child(format!(
+                                                                    "{} rows · {:.1} ms",
+                                                                    h.rows, h.duration_ms
+                                                                ))
+                                                                .into_any_element()
                                                         } else {
-                                                            h.error
+                                                            let err_msg = h
+                                                                .error
                                                                 .clone()
-                                                                .unwrap_or_else(|| "ERR".to_string())
+                                                                .unwrap_or_else(|| "ERR".to_string());
+                                                            div()
+                                                                .max_w(px(320.0))
+                                                                .text_color(theme.danger)
+                                                                .child(
+                                                                    TextView::markdown(
+                                                                        SharedString::from(format!("hist-err-{ix}")),
+                                                                        err_msg,
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                    .selectable(true),
+                                                                )
+                                                                .into_any_element()
                                                         },
-                                                    ))
+                                                    )
                                                     .when_some(err_copy, |bar, err_s| {
                                                         bar.child(
                                                             Button::new(("hist-cp-err", ix))
@@ -652,8 +666,6 @@ impl KoshWorkspace {
                                 .min_h_0()
                                 .w_full()
                                 .py_1()
-                                .pb_4()
-                                .pr_3()
                                 .map(|el| {
                                     if wrap {
                                         el.overflow_y_scrollbar()
@@ -890,6 +902,7 @@ impl KoshWorkspace {
                                                             .active_tab_idx
                                                             .min(this.tabs.len() - 1);
                                                         this.activate_console_tab(next, true, window, cx);
+                                                        this.schedule_console_save(window, cx);
                                                     }
                                                 }))
                                                 .child("×"),
@@ -980,9 +993,10 @@ impl KoshWorkspace {
                             ),
                     ),
             )
-            // Subtle DataGrip/VSCode Breadcrumb + Active Database Switcher bar
+            // Subtle DataGrip/VSCode Breadcrumb + Connection & Database Switcher + (i) Shortcuts Popover
             .child(
                 h_flex()
+                    .relative()
                     .w_full()
                     .px_3()
                     .py_0p5()
@@ -994,17 +1008,33 @@ impl KoshWorkspace {
                     .items_center()
                     .child(
                         h_flex()
+                            .id("console-breadcrumb-scroll")
                             .flex_1()
                             .min_w_0()
                             .gap_2()
                             .items_center()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(theme.text_muted)
-                                    .child(breadcrumb),
-                            )
+                            .overflow_x_scroll()
+                            .child({
+                                let conn_label = active_conn_id
+                                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
+                                    .map(|p| format!("{}: {} ▾", p.engine.short_badge(), p.name))
+                                    .unwrap_or_else(|| "Select Connection ▾".to_string());
+                                let no_conn = active_conn_id.is_none();
+                                Button::new("console-conn-switch")
+                                    .with_size(btn_sz)
+                                    .compact()
+                                    .label(conn_label)
+                                    .map(|b| if no_conn { b.outline() } else { b.ghost() })
+                                    .tooltip("Switch or bind connection for this SQL Console tab")
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
+                                        this.show_console_info_popover = false;
+                                        this.context_menu = Some(WorkspaceContextMenu {
+                                            position: ev.position(),
+                                            target: WorkspaceMenuTarget::ConnectionSwitcher,
+                                        });
+                                        cx.notify();
+                                    }))
+                            })
                             .when_some(active_conn_id, |bar, cid| {
                                 let label = active_db_label
                                     .as_deref()
@@ -1019,6 +1049,7 @@ impl KoshWorkspace {
                                         .map(|b| if no_db { b.outline() } else { b.ghost() })
                                         .tooltip("Switch active database / schema for this SQL Console")
                                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
+                                            this.show_console_info_popover = false;
                                             this.context_menu = Some(WorkspaceContextMenu {
                                                 position: ev.position(),
                                                 target: WorkspaceMenuTarget::DatabaseSwitcher(cid),
@@ -1026,22 +1057,107 @@ impl KoshWorkspace {
                                             cx.notify();
                                         })),
                                 )
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .child(breadcrumb),
+                            ),
                     )
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(theme.text_muted)
-                            .child(format!(
-                                "{} run · {} all · {} save · {} format",
-                                shortcut_label(cx, "run_query"),
-                                shortcut_label(cx, "run_all_query"),
-                                shortcut_label(cx, "save_query"),
-                                shortcut_label(cx, "format_sql"),
-                            )),
+                        Button::new("console-shortcuts-info-btn")
+                            .with_size(btn_sz)
+                            .compact()
+                            .icon(IconName::Info)
+                            .map(|b| {
+                                if self.show_console_info_popover {
+                                    b.outline()
+                                } else {
+                                    b.ghost()
+                                }
+                            })
+                            .tooltip("Query Console Shortcuts & Hints")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_console_info_popover = !this.show_console_info_popover;
+                                cx.notify();
+                            })),
                     ),
             )
+            .when(self.show_console_info_popover, |col| {
+                let items = [
+                    ("Execute at cursor / selection", shortcut_label(cx, "run_query")),
+                    ("Execute entire script", shortcut_label(cx, "run_all_query")),
+                    ("Toggle line comment", shortcut_label(cx, "toggle_comment")),
+                    ("Duplicate line / selection", shortcut_label(cx, "duplicate_line")),
+                    ("Format SQL / JSON", shortcut_label(cx, "format_sql")),
+                    ("Explain query plan", shortcut_label(cx, "explain_query")),
+                    ("Save active query", shortcut_label(cx, "save_query")),
+                    ("Save query as...", shortcut_label(cx, "save_query_as")),
+                ];
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .gap_1p5()
+                        .bg(theme.bg_popover)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(theme.text_primary)
+                                        .child("SQL Console Keyboard Shortcuts & Tips"),
+                                )
+                                .child(
+                                    Button::new("console-info-close")
+                                        .ghost()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Close)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.show_console_info_popover = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(items.into_iter().map(|(label, key)| {
+                                    h_flex()
+                                        .px_2()
+                                        .py_0p5()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .rounded(r_xs(cx))
+                                        .bg(theme.bg_surface)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_xs()
+                                        .child(div().text_color(theme.text_secondary).child(label))
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .rounded(r_xs(cx))
+                                                .bg(theme.bg_elevated)
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_color(theme.text_primary)
+                                                .child(key),
+                                        )
+                                })),
+                        ),
+                )
+            })
             .when_some(active_tab, |col, tab| {
                 col.when_some(tab.last_error.as_ref(), |col, err| {
                     let err_copy = err.clone();
@@ -1068,7 +1184,7 @@ impl KoshWorkspace {
                                     .child(
                                         TextView::markdown(
                                             "query-err-selectable",
-                                            format!("`{}`", err.replace('`', "'")),
+                                            err.clone(),
                                             window,
                                             cx,
                                         )

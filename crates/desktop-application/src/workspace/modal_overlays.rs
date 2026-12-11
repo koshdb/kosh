@@ -17,7 +17,7 @@ use ui_components::{
     dock::FocusedPanelRegion,
     h_flex,
     input::Input,
-    scroll::{ScrollableElement as _, Scrollbar, ScrollbarShow},
+    scroll::{ScrollableElement as _, Scrollbar},
     slider::{Slider, SliderState},
     switch::Switch,
     text::TextView,
@@ -328,8 +328,7 @@ impl KoshWorkspace {
                                 .size_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.search_scroll)
-                                .pr(px(12.0))
-                                .pb_3()
+                                .pb_2()
                                 .gap_0p5()
                                 .when(items.is_empty(), |col| {
                                     col.child(
@@ -424,14 +423,8 @@ impl KoshWorkspace {
                         .child(
                             div()
                                 .absolute()
-                                .top_0()
-                                .right_0()
-                                .bottom_0()
-                                .w(px(12.0))
-                                .child(
-                                    Scrollbar::vertical(&self.search_scroll)
-                                        .scrollbar_show(ScrollbarShow::Always),
-                                ),
+                                .inset_0()
+                                .child(Scrollbar::vertical(&self.search_scroll)),
                         ),
                 )
                 .child(
@@ -566,9 +559,13 @@ impl KoshWorkspace {
                             if let Some(src) = this.tabs.get(ix) {
                                 let title = format!("{} Copy", src.title);
                                 let cid = src.connection_id;
+                                let db_name = src.database_name.clone();
                                 let tbl_ctx = src.table_context.clone();
                                 let eng = src.engine.clone();
-                                let sql = src.editor.read(cx).value().to_string();
+                                let sql = src
+                                    .lazy_sql
+                                    .clone()
+                                    .unwrap_or_else(|| src.editor.read(cx).value().to_string());
                                 let mut new_tab = Self::build_tab(
                                     title,
                                     cid,
@@ -580,6 +577,7 @@ impl KoshWorkspace {
                                     window,
                                     cx,
                                 );
+                                new_tab.database_name = db_name;
                                 new_tab.table_context = tbl_ctx;
                                 this.tabs.push(new_tab);
                                 let new_ix = this.tabs.len() - 1;
@@ -604,13 +602,14 @@ impl KoshWorkspace {
                                 "Close Tab".into(),
                                 shortcut_label(cx, "close_active_tab"),
                                 true,
-                                Box::new(move |this, _, cx| {
+                                Box::new(move |this, window, cx| {
                                     if this.tabs.len() > 1 && ix < this.tabs.len() {
                                         this.tabs.remove(ix);
-                                        if this.active_tab_idx >= this.tabs.len() {
-                                            this.active_tab_idx = this.tabs.len() - 1;
-                                        }
-                                        cx.notify();
+                                        let next = this
+                                            .active_tab_idx
+                                            .min(this.tabs.len().saturating_sub(1));
+                                        this.activate_console_tab(next, true, window, cx);
+                                        this.schedule_console_save(window, cx);
                                     }
                                 }),
                             ))
@@ -619,12 +618,12 @@ impl KoshWorkspace {
                                 "Close Other Tabs".into(),
                                 String::new(),
                                 true,
-                                Box::new(move |this, _, cx| {
+                                Box::new(move |this, window, cx| {
                                     if ix < this.tabs.len() {
                                         let kept = this.tabs.remove(ix);
                                         this.tabs = vec![kept];
-                                        this.active_tab_idx = 0;
-                                        cx.notify();
+                                        this.activate_console_tab(0, true, window, cx);
+                                        this.schedule_console_save(window, cx);
                                     }
                                 }),
                             ))
@@ -808,6 +807,90 @@ impl KoshWorkspace {
                             cx.notify();
                         }),
                     ));
+            }
+            WorkspaceMenuTarget::ConnectionSwitcher => {
+                let cur_cid = self
+                    .tabs
+                    .get(self.active_tab_idx)
+                    .and_then(|t| t.connection_id)
+                    .or(self.active_connection_id);
+                let visible_profiles: Vec<_> = self
+                    .profiles
+                    .iter()
+                    .filter(|p| !p.hidden || self.show_hidden_connections)
+                    .cloned()
+                    .collect();
+                if visible_profiles.is_empty() {
+                    card = card.child(menu_entry(
+                        "wctx-conn-new",
+                        "New Database Connection...".into(),
+                        shortcut_label(cx, "open_connection_modal"),
+                        false,
+                        Box::new(|this, window, cx| {
+                            this.open_connection_modal_focused(window, cx);
+                        }),
+                    ));
+                } else {
+                    for (ci, prof) in visible_profiles.into_iter().take(48).enumerate() {
+                        let cid = prof.id;
+                        let is_cur = cur_cid == Some(cid);
+                        let connected = self.manager.is_connected(cid);
+                        let label = if is_cur {
+                            format!("✓ {}", prof.name)
+                        } else {
+                            format!("  {}", prof.name)
+                        };
+                        let hint = if connected {
+                            format!("{} · live", prof.engine.short_badge())
+                        } else {
+                            prof.engine.short_badge().to_string()
+                        };
+                        card = card.child(menu_entry_el(
+                            ("wctx-conn-sw", ci).into(),
+                            label.into(),
+                            hint,
+                            false,
+                            Box::new(move |this, window, cx| {
+                                let engine = prof.engine.clone();
+                                let db_opt = (!prof.database.trim().is_empty())
+                                    .then(|| prof.database.trim().to_string());
+                                this.active_connection_id = Some(cid);
+                                this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
+                                if let Some(tab) = this.tabs.get_mut(this.active_tab_idx) {
+                                    tab.connection_id = Some(cid);
+                                    tab.database_name = db_opt;
+                                    tab.engine = engine.clone();
+                                    let lang = match engine.query_language() {
+                                        database_domain::QueryLanguage::Sql => "sql",
+                                        database_domain::QueryLanguage::MongoJson => "json",
+                                        database_domain::QueryLanguage::RedisCommand => "plaintext",
+                                    };
+                                    tab.editor.update(cx, |ed, cx| {
+                                        ed.set_highlighter(lang, cx);
+                                    });
+                                }
+                                if !this.manager.is_connected(cid) {
+                                    this.connect_profile(cid, false, window, cx);
+                                } else {
+                                    this.sync_completion_context();
+                                    this.status_notice =
+                                        format!("Bound console to {}", prof.name);
+                                }
+                                this.schedule_console_save(window, cx);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    card = card.child(sep()).child(menu_entry(
+                        "wctx-conn-add-more",
+                        "New Connection...".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, window, cx| {
+                            this.open_connection_modal_focused(window, cx);
+                        }),
+                    ));
+                }
             }
             WorkspaceMenuTarget::DatabaseSwitcher(cid) => {
                 let active_db = self
@@ -1060,9 +1143,8 @@ impl KoshWorkspace {
                         .id("conn-modal-body-scroll")
                         .max_h(px(body_max_h))
                         .min_h_0()
-                        .overflow_y_scrollbar()
-                        .pr_4()
-                        .pb_3()
+                        .overflow_scrollbar()
+                        .pb_2()
                         .gap_2p5()
                         .child(
                             v_flex()
@@ -1451,6 +1533,7 @@ impl KoshWorkspace {
     pub(super) fn render_table_designer_modal(
         &mut self,
         theme: &ResolvedKoshTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let Some(modal) = &mut self.table_designer_modal else {
@@ -1573,8 +1656,8 @@ impl KoshWorkspace {
                 )
                 .child(
                     div()
+                        .id("td-ddl-scroll")
                         .p_2()
-                        .pr_4()
                         .max_h(px(220.0))
                         .overflow_scrollbar()
                         .rounded(r_sm(cx))
@@ -1583,7 +1666,15 @@ impl KoshWorkspace {
                         .border_color(theme.border)
                         .text_xs()
                         .font_family(cx.theme().mono_font_family.clone())
-                        .child(ddl_preview.clone()),
+                        .child(
+                            TextView::markdown(
+                                "td-ddl-preview-md",
+                                format!("```sql\n{ddl_preview}\n```"),
+                                window,
+                                cx,
+                            )
+                            .selectable(true),
+                        ),
                 )
                 .child(
                     h_flex().justify_end().gap_2().child(
@@ -1605,6 +1696,7 @@ impl KoshWorkspace {
     pub(super) fn render_updates_modal(
         &self,
         theme: &ResolvedKoshTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let st = self.updater.status();
@@ -1775,16 +1867,24 @@ impl KoshWorkspace {
                             )
                             .child(
                                 div()
+                                    .id("updater-notes-scroll")
                                     .max_h(px(180.0))
-                                    .overflow_y_scrollbar()
+                                    .overflow_scrollbar()
                                     .p_2()
-                                    .pr_4()
                                     .rounded(r_sm(cx))
                                     .bg(theme.bg_base)
                                     .text_xs()
                                     .font_family(cx.theme().mono_font_family.clone())
                                     .text_color(theme.text_secondary)
-                                    .child(rel.release_notes),
+                                    .child(
+                                        TextView::markdown(
+                                            "updater-notes-md",
+                                            rel.release_notes,
+                                            window,
+                                            cx,
+                                        )
+                                        .selectable(true),
+                                    ),
                             )
                         })
                         .when_else(
@@ -1855,6 +1955,7 @@ impl KoshWorkspace {
         &self,
         theme: &ResolvedKoshTheme,
         notes: PostUpdateNotes,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let url_open = notes.html_url.clone();
@@ -1905,10 +2006,10 @@ impl KoshWorkspace {
                 )
                 .child(
                     div()
+                        .id("whatsnew-notes-scroll")
                         .max_h(px(280.0))
-                        .overflow_y_scrollbar()
+                        .overflow_scrollbar()
                         .p_3()
-                        .pr_4()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -1916,7 +2017,15 @@ impl KoshWorkspace {
                         .text_xs()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_color(theme.text_primary)
-                        .child(notes.release_notes),
+                        .child(
+                            TextView::markdown(
+                                "whatsnew-notes-md",
+                                notes.release_notes,
+                                window,
+                                cx,
+                            )
+                            .selectable(true),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -2001,9 +2110,8 @@ impl KoshWorkspace {
                     div()
                         .id("crash-report-scroll")
                         .max_h(px(300.0))
-                        .overflow_y_scrollbar()
+                        .overflow_scrollbar()
                         .p_2p5()
-                        .pr_4()
                         .rounded(r_md(cx))
                         .bg(theme.bg_base)
                         .border_1()
@@ -2085,7 +2193,6 @@ impl KoshWorkspace {
                     div()
                         .id("commit-diff-scroll")
                         .p_2p5()
-                        .pr_4()
                         .max_h(px(300.0))
                         .overflow_scrollbar()
                         .rounded(r_md(cx))
