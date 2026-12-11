@@ -1,6 +1,7 @@
 pub mod session_manager;
 pub mod external_driver_process;
 pub mod sample_playground_datasets;
+pub mod spatial_and_type_codecs;
 
 #[cfg(feature = "driver-clickhouse")]
 pub mod clickhouse_driver;

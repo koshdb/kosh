@@ -499,17 +499,19 @@ impl MssqlSession {
                     "T-SQL executed",
                 ));
             }
+            let col_types: Vec<tiberius::ColumnType> =
+                rows[0].columns().iter().map(|c| c.column_type()).collect();
             let columns: Vec<ColumnMeta> = rows[0]
                 .columns()
                 .iter()
-                .map(|c| ColumnMeta::simple(c.name(), format!("{:?}", c.column_type())))
+                .map(|c| ColumnMeta::simple(c.name(), format_mssql_column_type(c.column_type())))
                 .collect();
             let has_more = rows.len() > max_rows;
             let mut grid = GridData::with_capacity(columns.len(), rows.len().min(max_rows));
             for row in rows.into_iter().take(max_rows) {
                 let mut vals = Vec::with_capacity(columns.len());
-                for i in 0..columns.len() {
-                    vals.push(decode_tds_value(&row, i));
+                for (i, col_ty) in col_types.iter().copied().enumerate() {
+                    vals.push(decode_tds_value(&row, i, col_ty));
                 }
                 grid.push_row(vals);
             }
@@ -531,7 +533,40 @@ impl MssqlSession {
     }
 }
 
-fn decode_tds_value(row: &Row, idx: usize) -> Value {
+fn format_mssql_column_type(col_ty: tiberius::ColumnType) -> &'static str {
+    use tiberius::ColumnType as CT;
+    match col_ty {
+        CT::Null => "NULL",
+        CT::Bit | CT::Bitn => "BIT",
+        CT::Int1 => "TINYINT",
+        CT::Int2 => "SMALLINT",
+        CT::Int4 => "INT",
+        CT::Int8 | CT::Intn => "BIGINT",
+        CT::Float4 => "REAL",
+        CT::Float8 | CT::Floatn => "FLOAT",
+        CT::Money | CT::Money4 => "MONEY",
+        CT::Numericn | CT::Decimaln => "NUMERIC",
+        CT::Guid => "UNIQUEIDENTIFIER",
+        CT::Datetime | CT::Datetimen | CT::Datetime4 => "DATETIME",
+        CT::Daten => "DATE",
+        CT::Timen => "TIME",
+        CT::Datetime2 => "DATETIME2",
+        CT::DatetimeOffsetn => "DATETIMEOFFSET",
+        CT::Xml => "XML",
+        CT::Udt => "UDT",
+        CT::NVarchar | CT::NChar | CT::NText => "NVARCHAR",
+        CT::BigVarChar | CT::BigChar | CT::Text => "VARCHAR",
+        CT::BigVarBin | CT::BigBinary | CT::Image => "VARBINARY",
+        _ => "SQL_VARIANT",
+    }
+}
+
+fn decode_tds_value(row: &Row, idx: usize, col_ty: tiberius::ColumnType) -> Value {
+    use crate::spatial_and_type_codecs::{
+        decode_mssql_spatial_to_wkt, format_mssql_date, format_mssql_datetime,
+        format_mssql_datetimeoffset, format_mssql_smalldatetime, format_mssql_time,
+    };
+
     match row.try_get::<ColumnData<'_>, _>(idx) {
         Ok(Some(data)) => match data {
             ColumnData::U8(Some(v)) => Value::I64(v as i64),
@@ -541,10 +576,59 @@ fn decode_tds_value(row: &Row, idx: usize) -> Value {
             ColumnData::F32(Some(v)) => Value::F64(v as f64),
             ColumnData::F64(Some(v)) => Value::F64(v),
             ColumnData::Bit(Some(v)) => Value::Bool(v),
-            ColumnData::String(Some(s)) => Value::Text(s.as_ref().to_compact_string()),
+            ColumnData::String(Some(s)) => {
+                let raw = s.as_ref();
+                let trimmed = raw.trim();
+                if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                    || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                    && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+                {
+                    Value::Json(Arc::from(raw))
+                } else {
+                    Value::Text(raw.to_compact_string())
+                }
+            }
             ColumnData::Guid(Some(u)) => Value::Uuid(*u.as_bytes()),
-            ColumnData::Binary(Some(b)) => Value::Bytes(Arc::from(b.as_ref())),
+            ColumnData::Binary(Some(b)) => {
+                if matches!(col_ty, tiberius::ColumnType::Udt)
+                    && let Some(wkt) = decode_mssql_spatial_to_wkt(b.as_ref())
+                {
+                    Value::Text(wkt.to_compact_string())
+                } else {
+                    Value::Bytes(Arc::from(b.as_ref()))
+                }
+            }
             ColumnData::Numeric(Some(n)) => Value::Decimal(n.to_string().to_compact_string()),
+            ColumnData::Xml(Some(x)) => Value::Text(x.as_ref().to_compact_string()),
+            ColumnData::DateTime(Some(dt)) => {
+                Value::DateTime(format_mssql_datetime(dt.days(), dt.seconds_fragments()).to_compact_string())
+            }
+            ColumnData::SmallDateTime(Some(dt)) => {
+                Value::DateTime(format_mssql_smalldatetime(dt.days(), dt.seconds_fragments()).to_compact_string())
+            }
+            ColumnData::Date(Some(d)) => {
+                Value::DateTime(format_mssql_date(d.days()).to_compact_string())
+            }
+            ColumnData::Time(Some(t)) => {
+                Value::DateTime(format_mssql_time(t.increments(), t.scale()).to_compact_string())
+            }
+            ColumnData::DateTime2(Some(dt2)) => {
+                let d = format_mssql_date(dt2.date().days());
+                let t = format_mssql_time(dt2.time().increments(), dt2.time().scale());
+                Value::DateTime(format!("{d} {t}").to_compact_string())
+            }
+            ColumnData::DateTimeOffset(Some(dto)) => {
+                let dt2 = dto.datetime2();
+                Value::DateTime(
+                    format_mssql_datetimeoffset(
+                        dt2.date().days(),
+                        dt2.time().increments(),
+                        dt2.time().scale(),
+                        dto.offset(),
+                    )
+                    .to_compact_string(),
+                )
+            }
             _ => Value::Null,
         },
         _ => Value::Null,

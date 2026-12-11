@@ -290,7 +290,18 @@ fn decode_libsql_value(val: LibSqlValue) -> Value {
         LibSqlValue::Null => Value::Null,
         LibSqlValue::Integer(i) => Value::I64(i),
         LibSqlValue::Real(f) => Value::F64(f),
-        LibSqlValue::Text(s) => Value::Text(s.to_compact_string()),
-        LibSqlValue::Blob(b) => Value::Bytes(Arc::from(b.as_slice())),
+        LibSqlValue::Text(s) => {
+            let trimmed = s.trim();
+            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+            {
+                return Value::Json(Arc::from(s.as_str()));
+            }
+            Value::Text(s.to_compact_string())
+        }
+        LibSqlValue::Blob(b) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(&b)
+            .map(|wkt| Value::Text(wkt.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(b.as_slice()))),
     }
 }

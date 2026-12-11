@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
 use mysql_async::{
-    Conn, Opts, OptsBuilder, SslOpts, Value as MyValue, prelude::Queryable,
+    Conn, Opts, OptsBuilder, SslOpts, Value as MyValue, consts::ColumnType, prelude::Queryable,
 };
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
@@ -749,14 +749,10 @@ impl MysqlSession {
                 ));
             }
 
+            let col_types: Vec<ColumnType> = cols_ref.iter().map(|c| c.column_type()).collect();
             let columns: Vec<ColumnMeta> = cols_ref
                 .iter()
-                .map(|c| {
-                    ColumnMeta::simple(
-                        c.name_str().to_string(),
-                        format!("{:?}", c.column_type()),
-                    )
-                })
+                .map(|c| ColumnMeta::simple(c.name_str().to_string(), format_mysql_column_type(c.column_type())))
                 .collect();
 
             let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
@@ -770,8 +766,8 @@ impl MysqlSession {
                         return;
                     }
                     let mut vals = Vec::with_capacity(col_len);
-                    for i in 0..col_len {
-                        vals.push(decode_mysql_value(row.as_ref(i)));
+                    for (i, &col_ty) in col_types.iter().enumerate() {
+                        vals.push(decode_mysql_value(row.as_ref(i), col_ty));
                     }
                     grid.push_row(vals);
                 }),
@@ -797,26 +793,111 @@ impl MysqlSession {
     }
 }
 
-fn decode_mysql_value(val: Option<&MyValue>) -> Value {
+fn format_mysql_column_type(col_ty: ColumnType) -> &'static str {
+    match col_ty {
+        ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL => "DECIMAL",
+        ColumnType::MYSQL_TYPE_TINY => "TINYINT",
+        ColumnType::MYSQL_TYPE_SHORT | ColumnType::MYSQL_TYPE_YEAR => "SMALLINT",
+        ColumnType::MYSQL_TYPE_LONG | ColumnType::MYSQL_TYPE_INT24 => "INT",
+        ColumnType::MYSQL_TYPE_LONGLONG => "BIGINT",
+        ColumnType::MYSQL_TYPE_FLOAT => "FLOAT",
+        ColumnType::MYSQL_TYPE_DOUBLE => "DOUBLE",
+        ColumnType::MYSQL_TYPE_TIMESTAMP | ColumnType::MYSQL_TYPE_TIMESTAMP2 => "TIMESTAMP",
+        ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE => "DATE",
+        ColumnType::MYSQL_TYPE_TIME | ColumnType::MYSQL_TYPE_TIME2 => "TIME",
+        ColumnType::MYSQL_TYPE_DATETIME | ColumnType::MYSQL_TYPE_DATETIME2 => "DATETIME",
+        ColumnType::MYSQL_TYPE_VARCHAR | ColumnType::MYSQL_TYPE_VAR_STRING => "VARCHAR",
+        ColumnType::MYSQL_TYPE_STRING => "CHAR",
+        ColumnType::MYSQL_TYPE_BIT => "BIT",
+        ColumnType::MYSQL_TYPE_JSON => "JSON",
+        ColumnType::MYSQL_TYPE_ENUM => "ENUM",
+        ColumnType::MYSQL_TYPE_SET => "SET",
+        ColumnType::MYSQL_TYPE_TINY_BLOB
+        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+        | ColumnType::MYSQL_TYPE_LONG_BLOB
+        | ColumnType::MYSQL_TYPE_BLOB => "BLOB",
+        ColumnType::MYSQL_TYPE_GEOMETRY => "GEOMETRY",
+        ColumnType::MYSQL_TYPE_NULL => "NULL",
+        _ => "TEXT",
+    }
+}
+
+fn decode_mysql_value(val: Option<&MyValue>, col_ty: ColumnType) -> Value {
     match val {
         None | Some(MyValue::NULL) => Value::Null,
         Some(MyValue::Int(i)) => Value::I64(*i),
-        Some(MyValue::UInt(u)) => Value::I64(*u as i64),
+        Some(MyValue::UInt(u)) => i64::try_from(*u)
+            .map(Value::I64)
+            .unwrap_or_else(|_| Value::Decimal(u.to_compact_string())),
         Some(MyValue::Float(f)) => Value::F64(*f as f64),
         Some(MyValue::Double(d)) => Value::F64(*d),
         Some(MyValue::Bytes(b)) => {
+            if matches!(col_ty, ColumnType::MYSQL_TYPE_GEOMETRY)
+                && let Some(wkt) = crate::spatial_and_type_codecs::decode_mysql_geometry_to_wkt(b)
+                    .or_else(|| crate::spatial_and_type_codecs::decode_wkb_to_wkt(b))
+            {
+                return Value::Text(wkt.to_compact_string());
+            }
+            if matches!(col_ty, ColumnType::MYSQL_TYPE_BIT) {
+                let mut acc: u64 = 0;
+                for &byte in b.iter().take(8) {
+                    acc = (acc << 8) | (byte as u64);
+                }
+                if b.len() <= 8 {
+                    return Value::Text(format!("b'{acc:b}'").to_compact_string());
+                }
+            }
             if let Ok(s) = std::str::from_utf8(b) {
+                let trimmed = s.trim();
+                if matches!(col_ty, ColumnType::MYSQL_TYPE_JSON)
+                    || (((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok())
+                {
+                    return Value::Json(Arc::from(s));
+                }
+                if matches!(
+                    col_ty,
+                    ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL
+                ) {
+                    return Value::Decimal(s.to_compact_string());
+                }
                 Value::Text(s.to_compact_string())
             } else {
                 Value::Bytes(Arc::from(b.as_slice()))
             }
         }
-        Some(MyValue::Date(y, m, d, h, min, s, us)) => Value::DateTime(
-            format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}.{us:06}").to_compact_string(),
-        ),
+        Some(MyValue::Date(y, m, d, h, min, s, us)) => {
+            if matches!(
+                col_ty,
+                ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE
+            ) && *h == 0
+                && *min == 0
+                && *s == 0
+                && *us == 0
+            {
+                Value::DateTime(format!("{y:04}-{m:02}-{d:02}").to_compact_string())
+            } else if *us == 0 {
+                Value::DateTime(
+                    format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}").to_compact_string(),
+                )
+            } else {
+                Value::DateTime(
+                    format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}.{us:06}")
+                        .to_compact_string(),
+                )
+            }
+        }
         Some(MyValue::Time(neg, d, h, m, s, us)) => {
             let sign = if *neg { "-" } else { "" };
-            Value::DateTime(format!("{sign}{d}d {h:02}:{m:02}:{s:02}.{us:06}").to_compact_string())
+            let total_h = *d * 24 + (*h as u32);
+            if *us == 0 {
+                Value::DateTime(format!("{sign}{total_h:02}:{m:02}:{s:02}").to_compact_string())
+            } else {
+                Value::DateTime(
+                    format!("{sign}{total_h:02}:{m:02}:{s:02}.{us:06}").to_compact_string(),
+                )
+            }
         }
     }
 }

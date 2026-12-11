@@ -306,7 +306,17 @@ impl DatabaseSession for ClickHouseSession {
             let mut grid = GridData::with_capacity(columns.len(), data.len().min(max_rows));
             for row_val in data.into_iter().take(max_rows) {
                 if let Some(arr) = row_val.as_array() {
-                    let vals = arr.iter().map(json_to_value).collect();
+                    let vals = arr
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let ty = columns
+                                .get(i)
+                                .map(|c| c.data_type.as_str())
+                                .unwrap_or("String");
+                            json_to_value_typed(v, ty)
+                        })
+                        .collect();
                     grid.push_row(vals);
                 }
             }
@@ -399,7 +409,8 @@ impl DatabaseSession for ClickHouseSession {
     }
 }
 
-fn json_to_value(v: &serde_json::Value) -> Value {
+fn json_to_value_typed(v: &serde_json::Value, ch_type: &str) -> Value {
+    let lower = ch_type.to_ascii_lowercase();
     match v {
         serde_json::Value::Null => Value::Null,
         serde_json::Value::Bool(b) => Value::Bool(*b),
@@ -412,7 +423,45 @@ fn json_to_value(v: &serde_json::Value) -> Value {
                 Value::Decimal(n.to_string().to_compact_string())
             }
         }
-        serde_json::Value::String(s) => Value::Text(s.to_compact_string()),
+        serde_json::Value::String(s) => {
+            if lower.contains("date") || lower.contains("time") {
+                Value::DateTime(s.to_compact_string())
+            } else if lower.contains("uuid") {
+                if let Ok(u) = uuid::Uuid::parse_str(s.trim()) {
+                    return Value::Uuid(*u.as_bytes());
+                }
+                Value::Text(s.to_compact_string())
+            } else if lower.contains("int64")
+                || lower.contains("uint64")
+                || lower.contains("int128")
+                || lower.contains("int256")
+            {
+                if let Ok(i) = s.trim().parse::<i64>() {
+                    Value::I64(i)
+                } else {
+                    Value::Decimal(s.to_compact_string())
+                }
+            } else if lower.contains("decimal") {
+                Value::Decimal(s.to_compact_string())
+            } else if (lower.contains("json") || s.trim_start().starts_with('{'))
+                && serde_json::from_str::<serde_json::Value>(s).is_ok()
+            {
+                Value::Json(std::sync::Arc::from(s.as_str()))
+            } else {
+                Value::Text(s.to_compact_string())
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            if lower == "point"
+                && arr.len() == 2
+                && let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64())
+            {
+                return Value::Text(format!("POINT({x} {y})").to_compact_string());
+            }
+            Value::Json(std::sync::Arc::from(
+                serde_json::Value::Array(arr.clone()).to_string(),
+            ))
+        }
         other => Value::Json(std::sync::Arc::from(other.to_string())),
     }
 }

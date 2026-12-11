@@ -8,7 +8,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tokio_postgres::{Client, NoTls, Row, types::Type};
+use tokio_postgres::{
+    Client, NoTls, Row,
+    types::{FromSql, Kind, Type},
+};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DataTypeInfo, DatabaseInfo,
@@ -1004,7 +1007,7 @@ impl PostgresSession {
             let columns: Vec<ColumnMeta> = stmt
                 .columns()
                 .iter()
-                .map(|c| ColumnMeta::simple(c.name(), c.type_().name().to_ascii_uppercase()))
+                .map(|c| ColumnMeta::simple(c.name(), format_pg_column_type(c.type_())))
                 .collect();
 
             let empty_params = std::iter::empty::<&(dyn tokio_postgres::types::ToSql + Sync)>();
@@ -1064,6 +1067,33 @@ impl PostgresSession {
             });
         }
         anyhow::bail!("PostgreSQL query failed after reconnect retry")
+    }
+}
+
+fn format_pg_column_type(ty: &Type) -> String {
+    match *ty.kind() {
+        Kind::Array(ref elem) => format!("{}[]", format_pg_column_type(elem)),
+        Kind::Domain(ref inner) => format!(
+            "{} ({})",
+            ty.name().to_ascii_uppercase(),
+            format_pg_column_type(inner)
+        ),
+        _ => ty.name().to_ascii_uppercase(),
+    }
+}
+
+struct DecodedPgValue(Value);
+
+impl<'a> FromSql<'a> for DecodedPgValue {
+    fn from_sql(
+        ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(decode_pg_binary_by_type(ty, raw)))
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
     }
 }
 
@@ -1128,7 +1158,7 @@ fn decode_pg_value(row: &Row, idx: usize) -> Value {
             .try_get::<_, Option<chrono::NaiveDateTime>>(idx)
             .ok()
             .flatten()
-            .map(|dt| Value::DateTime(dt.to_compact_string()))
+            .map(|dt| Value::DateTime(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string().trim_end_matches('0').trim_end_matches('.').to_compact_string()))
             .unwrap_or(Value::Null),
         Type::TIMESTAMPTZ => row
             .try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(idx)
@@ -1142,13 +1172,435 @@ fn decode_pg_value(row: &Row, idx: usize) -> Value {
             .flatten()
             .map(|d| Value::DateTime(d.to_compact_string()))
             .unwrap_or(Value::Null),
-        _ => row
-            .try_get::<_, Option<String>>(idx)
-            .ok()
-            .flatten()
-            .map(|s| Value::Text(s.to_compact_string()))
-            .unwrap_or(Value::Null),
+        _ => match row.try_get::<_, Option<DecodedPgValue>>(idx) {
+            Ok(Some(DecodedPgValue(v))) => v,
+            Ok(None) => Value::Null,
+            Err(_) => row
+                .try_get::<_, Option<String>>(idx)
+                .ok()
+                .flatten()
+                .map(|s| Value::Text(s.to_compact_string()))
+                .unwrap_or(Value::Null),
+        },
     }
+}
+
+fn decode_pg_binary_by_type(ty: &Type, raw: &[u8]) -> Value {
+    use crate::spatial_and_type_codecs::{
+        decode_hex_wkb_to_wkt, decode_pg_bit_varbit, decode_pg_date, decode_pg_inet,
+        decode_pg_interval, decode_pg_macaddr, decode_pg_money, decode_pg_native_geom,
+        decode_pg_numeric, decode_pg_pgvector, decode_pg_time, decode_pg_timestamp,
+        decode_pg_timetz, decode_wkb_to_wkt,
+    };
+
+    match *ty.kind() {
+        Kind::Domain(ref inner) => return decode_pg_binary_by_type(inner, raw),
+        Kind::Enum(_) => {
+            return Value::Text(String::from_utf8_lossy(raw).to_compact_string());
+        }
+        Kind::Array(ref elem) => {
+            if let Some(json) = decode_pg_binary_array(elem, raw) {
+                return Value::Json(Arc::from(json.to_string()));
+            }
+        }
+        Kind::Range(ref elem) => {
+            if let Some(text) = decode_pg_binary_range(elem, raw) {
+                return Value::Text(text.to_compact_string());
+            }
+        }
+        Kind::Multirange(ref range_ty) => {
+            if let Some(text) = decode_pg_binary_multirange(range_ty, raw) {
+                return Value::Text(text.to_compact_string());
+            }
+        }
+        Kind::Composite(ref fields) => {
+            if let Some(json) = decode_pg_binary_composite(fields, raw) {
+                return Value::Json(Arc::from(json.to_string()));
+            }
+        }
+        Kind::Simple | Kind::Pseudo => {}
+        _ => {}
+    }
+
+    let name = ty.name();
+    match name {
+        "bool" if raw.len() == 1 => Value::Bool(raw[0] != 0),
+        "char" if raw.len() == 1 => Value::I64((raw[0] as i8) as i64),
+        "int2" if raw.len() == 2 => {
+            Value::I64(i16::from_be_bytes([raw[0], raw[1]]) as i64)
+        }
+        "int4" if raw.len() == 4 => {
+            Value::I64(i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as i64)
+        }
+        "int8" if raw.len() == 8 => {
+            Value::I64(i64::from_be_bytes(raw.try_into().unwrap_or_default()))
+        }
+        "float4" if raw.len() == 4 => {
+            Value::F64(f32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as f64)
+        }
+        "float8" if raw.len() == 8 => {
+            Value::F64(f64::from_be_bytes(raw.try_into().unwrap_or_default()))
+        }
+        "oid" | "xid" | "cid" | "regclass" | "regtype" | "regproc" | "regprocedure"
+        | "regnamespace" | "regoper" | "regoperator" | "regconfig" | "regdictionary"
+            if raw.len() == 4 =>
+        {
+            Value::I64(u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as i64)
+        }
+        "xid8" if raw.len() == 8 => {
+            let v = u64::from_be_bytes(raw.try_into().unwrap_or_default());
+            i64::try_from(v)
+                .map(Value::I64)
+                .unwrap_or_else(|_| Value::Decimal(v.to_compact_string()))
+        }
+        "tid" if raw.len() == 6 => {
+            let block = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            let off = u16::from_be_bytes([raw[4], raw[5]]);
+            Value::Text(format!("({block},{off})").to_compact_string())
+        }
+        "uuid" if raw.len() == 16 => Value::Uuid(raw.try_into().unwrap_or_default()),
+        "bytea" => Value::Bytes(Arc::from(raw)),
+        "numeric" => decode_pg_numeric(raw)
+            .map(|s| Value::Decimal(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "money" => decode_pg_money(raw)
+            .map(|s| Value::Decimal(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "date" => decode_pg_date(raw)
+            .map(|s| Value::DateTime(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "timestamp" => decode_pg_timestamp(raw, false)
+            .map(|s| Value::DateTime(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "timestamptz" => decode_pg_timestamp(raw, true)
+            .map(|s| Value::DateTime(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "time" => decode_pg_time(raw)
+            .map(|s| Value::DateTime(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "timetz" => decode_pg_timetz(raw)
+            .map(|s| Value::DateTime(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "interval" => decode_pg_interval(raw)
+            .map(|s| Value::DateTime(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "inet" | "cidr" => decode_pg_inet(raw)
+            .map(|s| Value::Text(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "macaddr" | "macaddr8" => decode_pg_macaddr(raw)
+            .map(|s| Value::Text(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "bit" | "varbit" => decode_pg_bit_varbit(raw)
+            .map(|s| Value::Text(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "geometry" | "geography" => decode_wkb_to_wkt(raw)
+            .or_else(|| {
+                std::str::from_utf8(raw)
+                    .ok()
+                    .and_then(|s| decode_hex_wkb_to_wkt(s).or_else(|| Some(s.to_string())))
+            })
+            .map(|s| Value::Text(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "point" | "lseg" | "box" | "line" | "circle" | "path" | "polygon" => {
+            decode_pg_native_geom(name, raw)
+                .map(|s| Value::Text(s.to_compact_string()))
+                .unwrap_or_else(|| Value::Bytes(Arc::from(raw)))
+        }
+        "vector" => decode_pg_pgvector(raw)
+            .map(|s| Value::Json(Arc::from(s)))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "json" => Value::Json(Arc::from(String::from_utf8_lossy(raw).as_ref())),
+        "jsonb" => {
+            let slice = if raw.first() == Some(&1) {
+                &raw[1..]
+            } else {
+                raw
+            };
+            Value::Json(Arc::from(String::from_utf8_lossy(slice).as_ref()))
+        }
+        "ltree" | "lquery" | "ltxtquery" => {
+            let slice = if raw.first() == Some(&1) {
+                &raw[1..]
+            } else {
+                raw
+            };
+            Value::Text(String::from_utf8_lossy(slice).to_compact_string())
+        }
+        "hstore" => decode_pg_binary_hstore(raw)
+            .map(|json| Value::Json(Arc::from(json.to_string())))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        "tsvector" => decode_pg_binary_tsvector(raw)
+            .map(|s| Value::Text(s.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(raw))),
+        _ => {
+            let lower = name.to_ascii_lowercase();
+            if (lower.contains("geom") || lower.contains("geog"))
+                && let Some(wkt) = decode_wkb_to_wkt(raw)
+            {
+                return Value::Text(wkt.to_compact_string());
+            }
+            if let Ok(text) = std::str::from_utf8(raw) {
+                if (lower.contains("geom") || lower.contains("geog"))
+                    && let Some(wkt) = decode_hex_wkb_to_wkt(text)
+                {
+                    return Value::Text(wkt.to_compact_string());
+                }
+                if !text.bytes().any(|b| b == 0) {
+                    return Value::Text(text.to_compact_string());
+                }
+            }
+            Value::Bytes(Arc::from(raw))
+        }
+    }
+}
+
+fn value_to_json(val: Value) -> serde_json::Value {
+    match val {
+        Value::Null => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(b),
+        Value::I64(i) => serde_json::Value::from(i),
+        Value::F64(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(f.to_string())),
+        Value::Decimal(s) | Value::Text(s) | Value::DateTime(s) => {
+            serde_json::Value::String(s.to_string())
+        }
+        Value::Json(j) => {
+            serde_json::from_str(&j).unwrap_or_else(|_| serde_json::Value::String(j.to_string()))
+        }
+        Value::Uuid(u) => serde_json::Value::String(uuid::Uuid::from_bytes(u).to_string()),
+        Value::Bytes(b) => serde_json::Value::String(format!("0x{}", hex::encode(b))),
+    }
+}
+
+fn decode_pg_binary_array(elem_ty: &Type, raw: &[u8]) -> Option<serde_json::Value> {
+    if raw.len() < 12 {
+        return None;
+    }
+    let ndim = i32::from_be_bytes(raw[0..4].try_into().ok()?);
+    if !(0..=8).contains(&ndim) {
+        return None;
+    }
+    if ndim == 0 {
+        return Some(serde_json::Value::Array(Vec::new()));
+    }
+    let ndim = ndim as usize;
+    let mut offset = 12usize;
+    let mut dims = Vec::with_capacity(ndim);
+    let mut total = 1usize;
+    for _ in 0..ndim {
+        let len_slice = raw.get(offset..offset + 4)?;
+        let dim_len = i32::from_be_bytes(len_slice.try_into().ok()?);
+        if dim_len < 0 {
+            return None;
+        }
+        let dim_usize = dim_len as usize;
+        dims.push(dim_usize);
+        total = total.checked_mul(dim_usize)?;
+        offset += 8; // dim_len (4) + lbound (4)
+    }
+    if total > 100_000 {
+        return None;
+    }
+    let mut flat = Vec::with_capacity(total);
+    for _ in 0..total {
+        let elem_len = i32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        offset += 4;
+        if elem_len < 0 {
+            flat.push(serde_json::Value::Null);
+        } else {
+            let elem_len = elem_len as usize;
+            let bytes = raw.get(offset..offset + elem_len)?;
+            offset += elem_len;
+            flat.push(value_to_json(decode_pg_binary_by_type(elem_ty, bytes)));
+        }
+    }
+    fn reshape(dims: &[usize], items: &mut std::vec::IntoIter<serde_json::Value>) -> serde_json::Value {
+        if dims.len() <= 1 {
+            let count = dims.first().copied().unwrap_or(0);
+            return serde_json::Value::Array(items.take(count).collect());
+        }
+        let mut out = Vec::with_capacity(dims[0]);
+        for _ in 0..dims[0] {
+            out.push(reshape(&dims[1..], items));
+        }
+        serde_json::Value::Array(out)
+    }
+    let mut iter = flat.into_iter();
+    Some(reshape(&dims, &mut iter))
+}
+
+fn decode_pg_binary_range(elem_ty: &Type, raw: &[u8]) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    const RANGE_EMPTY: u8 = 0x01;
+    const RANGE_LB_INC: u8 = 0x02;
+    const RANGE_UB_INC: u8 = 0x04;
+    const RANGE_LB_INF: u8 = 0x08;
+    const RANGE_UB_INF: u8 = 0x10;
+    const RANGE_LB_NULL: u8 = 0x20;
+    const RANGE_UB_NULL: u8 = 0x40;
+
+    let flags = raw[0];
+    if (flags & RANGE_EMPTY) != 0 {
+        return Some("empty".to_string());
+    }
+    let mut offset = 1usize;
+    let lower = if (flags & (RANGE_LB_INF | RANGE_LB_NULL)) != 0 {
+        String::new()
+    } else {
+        let len = i32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        offset += 4;
+        if len < 0 {
+            String::new()
+        } else {
+            let bytes = raw.get(offset..offset + len as usize)?;
+            offset += len as usize;
+            decode_pg_binary_by_type(elem_ty, bytes).display_full()
+        }
+    };
+    let upper = if (flags & (RANGE_UB_INF | RANGE_UB_NULL)) != 0 {
+        String::new()
+    } else {
+        let len = i32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        offset += 4;
+        if len < 0 {
+            String::new()
+        } else {
+            let bytes = raw.get(offset..offset + len as usize)?;
+            decode_pg_binary_by_type(elem_ty, bytes).display_full()
+        }
+    };
+    let lb_ch = if (flags & RANGE_LB_INC) != 0 { '[' } else { '(' };
+    let ub_ch = if (flags & RANGE_UB_INC) != 0 { ']' } else { ')' };
+    Some(format!("{lb_ch}{lower},{upper}{ub_ch}"))
+}
+
+fn decode_pg_binary_multirange(range_ty: &Type, raw: &[u8]) -> Option<String> {
+    let elem_ty = match *range_ty.kind() {
+        Kind::Range(ref elem) => elem,
+        _ => range_ty,
+    };
+    if raw.len() < 4 {
+        return None;
+    }
+    let count = u32::from_be_bytes(raw[0..4].try_into().ok()?) as usize;
+    if count > 50_000 {
+        return None;
+    }
+    let mut offset = 4usize;
+    let mut parts = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = i32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        offset += 4;
+        if len < 0 {
+            continue;
+        }
+        let slice = raw.get(offset..offset + len as usize)?;
+        offset += len as usize;
+        parts.push(decode_pg_binary_range(elem_ty, slice)?);
+    }
+    Some(format!("{{{}}}", parts.join(", ")))
+}
+
+fn decode_pg_binary_composite(
+    fields: &[tokio_postgres::types::Field],
+    raw: &[u8],
+) -> Option<serde_json::Value> {
+    if raw.len() < 4 {
+        return None;
+    }
+    let ncols = i32::from_be_bytes(raw[0..4].try_into().ok()?);
+    if ncols < 0 || (ncols as usize) > fields.len() {
+        return None;
+    }
+    let mut offset = 4usize;
+    let mut map = serde_json::Map::new();
+    for field in fields.iter().take(ncols as usize) {
+        let _oid = u32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        let len = i32::from_be_bytes(raw.get(offset + 4..offset + 8)?.try_into().ok()?);
+        offset += 8;
+        let jval = if len < 0 {
+            serde_json::Value::Null
+        } else {
+            let bytes = raw.get(offset..offset + len as usize)?;
+            offset += len as usize;
+            value_to_json(decode_pg_binary_by_type(field.type_(), bytes))
+        };
+        map.insert(field.name().to_string(), jval);
+    }
+    Some(serde_json::Value::Object(map))
+}
+
+fn decode_pg_binary_hstore(raw: &[u8]) -> Option<serde_json::Value> {
+    if raw.len() < 4 {
+        return None;
+    }
+    let count = i32::from_be_bytes(raw[0..4].try_into().ok()?);
+    if !(0..=100_000).contains(&count) {
+        return None;
+    }
+    let mut offset = 4usize;
+    let mut map = serde_json::Map::new();
+    for _ in 0..count {
+        let klen = i32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        offset += 4;
+        if klen < 0 {
+            return None;
+        }
+        let key = String::from_utf8_lossy(raw.get(offset..offset + klen as usize)?).to_string();
+        offset += klen as usize;
+        let vlen = i32::from_be_bytes(raw.get(offset..offset + 4)?.try_into().ok()?);
+        offset += 4;
+        let val = if vlen < 0 {
+            serde_json::Value::Null
+        } else {
+            let s = String::from_utf8_lossy(raw.get(offset..offset + vlen as usize)?).to_string();
+            offset += vlen as usize;
+            serde_json::Value::String(s)
+        };
+        map.insert(key, val);
+    }
+    Some(serde_json::Value::Object(map))
+}
+
+fn decode_pg_binary_tsvector(raw: &[u8]) -> Option<String> {
+    if raw.len() < 4 {
+        return None;
+    }
+    let nwords = i32::from_be_bytes(raw[0..4].try_into().ok()?);
+    if !(0..=100_000).contains(&nwords) {
+        return None;
+    }
+    let mut offset = 4usize;
+    let mut entries = Vec::with_capacity(nwords as usize);
+    for _ in 0..nwords {
+        let nul_rel = raw.get(offset..)?.iter().position(|&b| b == 0)?;
+        let word = String::from_utf8_lossy(raw.get(offset..offset + nul_rel)?).to_string();
+        offset += nul_rel + 1;
+        let npos = u16::from_be_bytes(raw.get(offset..offset + 2)?.try_into().ok()?) as usize;
+        offset += 2;
+        let mut pos_list = Vec::with_capacity(npos);
+        for _ in 0..npos {
+            let pos = u16::from_be_bytes(raw.get(offset..offset + 2)?.try_into().ok()?);
+            offset += 2;
+            let weight = match (pos >> 14) & 0x3 {
+                3 => "A",
+                2 => "B",
+                1 => "C",
+                _ => "",
+            };
+            let idx = pos & 0x3FFF;
+            pos_list.push(format!("{idx}{weight}"));
+        }
+        if pos_list.is_empty() {
+            entries.push(format!("'{word}'"));
+        } else {
+            entries.push(format!("'{word}':{}", pos_list.join(",")));
+        }
+    }
+    Some(entries.join(" "))
 }
 
 #[cfg(test)]
@@ -1160,6 +1612,64 @@ mod tests {
         ensure_tls_crypto_provider();
         let cfg = build_postgres_tls_config().expect("explicit ring rustls ClientConfig");
         assert!(cfg.alpn_protocols.is_empty());
+    }
+
+    #[test]
+    fn decode_pg_binary_by_type_handles_postgis_arrays_ranges_and_custom_types() {
+        use tokio_postgres::types::Kind;
+
+        let postgis_geom = Type::new(
+            "geometry".to_string(),
+            16385,
+            Kind::Simple,
+            "public".to_string(),
+        );
+        let mut ewkb = vec![0x01];
+        ewkb.extend_from_slice(&0x2000_0001u32.to_le_bytes());
+        ewkb.extend_from_slice(&4326i32.to_le_bytes());
+        ewkb.extend_from_slice(&77.5946f64.to_le_bytes());
+        ewkb.extend_from_slice(&12.9716f64.to_le_bytes());
+        assert_eq!(
+            decode_pg_binary_by_type(&postgis_geom, &ewkb),
+            Value::Text("SRID=4326;POINT(77.5946 12.9716)".into())
+        );
+
+        let pt_ty = Type::POINT;
+        let mut pt = Vec::new();
+        pt.extend_from_slice(&10.0f64.to_be_bytes());
+        pt.extend_from_slice(&20.5f64.to_be_bytes());
+        assert_eq!(
+            decode_pg_binary_by_type(&pt_ty, &pt),
+            Value::Text("(10,20.5)".into())
+        );
+
+        let enum_ty = Type::new(
+            "order_status".to_string(),
+            16400,
+            Kind::Enum(vec!["pending".into(), "paid".into()]),
+            "public".to_string(),
+        );
+        assert_eq!(
+            decode_pg_binary_by_type(&enum_ty, b"paid"),
+            Value::Text("paid".into())
+        );
+
+        // PG INT4 array [10, NULL, 30]
+        let mut arr = Vec::new();
+        arr.extend_from_slice(&1i32.to_be_bytes()); // ndim
+        arr.extend_from_slice(&1i32.to_be_bytes()); // has_null
+        arr.extend_from_slice(&23u32.to_be_bytes()); // int4 oid
+        arr.extend_from_slice(&3i32.to_be_bytes()); // len = 3
+        arr.extend_from_slice(&1i32.to_be_bytes()); // lbound = 1
+        arr.extend_from_slice(&4i32.to_be_bytes());
+        arr.extend_from_slice(&10i32.to_be_bytes());
+        arr.extend_from_slice(&(-1i32).to_be_bytes());
+        arr.extend_from_slice(&4i32.to_be_bytes());
+        arr.extend_from_slice(&30i32.to_be_bytes());
+        assert_eq!(
+            decode_pg_binary_by_type(&Type::INT4_ARRAY, &arr),
+            Value::Json(Arc::from("[10,null,30]"))
+        );
     }
 
     #[tokio::test]

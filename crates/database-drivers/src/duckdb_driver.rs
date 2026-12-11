@@ -445,12 +445,214 @@ fn decode_duckdb_value(v: ValueRef<'_>) -> Value {
         ValueRef::UTinyInt(i) => Value::I64(i as i64),
         ValueRef::USmallInt(i) => Value::I64(i as i64),
         ValueRef::UInt(i) => Value::I64(i as i64),
-        ValueRef::UBigInt(i) => Value::Decimal(i.to_compact_string()),
+        ValueRef::UBigInt(i) => {
+            if let Ok(signed) = i64::try_from(i) {
+                Value::I64(signed)
+            } else {
+                Value::Decimal(i.to_compact_string())
+            }
+        }
         ValueRef::Float(f) => Value::F64(f as f64),
         ValueRef::Double(f) => Value::F64(f),
         ValueRef::Decimal(d) => Value::Decimal(d.to_compact_string()),
-        ValueRef::Text(b) => Value::Text(String::from_utf8_lossy(b).to_compact_string()),
-        ValueRef::Blob(b) => Value::Bytes(Arc::from(b)),
+        ValueRef::Timestamp(unit, val) => Value::DateTime(format_duckdb_timestamp(unit, val).to_compact_string()),
+        ValueRef::Date32(days) => {
+            let base = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
+            let date = base + chrono::Duration::days(days as i64);
+            Value::DateTime(date.format("%Y-%m-%d").to_compact_string())
+        }
+        ValueRef::Time64(unit, val) => Value::DateTime(format_duckdb_time(unit, val).to_compact_string()),
+        ValueRef::Interval { months, days, nanos } => {
+            Value::DateTime(format_duckdb_interval(months, days, nanos).to_compact_string())
+        }
+        ValueRef::Geometry(wkb) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(wkb)
+            .map(|wkt| Value::Text(wkt.to_compact_string()))
+            .unwrap_or_else(|| Value::Bytes(Arc::from(wkb))),
+        ValueRef::Enum(..) => match v.as_str() {
+            Ok(s) => Value::Text(s.to_compact_string()),
+            Err(_) => Value::Text(format!("{:?}", v.to_owned()).to_compact_string()),
+        },
+        ValueRef::Text(b) => {
+            let s = String::from_utf8_lossy(b);
+            let trimmed = s.trim();
+            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+            {
+                Value::Json(Arc::from(s.as_ref()))
+            } else if let Some(wkt) = crate::spatial_and_type_codecs::decode_hex_wkb_to_wkt(trimmed) {
+                Value::Text(wkt.to_compact_string())
+            } else {
+                Value::Text(s.to_compact_string())
+            }
+        }
+        ValueRef::Blob(b) => {
+            if let Some(wkt) = crate::spatial_and_type_codecs::decode_wkb_to_wkt(b) {
+                Value::Text(wkt.to_compact_string())
+            } else {
+                Value::Bytes(Arc::from(b))
+            }
+        }
+        ValueRef::List(..)
+        | ValueRef::Array(..)
+        | ValueRef::Struct(..)
+        | ValueRef::Map(..)
+        | ValueRef::Union(..) => {
+            let owned = v.to_owned();
+            let json = duckdb_owned_to_json(&owned);
+            Value::Json(Arc::from(
+                serde_json::to_string(&json).unwrap_or_else(|_| "null".to_string()),
+            ))
+        }
         other => Value::Text(format!("{other:?}").to_compact_string()),
+    }
+}
+
+fn format_duckdb_timestamp(unit: duckdb::types::TimeUnit, val: i64) -> String {
+    use duckdb::types::TimeUnit;
+    let total_nanos: i128 = match unit {
+        TimeUnit::Second => (val as i128) * 1_000_000_000,
+        TimeUnit::Millisecond => (val as i128) * 1_000_000,
+        TimeUnit::Microsecond => (val as i128) * 1_000,
+        TimeUnit::Nanosecond => val as i128,
+    };
+    let secs = total_nanos.div_euclid(1_000_000_000) as i64;
+    let nanos = total_nanos.rem_euclid(1_000_000_000) as u32;
+    chrono::DateTime::from_timestamp(secs, nanos)
+        .map(|dt| {
+            if nanos == 0 {
+                dt.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string()
+            } else {
+                dt.naive_utc().format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+            }
+        })
+        .unwrap_or_else(|| val.to_string())
+}
+
+fn format_duckdb_time(unit: duckdb::types::TimeUnit, val: i64) -> String {
+    use duckdb::types::TimeUnit;
+    let total_micros: i64 = match unit {
+        TimeUnit::Second => val.saturating_mul(1_000_000),
+        TimeUnit::Millisecond => val.saturating_mul(1_000),
+        TimeUnit::Microsecond => val,
+        TimeUnit::Nanosecond => val / 1_000,
+    };
+    if total_micros < 0 {
+        return val.to_string();
+    }
+    let total_secs = total_micros / 1_000_000;
+    let rem_micros = total_micros % 1_000_000;
+    let h = total_secs / 3600;
+    let m = (total_secs % 3600) / 60;
+    let s = total_secs % 60;
+    if rem_micros == 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        let frac = format!("{rem_micros:06}");
+        format!("{h:02}:{m:02}:{s:02}.{}", frac.trim_end_matches('0'))
+    }
+}
+
+fn format_duckdb_interval(months: i32, days: i32, nanos: i64) -> String {
+    let mut parts = Vec::new();
+    let years = months / 12;
+    let rem_months = months % 12;
+    if years != 0 {
+        parts.push(if years.abs() == 1 {
+            format!("{years} year")
+        } else {
+            format!("{years} years")
+        });
+    }
+    if rem_months != 0 {
+        parts.push(if rem_months.abs() == 1 {
+            format!("{rem_months} mon")
+        } else {
+            format!("{rem_months} mons")
+        });
+    }
+    if days != 0 {
+        parts.push(if days.abs() == 1 {
+            format!("{days} day")
+        } else {
+            format!("{days} days")
+        });
+    }
+    if nanos != 0 || parts.is_empty() {
+        let sign = if nanos < 0 { "-" } else { "" };
+        let abs = nanos.unsigned_abs();
+        let secs = abs / 1_000_000_000;
+        let sub_micros = (abs % 1_000_000_000) / 1_000;
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        if sub_micros == 0 {
+            parts.push(format!("{sign}{h:02}:{m:02}:{s:02}"));
+        } else {
+            let frac = format!("{sub_micros:06}");
+            parts.push(format!("{sign}{h:02}:{m:02}:{s:02}.{}", frac.trim_end_matches('0')));
+        }
+    }
+    parts.join(" ")
+}
+
+fn duckdb_owned_to_json(val: &duckdb::types::Value) -> serde_json::Value {
+    use duckdb::types::Value as DVal;
+    match val {
+        DVal::Null => serde_json::Value::Null,
+        DVal::Boolean(b) => serde_json::Value::Bool(*b),
+        DVal::TinyInt(i) => serde_json::Value::from(*i),
+        DVal::SmallInt(i) => serde_json::Value::from(*i),
+        DVal::Int(i) => serde_json::Value::from(*i),
+        DVal::BigInt(i) => serde_json::Value::from(*i),
+        DVal::HugeInt(i) => serde_json::Value::String(i.to_string()),
+        DVal::UTinyInt(i) => serde_json::Value::from(*i),
+        DVal::USmallInt(i) => serde_json::Value::from(*i),
+        DVal::UInt(i) => serde_json::Value::from(*i),
+        DVal::UBigInt(i) => serde_json::Value::from(*i),
+        DVal::Float(f) => serde_json::Number::from_f64(*f as f64)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(f.to_string())),
+        DVal::Double(f) => serde_json::Number::from_f64(*f)
+            .map(serde_json::Value::Number)
+            .unwrap_or_else(|| serde_json::Value::String(f.to_string())),
+        DVal::Decimal(d) => serde_json::Value::String(d.to_string()),
+        DVal::Timestamp(u, v) => serde_json::Value::String(format_duckdb_timestamp(*u, *v)),
+        DVal::Date32(d) => {
+            let base = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
+            serde_json::Value::String((base + chrono::Duration::days(*d as i64)).format("%Y-%m-%d").to_string())
+        }
+        DVal::Time64(u, v) => serde_json::Value::String(format_duckdb_time(*u, *v)),
+        DVal::Interval { months, days, nanos } => {
+            serde_json::Value::String(format_duckdb_interval(*months, *days, *nanos))
+        }
+        DVal::Text(s) | DVal::Enum(s) => serde_json::Value::String(s.clone()),
+        DVal::Geometry(wkb) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(wkb)
+            .map(serde_json::Value::String)
+            .unwrap_or_else(|| serde_json::Value::String(format!("0x{}", hex::encode(wkb)))),
+        DVal::Blob(b) => serde_json::Value::String(format!("0x{}", hex::encode(b))),
+        DVal::List(items) | DVal::Array(items) => {
+            serde_json::Value::Array(items.iter().map(duckdb_owned_to_json).collect())
+        }
+        DVal::Struct(map) => {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in map.iter() {
+                obj.insert(k.clone(), duckdb_owned_to_json(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+        DVal::Map(map) => {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in map.iter() {
+                let key_str = match duckdb_owned_to_json(k) {
+                    serde_json::Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                obj.insert(key_str, duckdb_owned_to_json(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+        DVal::Union(inner) => duckdb_owned_to_json(inner),
+        other => serde_json::Value::String(format!("{other:?}")),
     }
 }
