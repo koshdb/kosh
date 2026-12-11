@@ -1198,18 +1198,16 @@ where
 
     fn render_vertical_scrollbar(
         &mut self,
-
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         Some(
             div()
-                .occlude()
                 .absolute()
                 .top(self.options.size.table_row_height())
+                .left_0()
                 .right_0()
                 .bottom_0()
-                .w(Scrollbar::width())
                 .child(Scrollbar::vertical(&self.vertical_scroll_handle).max_fps(60)),
         )
     }
@@ -1220,12 +1218,11 @@ where
         _: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
-            .occlude()
             .absolute()
+            .top(self.options.size.table_row_height())
             .left(self.fixed_head_cols_bounds.size.width)
             .right_0()
             .bottom_0()
-            .h(Scrollbar::width())
             .child(Scrollbar::horizontal(&self.horizontal_scroll_handle))
     }
 }

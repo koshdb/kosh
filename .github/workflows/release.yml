@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.1.0-beta.1)"
+        description: "Release tag to build and publish (e.g. v0.2.1)"
         required: true
-        default: "v0.1.0-beta.1"
+        default: "v0.2.1"
 
 permissions:
   contents: write
@@ -256,12 +256,11 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Workspace Window & Layout Memory (`workspace_layout.json`)**: Automatically remembers window position, size, maximized/fullscreen state, split sizes, dock open/collapsed states, and active panel tabs across restarts.
-            - **Saved Queries Library (`saved_queries.json`)**: Save (`Cmd/Ctrl+S` / `Cmd/Ctrl+Shift+S`), organize by folder, browse directly in Explorer & Search Everywhere, and reopen saved queries with dirty-tab `•` tracking.
-            - **Native Windows & Linux Desktop Packaging**: Eliminates the extra Windows console window via `windows_subsystem = "windows"`, removes duplicate Linux titlebar controls in favor of native OS server decorations, and bundles valid AppStream metadata (`cd.cc.kosh.Kosh.appdata.xml`) for zero-warning Linux AppImages.
-            - **Scroll-Synced DataGrid & Crisp Scrollbars**: Locks header horizontal scroll and pinned `#` column 100% with grid body scrolling, cleans up toolbar groups with row/col/latency stats moved to the bottom StatusBar, and keeps high-contrast scrollbars reliably visible on top across modals and panels.
-            - **Auto-Detecting Micro-Tools & Horizontal Scope View**: Auto-detects JSON, escaped JSON literals, JWTs, XML, URL query strings, and SQL inside a roomy formatter viewport, plus adds horizontal scrolling & toggleable line wrap across Execution Plan, SQL Diff, DDL & Routines, and Cell Inspector Scope View.
-            - **Zero Warnings & Auto-Updater**: Passes strict `rustc` & `clippy --all-targets -- -D warnings` with automatic post-update Release Notes and sanitized crash diagnostics.
+            - **Full Type Codecs Across All 11 Engines**: Native binary & spatial WKB/EWKB/WKT decoding for PostgreSQL PostGIS (`geometry`, `geography`), native `point`/`line`/`lseg`/`box`/`path`/`polygon`/`circle`, `numeric`, `inet`/`cidr`, `macaddr`, `timetz`, `interval`, multi-dimensional arrays, ranges, composites, enums, domains, and `pg_vector`; MSSQL temporal + XML + `[MS-SSCLRT]` spatial UDTs; DuckDB geometry/temporal/nested types; MySQL spatial + JSON + BIT; MongoDB BSON type inference + Decimal128/UUID; and ClickHouse typed decoding.
+            - **Clean Selectable Text, Dual Overlay Scrollbars & Smooth Resizers**: Fixes markdown list-item text & blue inline-code glare across Diagnostics, Crash Reports, History, DDL, Execution Plan, and SQL Diff; paints floating pill scrollbars on top of overflowing X & Y content on hover with zero track gutter; widens panel resizer handles with accurate sync.
+            - **Lazy SQL Console Persistence (`console_tabs.json`)**: Preserves all open query tabs, SQL buffers, connections, and active database contexts across restarts & auto-updates without waking inactive highlighters or allocating background RAM.
+            - **Console Connection + DB Picker, `(i)` Hints & Non-Capital Shortcuts**: Adds an interactive Connection Switcher alongside the Database Switcher, tucks shortcuts cleanly behind an `(i)` info popover, normalizes default keybindings to lowercase with modifiers (`Mod+k`, `Mod+Shift+p`, etc.), and adds `Copy as SQL UPDATE` in Data Grid.
+            - **Smaller Footprint & Native OS Window Controls**: Enables `opt-level = "z"` + full `lto = "fat"` in release builds, bounds table cache to 8 entries, suppresses console popups on Windows (`CREATE_NO_WINDOW`), uses native OS window controls cleanly on macOS, Windows, and Linux X11/Wayland (`app_id = cd.cc.kosh.Kosh`), and ships Zed-style community templates, `SECURITY.md`, and `docs/wiki`.
 
             ### Downloads
             | Platform | Architecture | Packages |
@@ -270,6 +269,8 @@ jobs:
             | **Windows** (10/11) | `x86_64`, `aarch64` | `.msi`, `-setup.exe`, portable `.zip` |
             | **Linux** | `x86_64`, `aarch64` | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` |
             | **Source** | Platform-independent | `.tar.gz`, `.zip` |
+
+            Documentation & Guides: [`docs/wiki/Home.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · Security Policy: [`SECURITY.md`](https://github.com/koshdb/kosh/blob/main/SECURITY.md)
 
             ### Verification
             Verify any downloaded binary against `SHA256SUMS.txt`:

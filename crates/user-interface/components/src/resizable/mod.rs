@@ -205,16 +205,14 @@ impl ResizableState {
 
     /// The `ix`` is the index of the panel to resize,
     /// and the `size` is the new size for the panel.
-    fn resize_panel(&mut self, ix: usize, size: Pixels, _: &mut Window, cx: &mut Context<Self>) {
-        let old_sizes = self.sizes.clone();
-
-        let mut ix = ix;
-        // Only resize the left panels.
-        if ix >= old_sizes.len() - 1 {
+    fn resize_panel(&mut self, mut ix: usize, size: Pixels, _: &mut Window, cx: &mut Context<Self>) {
+        // Only resize the non-trailing panels.
+        if ix + 1 >= self.sizes.len() {
             return;
         }
-        let container_size = self.available_container_size();
         self.sync_real_panel_sizes(cx);
+        let old_sizes = self.sizes.clone();
+        let container_size = self.available_container_size();
 
         let move_changed = size - old_sizes[ix];
         if move_changed == px(0.) {

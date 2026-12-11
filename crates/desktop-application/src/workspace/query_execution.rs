@@ -49,10 +49,67 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> QueryTab {
-        let lang = match engine.query_language() {
-            database_domain::QueryLanguage::Sql => "sql",
-            database_domain::QueryLanguage::MongoJson => "json",
-            database_domain::QueryLanguage::RedisCommand => "plaintext",
+        Self::build_tab_inner(
+            title,
+            connection_id,
+            engine,
+            initial_sql,
+            true,
+            theme,
+            prefs,
+            completion_provider,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_tab_lazy(
+        title: impl Into<String>,
+        connection_id: Option<Uuid>,
+        engine: EngineKind,
+        initial_sql: &str,
+        theme: &ResolvedKoshTheme,
+        prefs: &UiPreferences,
+        completion_provider: &Rc<KoshCompletionProvider>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> QueryTab {
+        Self::build_tab_inner(
+            title,
+            connection_id,
+            engine,
+            initial_sql,
+            false,
+            theme,
+            prefs,
+            completion_provider,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_tab_inner(
+        title: impl Into<String>,
+        connection_id: Option<Uuid>,
+        engine: EngineKind,
+        initial_sql: &str,
+        hydrate_now: bool,
+        theme: &ResolvedKoshTheme,
+        prefs: &UiPreferences,
+        completion_provider: &Rc<KoshCompletionProvider>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> QueryTab {
+        let lang = if hydrate_now {
+            match engine.query_language() {
+                database_domain::QueryLanguage::Sql => "sql",
+                database_domain::QueryLanguage::MongoJson => "json",
+                database_domain::QueryLanguage::RedisCommand => "plaintext",
+            }
+        } else {
+            "plaintext"
         };
         let editor = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -63,7 +120,11 @@ impl KoshWorkspace {
                     tab_size: 4,
                     hard_tabs: false,
                 })
-                .default_value(initial_sql.to_string());
+                .default_value(if hydrate_now {
+                    initial_sql.to_string()
+                } else {
+                    String::new()
+                });
             state.lsp.completion_provider = Some(completion_provider.clone());
             state
         });
@@ -92,13 +153,20 @@ impl KoshWorkspace {
             match ev {
                 InputEvent::Change => {
                     let text = ed.read(cx).value();
-                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    let mut should_save = false;
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                        && tab.lazy_sql.is_none()
+                    {
                         let diag = validate_query_syntax(&tab.engine, text.as_str());
                         tab.diagnostic = diag.summary;
                         tab.diagnostic_ok = diag.valid;
                         tab.dirty = text.as_str() != tab.saved_snapshot;
-                        cx.notify();
+                        should_save = true;
                     }
+                    if should_save {
+                        this.schedule_console_save(window, cx);
+                    }
+                    cx.notify();
                 }
                 InputEvent::PressEnter { secondary: true } => {
                     this.run_active_query(window, cx);
@@ -207,15 +275,28 @@ impl KoshWorkspace {
             }
         }));
 
-        let diag = validate_query_syntax(&engine, initial_sql);
+        let diag = if hydrate_now {
+            validate_query_syntax(&engine, initial_sql)
+        } else {
+            database_domain::SqlDiagnostic {
+                valid: true,
+                summary: "Idle (click tab to load)".to_string(),
+            }
+        };
         QueryTab {
             id: tab_id,
             title: title.into(),
             connection_id,
+            database_name: None,
             table_context: None,
             file_path: None,
             saved_query_id: None,
             saved_snapshot: initial_sql.to_string(),
+            lazy_sql: if hydrate_now {
+                None
+            } else {
+                Some(initial_sql.to_string())
+            },
             dirty: false,
             engine,
             editor,
@@ -225,6 +306,31 @@ impl KoshWorkspace {
             diagnostic_ok: diag.valid,
             last_error: None,
             _subs: subs,
+        }
+    }
+
+    pub(super) fn ensure_tab_hydrated(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.tabs.get_mut(ix)
+            && let Some(sql) = tab.lazy_sql.take()
+        {
+            let lang = match tab.engine.query_language() {
+                database_domain::QueryLanguage::Sql => "sql",
+                database_domain::QueryLanguage::MongoJson => "json",
+                database_domain::QueryLanguage::RedisCommand => "plaintext",
+            };
+            tab.editor.update(cx, |ed, cx| {
+                ed.set_highlighter(lang, cx);
+                ed.set_value(sql.clone(), window, cx);
+            });
+            let diag = validate_query_syntax(&tab.engine, &sql);
+            tab.diagnostic = diag.summary;
+            tab.diagnostic_ok = diag.valid;
+            tab.dirty = sql != tab.saved_snapshot;
         }
     }
 
@@ -815,11 +921,19 @@ impl KoshWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
+        self.ensure_tab_hydrated(ix, window, cx);
         self.active_tab_idx = ix;
         let conn_id = self.tabs[ix].connection_id;
+        let db_name = self.tabs[ix].database_name.clone();
         let tbl_ctx = self.tabs[ix].table_context.clone();
         if let Some(cid) = conn_id {
             self.active_connection_id = Some(cid);
+            if let Some(db) = db_name
+                && let Some(sess) = self.manager.get_session(cid)
+                && sess.active_database().as_deref() != Some(db.as_str())
+            {
+                self.switch_active_database(cid, db, window, cx);
+            }
         }
         self.active_table_context = tbl_ctx.clone();
         self.sync_completion_context();
@@ -827,6 +941,7 @@ impl KoshWorkspace {
         if sync_explorer {
             self.animate_explorer_to_context(conn_id, tbl_ctx.as_ref(), window, cx);
         }
+        self.schedule_console_save(window, cx);
         cx.notify();
     }
 
@@ -989,7 +1104,7 @@ impl KoshWorkspace {
                     Ok(res) => {
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
-                        if this.table_cache.len() >= 24
+                        if this.table_cache.len() >= 8
                             && let Some(oldest_k) = this
                                 .table_cache
                                 .iter()

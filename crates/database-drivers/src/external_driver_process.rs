@@ -32,6 +32,8 @@ impl ExternalProcessSession {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x0800_0000);
 
         let mut child = cmd.spawn().with_context(|| {
             format!(

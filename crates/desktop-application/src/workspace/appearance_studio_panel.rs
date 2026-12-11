@@ -11,7 +11,7 @@ use extension_runtime::{
     SHORTCUT_DESCRIPTORS, ShortcutCategory,
 };
 use ui_components::{
-    ActiveTheme as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
+    ActiveTheme as _, FocusableExt as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     command_palette::fuzzy_match_score,
     dock::FocusedPanelRegion,
@@ -201,16 +201,22 @@ impl KoshWorkspace {
                     .id("cust-app-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
+                    .min_w_0()
+                    .overflow_scrollbar()
                     .p_0()
-                    .pb_6()
+                    .pb_2()
                     .gap_0()
-                    .child(self.setting_card(
-                        "Workspace Layout",
-                        "Arrange docked Explorer, Editor, Grid, and Inspector panels in one click.",
-                        theme,
-                        cx,
-                        |card| {
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w(scaled_px(250.0, &self.prefs))
+                            .gap_0()
+                            .child(self.setting_card(
+                                "Workspace Layout",
+                                "Arrange docked Explorer, Editor, Grid, and Inspector panels in one click.",
+                                theme,
+                                cx,
+                                |card| {
                             card.child(
                                 h_flex().flex_wrap().gap_1().children(
                                     [
@@ -517,7 +523,7 @@ impl KoshWorkspace {
                                 ),
                             )
                         },
-                    ))
+                    )))
                     .into_any_element(),
 
                 CustomizeTab::DataGrid => {
@@ -833,9 +839,10 @@ impl KoshWorkspace {
                         .id("cust-grid-scroll")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scrollbar()
+                        .min_w_0()
+                        .overflow_scrollbar()
                         .p_0()
-                        .pb_6()
+                        .pb_2()
                         .gap_0()
                         .child(self.setting_card(
                             "Data Grid Layout & Display",
@@ -943,9 +950,10 @@ impl KoshWorkspace {
                     .id("cust-font-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
+                    .min_w_0()
+                    .overflow_scrollbar()
                     .p_0()
-                    .pb_6()
+                    .pb_2()
                     .gap_0()
                     .child(
                         v_flex()
@@ -1073,9 +1081,10 @@ impl KoshWorkspace {
                     .id("cust-theme-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
+                    .min_w_0()
+                    .overflow_scrollbar()
                     .p_0()
-                    .pb_6()
+                    .pb_2()
                     .gap_0()
                     .child(self.render_theme_gallery_group("DARK & OLED DISPLAYS", &themes, true, theme, window, cx))
                     .child(self.render_theme_gallery_group("LIGHT & DAYLIGHT DISPLAYS", &themes, false, theme, window, cx))
@@ -1225,7 +1234,7 @@ impl KoshWorkspace {
                 div()
                     .flex_1()
                     .min_w(px(76.0))
-                    .child(Input::new(input).with_size(Size::XSmall)),
+                    .child(Input::new(input).with_size(adaptive_input_size(&self.prefs))),
             )
     }
 
@@ -1369,6 +1378,8 @@ impl KoshWorkspace {
         ];
         let grays: [f32; 10] = [0.05, 0.12, 0.20, 0.30, 0.42, 0.54, 0.66, 0.78, 0.90, 0.98];
 
+        let btn_sz = adaptive_control_size(&self.prefs);
+        let in_sz = adaptive_input_size(&self.prefs);
         let card = v_flex()
             .id("ws-color-picker-card")
             .occlude()
@@ -1428,7 +1439,7 @@ impl KoshWorkspace {
                     .child(
                         Button::new("cp-close")
                             .ghost()
-                            .with_size(Size::XSmall)
+                            .with_size(btn_sz)
                             .icon(IconName::Close)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.color_picker = None;
@@ -1536,7 +1547,7 @@ impl KoshWorkspace {
                                     .child(
                                         Button::new("cp-l-minus")
                                             .outline()
-                                            .with_size(Size::XSmall)
+                                            .with_size(btn_sz)
                                             .label("Darker")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.set_color_picker_hsl(hue, sat, light - 0.08, window, cx);
@@ -1545,7 +1556,7 @@ impl KoshWorkspace {
                                     .child(
                                         Button::new("cp-l-plus")
                                             .outline()
-                                            .with_size(Size::XSmall)
+                                            .with_size(btn_sz)
                                             .label("Lighter")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.set_color_picker_hsl(hue, sat, light + 0.08, window, cx);
@@ -1558,7 +1569,7 @@ impl KoshWorkspace {
                 h_flex()
                     .gap_1p5()
                     .items_center()
-                    .child(div().flex_1().child(Input::new(&picker.hex_input).with_size(Size::XSmall)))
+                    .child(div().flex_1().child(Input::new(&picker.hex_input).with_size(in_sz)))
                     .when_some(
                         match target {
                             ColorPickerTarget::GridTypeColor(cat) => Some(cat),
@@ -1568,7 +1579,7 @@ impl KoshWorkspace {
                             row.child(
                                 Button::new("cp-auto-reset")
                                     .outline()
-                                    .with_size(Size::XSmall)
+                                    .with_size(btn_sz)
                                     .label("Auto")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         style_for_category_mut(&mut this.prefs.grid_type_styles, cat)
@@ -1582,7 +1593,7 @@ impl KoshWorkspace {
                     .child(
                         Button::new("cp-done")
                             .primary()
-                            .with_size(Size::XSmall)
+                            .with_size(btn_sz)
                             .label("Done")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.color_picker = None;
@@ -1755,10 +1766,10 @@ impl KoshWorkspace {
             .id(SharedString::from(format!("{id_prefix}-scroll")))
             .flex_1()
             .min_h_0()
-            .overflow_y_scrollbar()
+            .min_w_0()
+            .overflow_scrollbar()
             .p_0()
-            .pr_4()
-            .pb_6()
+            .pb_2()
             .gap_0()
             .child(
                 h_flex()

@@ -648,7 +648,8 @@ impl Paragraph {
                         });
                     }
                     if style.code {
-                        highlight.background_color = Some(cx.theme().accent);
+                        highlight.background_color = Some(cx.theme().secondary);
+                        highlight.color = Some(cx.theme().secondary_foreground);
                     }
 
                     if let Some(mut link_mark) = style.link.clone() {
@@ -896,7 +897,9 @@ impl Node {
                 spread,
                 checked,
             } => v_flex()
-                .id("li")
+                .id(("li", ix))
+                .w_full()
+                .min_w_0()
                 .when(*spread, |this| this.child(div()))
                 .children({
                     let mut items: Vec<Div> = Vec::with_capacity(children.len());
@@ -923,14 +926,20 @@ impl Node {
                                 if last_not_list
                                     && let Some(item_item) = items.last_mut() {
                                         item_item.extend(vec![
-                                            div().overflow_hidden().child(text).into_any_element(),
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .child(text)
+                                                .into_any_element(),
                                         ]);
                                         continue;
                                     }
 
                                 items.push(
                                     h_flex()
-                                        .flex_1()
+                                        .w_full()
+                                        .min_w_0()
                                         .relative()
                                         .items_start()
                                         .content_start()
@@ -964,7 +973,7 @@ impl Node {
                                                     }),
                                             )
                                         })
-                                        .child(div().overflow_hidden().child(text)),
+                                        .child(div().flex_1().min_w_0().overflow_hidden().child(text)),
                                 );
                             }
                             Node::List { .. } => {

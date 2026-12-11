@@ -583,6 +583,7 @@ impl KoshWorkspace {
         self.table_designer_modal = None;
         self.commit_diff_modal = None;
         self.context_menu = None;
+        self.show_console_info_popover = false;
         self.color_picker = None;
         self.recording_shortcut_id = None;
         if let Some(prev) = self.previous_focus.take() {
@@ -1058,10 +1059,9 @@ impl KoshWorkspace {
         if shortcut_matches(cx, "close_active_tab", &ev.keystroke) {
             if self.tabs.len() > 1 {
                 self.tabs.remove(self.active_tab_idx);
-                if self.active_tab_idx >= self.tabs.len() {
-                    self.active_tab_idx = self.tabs.len() - 1;
-                }
-                cx.notify();
+                let next = self.active_tab_idx.min(self.tabs.len() - 1);
+                self.activate_console_tab(next, true, window, cx);
+                self.schedule_console_save(window, cx);
             }
             cx.stop_propagation();
             return;

@@ -1,0 +1,28 @@
+title: "Q&A: "
+body:
+  - type: markdown
+    attributes:
+      value: Ask questions about connecting databases, keyboard shortcuts, Rhai customization scripts, external driver plugins, or self-building Kosh.
+  - type: dropdown
+    id: topic
+    attributes:
+      label: Topic
+      options:
+        - Connecting Databases & TLS
+        - Keyboard Shortcuts & Keymaps
+        - Rhai Scripts & Extensions
+        - Building / Packaging from Source
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Question
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Kosh Version & OS
+      placeholder: e.g. 0.2.1 on macOS / Ubuntu 24.04 / Windows 11

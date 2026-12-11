@@ -1,0 +1,18 @@
+title: "[Design / RFC]: "
+labels: ["rfc"]
+body:
+  - type: markdown
+    attributes:
+      value: Propose architectural changes, new driver traits, UI toolkit upgrades, or open roadmap discussions.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Detailed Design & Alternatives Considered
+    validations:
+      required: true

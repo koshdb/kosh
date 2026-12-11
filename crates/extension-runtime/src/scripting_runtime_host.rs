@@ -90,7 +90,7 @@ impl ExtensionHost {
         module.set_native_fn("version", || {
             Ok(option_env!("KOSH_VERSION")
                 .filter(|v| !v.is_empty())
-                .unwrap_or("0.2.0-beta.6")
+                .unwrap_or("0.2.1")
                 .to_string())
         });
 

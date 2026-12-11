@@ -106,9 +106,10 @@ impl<T: 'static, E: 'static + Render> Element for ResizeHandle<T, E> {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        const EDGE_OVERLAP: Pixels = px(2.);
+        const EDGE_OVERLAP: Pixels = px(5.);
         let panel_gap = self.gap.max(px(0.));
-        // Total interactive thickness & highlight band = gap + 4px (2px overlapping into each adjacent panel)
+        // Total interactive thickness & highlight band = gap + 10px (5px overlapping into each adjacent panel)
+        // so split handles are effortless to acquire on both 1x and Retina displays.
         let hit_thickness = panel_gap + EDGE_OVERLAP * 2.;
         let leading_offset = -(panel_gap + EDGE_OVERLAP);
         let axis = self.axis;

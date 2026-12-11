@@ -11,20 +11,20 @@ use database_domain::{
     CatalogSnapshot, ConnectionProfile, EngineKind, RoutineInfo, RoutineKind, TableInfo, TableKind,
 };
 use ui_components::{
-    ActiveTheme as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
+    ActiveTheme as _, FocusableExt as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     command_palette::fuzzy_matches,
     h_flex,
     input::Input,
-    scroll::{Scrollbar, ScrollbarShow},
+    scroll::ScrollableElement as _,
     v_flex,
 };
 
 use crate::dock_panel_host::WorkspaceSection;
 use crate::saved_query_library::SavedQuery;
 use crate::theme_and_preferences_bridge::{
-    ResolvedKoshTheme, column_type_visual, engine_color, engine_icon,
-    hex_hsla, r_pill, r_xs, scaled_px,
+    ResolvedKoshTheme, adaptive_control_size, adaptive_input_size, column_type_visual,
+    engine_color, engine_icon, hex_hsla, r_pill, r_xs, scaled_px,
 };
 
 
@@ -277,6 +277,8 @@ impl KoshWorkspace {
             .value()
             .trim()
             .to_ascii_lowercase();
+        let btn_sz = adaptive_control_size(&self.prefs);
+        let input_sz = adaptive_input_size(&self.prefs);
 
         let hidden_count = self.profiles.iter().filter(|p| p.hidden).count();
         let mut flat_items: Vec<gpui::AnyElement> = Vec::new();
@@ -502,7 +504,7 @@ impl KoshWorkspace {
                                         .child(
                                             Button::new(("conn-edit", cid.as_u128() as u64))
                                                 .ghost()
-                                                .with_size(Size::XSmall)
+                                                .with_size(btn_sz)
                                                 .icon(IconName::Settings2)
                                                 .tooltip("Edit Connection")
                                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -513,7 +515,7 @@ impl KoshWorkspace {
                                         .child(
                                             Button::new(("conn-hide", cid.as_u128() as u64))
                                                 .ghost()
-                                                .with_size(Size::XSmall)
+                                                .with_size(btn_sz)
                                                 .icon(if is_hidden_prof {
                                                     IconName::Eye
                                                 } else {
@@ -532,7 +534,7 @@ impl KoshWorkspace {
                                         .child(
                                             Button::new(("conn-del", cid.as_u128() as u64))
                                                 .ghost()
-                                                .with_size(Size::XSmall)
+                                                .with_size(btn_sz)
                                                 .icon(IconName::Close)
                                                 .tooltip("Remove Connection")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -684,7 +686,7 @@ impl KoshWorkspace {
                     .child(
                         Button::new("exp-reveal-hidden-inline")
                             .outline()
-                            .with_size(Size::XSmall)
+                            .with_size(btn_sz)
                             .icon(IconName::Eye)
                             .label("Show")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -767,7 +769,7 @@ impl KoshWorkspace {
                     .child(
                         Button::new("exp-save-active-query")
                             .ghost()
-                            .with_size(Size::XSmall)
+                            .with_size(btn_sz)
                             .icon(IconName::Plus)
                             .label("Save")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -861,7 +863,7 @@ impl KoshWorkspace {
                                 .child(
                                     Button::new(("exp-sq-del", qid.as_u128() as u64))
                                         .ghost()
-                                        .with_size(Size::XSmall)
+                                        .with_size(btn_sz)
                                         .icon(IconName::Delete)
                                         .tooltip("Delete saved query")
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -885,19 +887,21 @@ impl KoshWorkspace {
             .overflow_hidden()
             .child(
                 h_flex()
+                    .id("exp-toolbar-scroll")
                     .px_1p5()
                     .py_1()
                     .gap_1()
+                    .overflow_x_scroll()
                     .border_b_1()
                     .border_color(theme.border)
                     .bg(gpui::transparent_black())
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w(scaled_px(108.0, &self.prefs)).child(
                             Input::new(&self.explorer_filter)
-                                .with_size(Size::XSmall)
+                                .with_size(input_sz)
                                 .prefix(
                                     Icon::new(IconName::Search)
-                                        .size(px(12.0))
+                                        .size(scaled_px(12.0, &self.prefs))
                                         .text_color(theme.text_muted),
                                 )
                                 .cleanable(true),
@@ -907,7 +911,7 @@ impl KoshWorkspace {
                         row.child(
                             Button::new("exp-hidden-toggle")
                                 .outline()
-                                .with_size(Size::XSmall)
+                                .with_size(btn_sz)
                                 .icon(if self.show_hidden_connections {
                                     IconName::Eye
                                 } else {
@@ -928,7 +932,7 @@ impl KoshWorkspace {
                     .child(
                         Button::new("exp-mode-toggle")
                             .outline()
-                            .with_size(Size::XSmall)
+                            .with_size(btn_sz)
                             .icon(if self.prefs.explorer_detailed {
                                 IconName::Layers
                             } else {
@@ -952,7 +956,7 @@ impl KoshWorkspace {
                     .child(
                         Button::new("exp-add")
                             .outline()
-                            .with_size(Size::XSmall)
+                            .with_size(btn_sz)
                             .icon(IconName::Plus)
                             .tooltip("New Database Connection")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -961,36 +965,22 @@ impl KoshWorkspace {
                     ),
             )
             .child(
-                div()
-                    .relative()
+                v_flex()
+                    .id("explorer-scroll")
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .w_full()
-                    .overflow_hidden()
+                    .py_1()
+                    .pb_2()
+                    .gap_0()
+                    .overflow_scrollbar()
                     .child(
                         v_flex()
-                            .id("explorer-scroll")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.explorer_scroll)
-                            .py_1()
-                            .pb_4()
-                            .pl_0()
-                            .pr_3()
+                            .min_w(scaled_px(210.0, &self.prefs))
+                            .w_full()
                             .gap_0()
                             .children(flat_items),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .bottom_0()
-                            .w(px(14.0))
-                            .child(
-                                Scrollbar::vertical(&self.explorer_scroll)
-                                    .scrollbar_show(ScrollbarShow::Always),
-                            ),
                     ),
             )
     }
@@ -1180,7 +1170,7 @@ impl KoshWorkspace {
         h_flex()
             .id(SharedString::from(id_str))
             .w_full()
-            .h(px(24.0))
+            .h(scaled_px(24.0, &self.prefs))
             .pl(px(4.0))
             .pr_2()
             .items_center()
@@ -1442,7 +1432,7 @@ impl KoshWorkspace {
                 vw.name
             )))
             .w_full()
-            .h(px(24.0))
+            .h(scaled_px(24.0, &self.prefs))
             .pl(px(4.0))
             .pr_2()
             .items_center()
@@ -1534,7 +1524,7 @@ impl KoshWorkspace {
                 rtn.name
             )))
             .w_full()
-            .h(px(24.0))
+            .h(scaled_px(24.0, &self.prefs))
             .pl(px(4.0))
             .pr_2()
             .items_center()

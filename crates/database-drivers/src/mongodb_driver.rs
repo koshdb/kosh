@@ -588,16 +588,41 @@ fn documents_to_result(
     }
     ordered_keys.extend(keys);
 
+    let mut col_types = vec![String::new(); ordered_keys.len()];
+    for doc in &docs {
+        for (idx, k) in ordered_keys.iter().enumerate() {
+            if let Some(val) = doc.get(k) {
+                let kind = bson_type_name(val);
+                if kind == "Null" {
+                    continue;
+                }
+                if col_types[idx].is_empty() {
+                    col_types[idx] = kind.to_string();
+                } else if col_types[idx] != kind && col_types[idx] != "Mixed" {
+                    col_types[idx] = "Mixed".to_string();
+                }
+            }
+        }
+    }
+
     let mut columns: Vec<ColumnMeta> = ordered_keys
         .iter()
-        .map(|k| ColumnMeta {
-            name: k.clone(),
-            data_type: "BSON".to_string(),
-            nullable: true,
-            is_primary_key: k == "_id",
-            is_foreign_key: false,
-            auto_increment: false,
-            default_expr: None,
+        .enumerate()
+        .map(|(idx, k)| {
+            let ty = if col_types[idx].is_empty() {
+                "BSON".to_string()
+            } else {
+                col_types[idx].clone()
+            };
+            ColumnMeta {
+                name: k.clone(),
+                data_type: ty,
+                nullable: true,
+                is_primary_key: k == "_id",
+                is_foreign_key: false,
+                auto_increment: false,
+                default_expr: None,
+            }
         })
         .collect();
     columns.push(ColumnMeta::simple("_document_json", "JSON"));
@@ -635,9 +660,29 @@ fn bson_to_value(b: &Bson) -> Value {
         Bson::Int32(i) => Value::I64(*i as i64),
         Bson::Int64(i) => Value::I64(*i),
         Bson::Double(f) => Value::F64(*f),
+        Bson::Decimal128(d) => Value::Decimal(d.to_string().to_compact_string()),
         Bson::String(s) => Value::Text(s.to_compact_string()),
         Bson::ObjectId(oid) => Value::Text(oid.to_hex().to_compact_string()),
-        Bson::DateTime(dt) => Value::DateTime(dt.to_string().to_compact_string()),
+        Bson::DateTime(dt) => Value::DateTime(
+            dt.try_to_rfc3339_string()
+                .unwrap_or_else(|_| dt.to_string())
+                .to_compact_string(),
+        ),
+        Bson::Timestamp(ts) => {
+            Value::DateTime(format!("Timestamp({}, {})", ts.time, ts.increment).to_compact_string())
+        }
+        Bson::Binary(bin) => {
+            if matches!(bin.subtype, mongodb::bson::spec::BinarySubtype::Uuid)
+                && let Ok(raw) = <[u8; 16]>::try_from(bin.bytes.as_slice())
+            {
+                Value::Uuid(raw)
+            } else {
+                Value::Bytes(Arc::from(bin.bytes.as_slice()))
+            }
+        }
+        Bson::RegularExpression(re) => {
+            Value::Text(format!("/{}/{}", re.pattern, re.options).to_compact_string())
+        }
         Bson::Document(d) => Value::Json(Arc::from(
             serde_json::to_string(d).unwrap_or_else(|_| "{}".to_string()),
         )),
@@ -651,6 +696,7 @@ fn bson_to_value(b: &Bson) -> Value {
 fn bson_type_name(b: &Bson) -> &'static str {
     match b {
         Bson::Double(_) => "Double",
+        Bson::Decimal128(_) => "Decimal128",
         Bson::String(_) => "String",
         Bson::Array(_) => "Array",
         Bson::Document(_) => "Document",
@@ -659,6 +705,9 @@ fn bson_type_name(b: &Bson) -> &'static str {
         Bson::Int64(_) => "Int64",
         Bson::ObjectId(_) => "ObjectId",
         Bson::DateTime(_) => "DateTime",
+        Bson::Timestamp(_) => "Timestamp",
+        Bson::Binary(_) => "Binary",
+        Bson::RegularExpression(_) => "RegExp",
         Bson::Null => "Null",
         _ => "BSON",
     }

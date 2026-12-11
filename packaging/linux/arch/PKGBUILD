@@ -1,6 +1,6 @@
 # Arch Linux / Manjaro / EndeavourOS PKGBUILD
 pkgname=kosh
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Native GPU-accelerated multi-database IDE built with Rust and GPUI"
 arch=('x86_64' 'aarch64')

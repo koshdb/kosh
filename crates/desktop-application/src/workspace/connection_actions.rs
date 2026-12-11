@@ -191,6 +191,12 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(()) => {
+                        if let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                            && tab.connection_id == Some(conn_id)
+                        {
+                            tab.database_name = Some(target_db.clone());
+                            this.schedule_console_save(window, cx);
+                        }
                         this.status_notice = format!("Active database: {target_db}");
                         push_simple_toast(
                             "db-switch",

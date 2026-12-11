@@ -46,10 +46,12 @@ pub(crate) struct QueryTab {
     pub(crate) id: Uuid,
     pub(crate) title: String,
     pub(crate) connection_id: Option<Uuid>,
+    pub(crate) database_name: Option<String>,
     pub(crate) table_context: Option<(Uuid, Option<String>, String)>,
     pub(crate) file_path: Option<PathBuf>,
     pub(crate) saved_query_id: Option<Uuid>,
     pub(crate) saved_snapshot: String,
+    pub(crate) lazy_sql: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) engine: EngineKind,
     pub(crate) editor: Entity<InputState>,
@@ -157,6 +159,7 @@ pub(crate) enum WorkspaceMenuTarget {
     ExplorerConnection(Uuid),
     ExplorerTable(Uuid, TableInfo),
     ExplorerView(Uuid, TableInfo),
+    ConnectionSwitcher,
     DatabaseSwitcher(Uuid),
 }
 

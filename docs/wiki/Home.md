@@ -1,0 +1,14 @@
+# Kosh Documentation Wiki
+
+Welcome to the official **Kosh** documentation!
+
+**Kosh** ([https://kosh.cc.cd](https://kosh.cc.cd)) is a GPU-accelerated, memory-efficient multi-database desktop IDE built in **Rust** and **GPUI**, combining DataGrip & DBeaver workflows with native binaries for **macOS**, **Windows**, and **Linux**.
+
+## Pages
+
+- [Architecture & Memory Model](Architecture.md)
+- [Supported Database Drivers & Types](Database-Drivers.md)
+- [Keyboard Shortcuts & Navigation](Keyboard-Shortcuts.md)
+- [Extensions & Pure-Rust Rhai Scripting](Extensions-and-Rhai.md)
+- [Cross-Platform Packaging, Signing & Auto-Updates](Packaging-and-Signing.md)
+- [Security Policy](../../SECURITY.md)

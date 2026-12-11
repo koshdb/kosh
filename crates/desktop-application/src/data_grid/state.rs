@@ -10,7 +10,6 @@ use crate::theme_and_preferences_bridge::ResolvedKoshTheme;
 pub(super) const GUTTER_WIDTH: f32 = 54.0;
 pub(super) const HEADER_HEIGHT: f32 = 42.0;
 pub(super) const COMPACT_HEADER_HEIGHT: f32 = 28.0;
-pub(super) const SCROLLBAR_WIDTH: f32 = 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ResultViewMode {
