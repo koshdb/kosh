@@ -774,10 +774,10 @@ impl Element for Scrollbar {
                             .try_global::<crate::dock::FocusedPanelRegion>()
                             .and_then(|r| r.overlay_bounds)
                         {
-                            hitbox_bounds.left() >= ov.left() - px(2.)
-                                && hitbox_bounds.right() <= ov.right() + px(2.)
-                                && hitbox_bounds.top() >= ov.top() - px(2.)
-                                && hitbox_bounds.bottom() <= ov.bottom() + px(2.)
+                            hitbox_bounds.left() >= ov.left() - px(16.)
+                                && hitbox_bounds.right() <= ov.right() + px(16.)
+                                && hitbox_bounds.top() >= ov.top() - px(16.)
+                                && hitbox_bounds.bottom() <= ov.bottom() + px(16.)
                         } else {
                             true
                         }
@@ -871,18 +871,22 @@ impl Element for Scrollbar {
                                 .try_global::<crate::dock::FocusedPanelRegion>()
                                 .and_then(|r| r.overlay_bounds)
                             {
-                                hitbox_bounds.left() >= ov.left() - px(2.)
-                                    && hitbox_bounds.right() <= ov.right() + px(2.)
-                                    && hitbox_bounds.top() >= ov.top() - px(2.)
-                                    && hitbox_bounds.bottom() <= ov.bottom() + px(2.)
+                                hitbox_bounds.left() >= ov.left() - px(16.)
+                                    && hitbox_bounds.right() <= ov.right() + px(16.)
+                                    && hitbox_bounds.top() >= ov.top() - px(16.)
+                                    && hitbox_bounds.bottom() <= ov.bottom() + px(16.)
                             } else {
                                 true
                             };
-                            let content_hovered =
-                                allowed_in_overlay && hitbox_bounds.contains(&event.position);
-                            if state.get().hovered_content != content_hovered {
-                                state.set(state.get().with_hovered_content(content_hovered));
-                                notify = true;
+                            if is_hover_to_show {
+                                let content_hovered =
+                                    allowed_in_overlay && hitbox_bounds.contains(&event.position);
+                                if state.get().hovered_content != content_hovered {
+                                    state.set(state.get().with_hovered_content(content_hovered));
+                                    notify = true;
+                                }
+                            } else if state.get().hovered_content {
+                                state.set(state.get().with_hovered_content(false));
                             }
 
                             // When is hover to show mode or it was visible,

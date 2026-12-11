@@ -112,6 +112,7 @@ impl ConnectionManager {
         ensure_tls_crypto_provider();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .max_blocking_threads(6)
             .thread_name("db-async-io")
             .enable_all()
             .build()

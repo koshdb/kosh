@@ -533,6 +533,7 @@ impl KoshWorkspace {
 
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
+                trim_allocator_caches();
                 this.rss_mb = read_process_rss_mb();
                 let preview: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
                 let short_preview: String = preview.chars().take(90).collect();
@@ -967,7 +968,7 @@ impl KoshWorkspace {
         let fks = table.foreign_keys.clone();
         let page_size = self.prefs.page_size;
         let cache_key = (conn_id, schema.clone(), tname.clone());
-        let cached = self.table_cache.get(&cache_key).cloned();
+        let cached = self.table_cache.remove(&cache_key);
 
         let Some(session) = self.manager.get_session(conn_id) else {
             if let Some(entry) = cached {
@@ -1099,28 +1100,46 @@ impl KoshWorkspace {
 
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
+                trim_allocator_caches();
                 this.rss_mb = read_process_rss_mb();
                 match page {
                     Ok(res) => {
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
-                        if this.table_cache.len() >= 8
-                            && let Some(oldest_k) = this
+                        let entry_bytes = res.grid.approx_mem_bytes();
+                        const MAX_CACHE_BYTES: usize = 3 * 1024 * 1024;
+                        if entry_bytes <= 1_500_000 {
+                            let total_cached: usize = this
                                 .table_cache
-                                .iter()
-                                .min_by_key(|(_, v)| v.cached_at)
-                                .map(|(k, _)| k.clone())
-                        {
-                            this.table_cache.remove(&oldest_k);
+                                .values()
+                                .map(|c| c.result.grid.approx_mem_bytes())
+                                .sum();
+                            let mut cur_bytes = total_cached;
+                            while (this.table_cache.len() >= 3 || cur_bytes + entry_bytes > MAX_CACHE_BYTES)
+                                && !this.table_cache.is_empty()
+                            {
+                                if let Some(oldest_k) = this
+                                    .table_cache
+                                    .iter()
+                                    .min_by_key(|(_, v)| v.cached_at)
+                                    .map(|(k, _)| k.clone())
+                                {
+                                    if let Some(removed) = this.table_cache.remove(&oldest_k) {
+                                        cur_bytes = cur_bytes.saturating_sub(removed.result.grid.approx_mem_bytes());
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            this.table_cache.insert(
+                                cache_key.clone(),
+                                CachedTablePage {
+                                    result: res.clone(),
+                                    fks: fks.clone(),
+                                    cached_at: std::time::Instant::now(),
+                                },
+                            );
                         }
-                        this.table_cache.insert(
-                            cache_key.clone(),
-                            CachedTablePage {
-                                result: res.clone(),
-                                fks: fks.clone(),
-                                cached_at: std::time::Instant::now(),
-                            },
-                        );
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.grid.update(cx, |g, cx| {
                                 g.set_loading(None, cx);

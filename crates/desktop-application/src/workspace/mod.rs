@@ -1,7 +1,7 @@
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Point, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
+    ParentElement as _, Point, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use parking_lot::RwLock;
 use std::cell::RefCell;
@@ -94,7 +94,8 @@ pub struct KoshWorkspace {
     pub(crate) connecting_ids: HashSet<Uuid>,
     pub(crate) expanded_nodes: HashSet<String>,
     pub(crate) explorer_filter: Entity<InputState>,
-    pub(crate) explorer_scroll: ScrollHandle,
+    pub(crate) explorer_scroll: UniformListScrollHandle,
+    pub(crate) history_scroll: UniformListScrollHandle,
     pub(crate) explorer_row_positions: Rc<RefCell<HashMap<String, usize>>>,
     pub(crate) explorer_anim_gen: u64,
 
@@ -756,7 +757,8 @@ impl KoshWorkspace {
             connecting_ids: HashSet::new(),
             expanded_nodes: HashSet::new(),
             explorer_filter,
-            explorer_scroll: ScrollHandle::new(),
+            explorer_scroll: UniformListScrollHandle::new(),
+            history_scroll: UniformListScrollHandle::new(),
             explorer_row_positions: Rc::new(RefCell::new(HashMap::new())),
             explorer_anim_gen: 0,
             tabs: restored_tabs,
@@ -1982,7 +1984,7 @@ impl Render for KoshWorkspace {
                             .child(
                                 div()
                                     .text_color(theme.text_muted)
-                                    .child(format!("RAM {:.0} MB", self.rss_mb)),
+                                    .child(format!("RAM {:.0} MB", read_process_rss_mb())),
                             ),
                     ),
             )

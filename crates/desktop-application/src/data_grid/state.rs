@@ -11,6 +11,53 @@ pub(super) const GUTTER_WIDTH: f32 = 54.0;
 pub(super) const HEADER_HEIGHT: f32 = 42.0;
 pub(super) const COMPACT_HEADER_HEIGHT: f32 = 28.0;
 
+/// Compute the horizontally visible column range `[start..end)` plus exact left/right
+/// pixel spacer widths so total row & header width stays identical without building
+/// off-screen GPUI column elements on 100+ column tables.
+pub(crate) fn visible_col_window(
+    col_widths: &[f32],
+    scroll_x: f32,
+    viewport_w: f32,
+) -> (usize, usize, f32, f32) {
+    let total = col_widths.len();
+    if total == 0 {
+        return (0, 0, 0.0, 0.0);
+    }
+    let overscan = 240.0_f32;
+    let sx = scroll_x.max(0.0);
+    let win_start = (sx - overscan).max(0.0);
+    let win_end = sx + viewport_w.max(400.0) + overscan;
+
+    let mut x = GUTTER_WIDTH;
+    let mut vis_start = total;
+    let mut vis_end = 0;
+    let mut left_spacer = 0.0_f32;
+    let mut right_spacer = 0.0_f32;
+
+    for (c, &w) in col_widths.iter().enumerate() {
+        let cell_end = x + w;
+        if cell_end >= win_start && x <= win_end {
+            if vis_start == total {
+                vis_start = c;
+            }
+            vis_end = c + 1;
+        } else if cell_end < win_start {
+            left_spacer += w;
+        } else {
+            right_spacer += w;
+        }
+        x = cell_end;
+    }
+
+    if vis_start >= total {
+        vis_start = 0;
+        vis_end = total.min(1);
+        left_spacer = 0.0;
+        right_spacer = col_widths.iter().skip(vis_end).sum();
+    }
+    (vis_start, vis_end, left_spacer, right_spacer)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ResultViewMode {
     Table,

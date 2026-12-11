@@ -1,7 +1,8 @@
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
+    Context, InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, MouseButton,
+    MouseDownEvent, ParentElement as _, ScrollDelta, ScrollWheelEvent,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    rems, uniform_list,
 };
 use database_domain::format_sql_pretty;
 use ui_components::{
@@ -9,7 +10,7 @@ use ui_components::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, Scrollbar},
     text::TextView,
     v_flex,
 };
@@ -355,162 +356,182 @@ impl KoshWorkspace {
                                 )
                             }),
                     )
-                    .child(
-                        v_flex()
-                            .id("hist-scroll")
+                    .child({
+                        let hist_len = self.history.len();
+                        div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .min_w_0()
-                            .overflow_scrollbar()
-                            .p_1p5()
-                            .pb_2()
-                            .gap_1()
-                            .when(self.history.is_empty(), |col| {
+                            .w_full()
+                            .overflow_hidden()
+                            .when(hist_len == 0, |col| {
                                 col.child(
                                     div()
-                                        .p_2()
+                                        .p_3()
                                         .text_xs()
                                         .text_color(theme.text_muted)
                                         .child("No query history recorded yet."),
                                 )
                             })
-                            .children(self.history.iter().enumerate().map(|(ix, h)| {
-                                let sql_to_load = if h.sql.is_empty() {
-                                    h.sql_preview.clone()
-                                } else {
-                                    h.sql.clone()
-                                };
-                                let sql_copy = sql_to_load.clone();
-                                let err_copy = h.error.clone();
-                                div()
-                                    .id(("hist-entry", ix))
-                                    .w_full()
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded(r_xs(cx))
-                                    .bg(theme.bg_surface)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.bg_elevated))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                                            let sql_val = sql_to_load.clone();
-                                            tab.editor.update(cx, |ed, cx| {
-                                                ed.set_value(sql_val, window, cx);
-                                            });
-                                            this.reveal_section(
-                                                WorkspaceSection::QueryEditor,
-                                                window,
-                                                cx,
-                                            );
-                                            this.status_notice =
-                                                "Loaded query from history into SQL Console."
-                                                    .to_string();
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .justify_between()
-                                            .items_center()
-                                            .gap_2()
-                                            .text_xs()
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .child(
-                                                        div()
-                                                            .text_color(theme.text_muted)
-                                                            .child(h.timestamp.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_color(theme.accent)
-                                                            .child(h.engine.clone()),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .font_family(cx.theme().mono_font_family.clone())
-                                                            .text_color(if h.ok {
-                                                                theme.text_primary
-                                                            } else {
-                                                                theme.danger
-                                                            })
-                                                            .truncate()
-                                                            .child(h.sql_preview.clone()),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .flex_none()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                    .child(
-                                                        if h.ok {
-                                                            div()
-                                                                .text_color(theme.text_muted)
-                                                                .child(format!(
-                                                                    "{} rows · {:.1} ms",
-                                                                    h.rows, h.duration_ms
-                                                                ))
-                                                                .into_any_element()
-                                                        } else {
-                                                            let err_msg = h
-                                                                .error
-                                                                .clone()
-                                                                .unwrap_or_else(|| "ERR".to_string());
-                                                            div()
-                                                                .max_w(px(320.0))
-                                                                .text_color(theme.danger)
-                                                                .child(
-                                                                    TextView::markdown(
-                                                                        SharedString::from(format!("hist-err-{ix}")),
-                                                                        err_msg,
-                                                                        window,
-                                                                        cx,
-                                                                    )
-                                                                    .selectable(true),
-                                                                )
-                                                                .into_any_element()
-                                                        },
-                                                    )
-                                                    .when_some(err_copy, |bar, err_s| {
-                                                        bar.child(
-                                                            Button::new(("hist-cp-err", ix))
-                                                                .ghost()
-                                                                .with_size(btn_sz)
-                                                                .label("Copy Err")
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(err_s.clone()));
-                                                                    this.status_notice = "Copied query error from history.".to_string();
-                                                                    cx.notify();
-                                                                })),
-                                                        )
-                                                    })
-                                                    .child(
-                                                        Button::new(("hist-cp-sql", ix))
-                                                            .ghost()
-                                                            .with_size(btn_sz)
-                                                            .icon(IconName::Copy)
-                                                            .tooltip("Copy SQL from history")
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql_copy.clone()));
-                                                                this.status_notice = "Copied query from history.".to_string();
+                            .when(hist_len > 0, |col| {
+                                col.child(
+                                    uniform_list(
+                                        "hist-vlist",
+                                        hist_len,
+                                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                            let theme = this.theme.clone();
+                                            let mono = cx.theme().mono_font_family.clone();
+                                            let btn_sz = adaptive_control_size(&this.prefs);
+                                            let r_b = r_xs(cx);
+                                            let items: Vec<_> = range
+                                                .filter_map(|ix| this.history.get(ix).cloned().map(|h| (ix, h)))
+                                                .collect();
+                                            items
+                                                .into_iter()
+                                                .map(|(ix, h)| {
+                                                    let sql_to_load = if h.sql.is_empty() {
+                                                        h.sql_preview.clone()
+                                                    } else {
+                                                        h.sql.clone()
+                                                    };
+                                                    let sql_copy = sql_to_load.clone();
+                                                    let err_copy = h.error.clone();
+                                                    h_flex()
+                                                        .id(("hist-entry", ix))
+                                                        .w_full()
+                                                        .min_w_full()
+                                                        .h(px(30.0))
+                                                        .px_2p5()
+                                                        .gap_2()
+                                                        .justify_between()
+                                                        .items_center()
+                                                        .border_b_1()
+                                                        .border_color(theme.border.opacity(0.65))
+                                                        .bg(theme.bg_surface)
+                                                        .rounded(r_b)
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(theme.bg_elevated))
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                                                                let sql_val = sql_to_load.clone();
+                                                                tab.editor.update(cx, |ed, cx| {
+                                                                    ed.set_value(sql_val, window, cx);
+                                                                });
+                                                                this.reveal_section(
+                                                                    WorkspaceSection::QueryEditor,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                                this.status_notice =
+                                                                    "Loaded query from history into SQL Console."
+                                                                        .to_string();
                                                                 cx.notify();
-                                                            })),
-                                                    ),
-                                            ),
+                                                            }
+                                                        }))
+                                                        .child(
+                                                            h_flex()
+                                                                .gap_2()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .items_center()
+                                                                .text_xs()
+                                                                .child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .text_color(theme.text_muted)
+                                                                        .child(h.timestamp.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_none()
+                                                                        .text_color(theme.accent)
+                                                                        .child(h.engine.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .font_family(mono.clone())
+                                                                        .text_color(if h.ok {
+                                                                            theme.text_primary
+                                                                        } else {
+                                                                            theme.danger
+                                                                        })
+                                                                        .truncate()
+                                                                        .child(h.sql_preview.clone()),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            h_flex()
+                                                                .flex_none()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .text_xs()
+                                                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                                .child(
+                                                                    if h.ok {
+                                                                        div()
+                                                                            .text_color(theme.text_muted)
+                                                                            .child(format!(
+                                                                                "{} rows · {:.1} ms",
+                                                                                h.rows, h.duration_ms
+                                                                            ))
+                                                                            .into_any_element()
+                                                                    } else {
+                                                                        let err_msg = h
+                                                                            .error
+                                                                            .clone()
+                                                                            .unwrap_or_else(|| "ERR".to_string());
+                                                                        div()
+                                                                            .max_w(px(280.0))
+                                                                            .text_color(theme.danger)
+                                                                            .truncate()
+                                                                            .child(err_msg)
+                                                                            .into_any_element()
+                                                                    },
+                                                                )
+                                                                .when_some(err_copy, |bar, err_s| {
+                                                                    bar.child(
+                                                                        Button::new(("hist-cp-err", ix))
+                                                                            .ghost()
+                                                                            .compact()
+                                                                            .with_size(btn_sz)
+                                                                            .label("Copy Err")
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(err_s.clone()));
+                                                                                this.status_notice = "Copied query error from history.".to_string();
+                                                                                cx.notify();
+                                                                            })),
+                                                                    )
+                                                                })
+                                                                .child(
+                                                                    Button::new(("hist-cp-sql", ix))
+                                                                        .ghost()
+                                                                        .compact()
+                                                                        .with_size(btn_sz)
+                                                                        .icon(IconName::Copy)
+                                                                        .tooltip("Copy SQL from history")
+                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(sql_copy.clone()));
+                                                                            this.status_notice = "Copied query from history.".to_string();
+                                                                            cx.notify();
+                                                                        })),
+                                                                ),
+                                                        )
+                                                        .into_any_element()
+                                                })
+                                                .collect()
+                                        }),
                                     )
-                            })),
-                    )
+                                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                                    .track_scroll(self.history_scroll.clone())
+                                    .size_full(),
+                                )
+                            })
+                            .child(Scrollbar::vertical(&self.history_scroll))
+                            .child(Scrollbar::horizontal(&self.history_scroll))
+                    })
                     .into_any_element()
             }
             WorkspaceSection::Inspector => self.render_inspector_panel(&theme, window, cx).into_any_element(),

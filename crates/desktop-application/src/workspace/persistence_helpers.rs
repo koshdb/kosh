@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use sysinfo::{Pid, ProcessesToUpdate, System};
 use uuid::Uuid;
 use database_domain::{
     CatalogSnapshot, ConnectionProfile, EngineKind, TableRef,
@@ -794,13 +793,134 @@ pub(super) fn hsla_to_hex(col: gpui::Hsla) -> String {
     hsl_to_hex(col.h * 360.0, col.s, col.l)
 }
 
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct MachTaskVmInfo {
+    virtual_size: u64,
+    region_count: i32,
+    page_size: i32,
+    resident_size: u64,
+    resident_size_peak: u64,
+    device: u64,
+    device_peak: u64,
+    internal: u64,
+    internal_peak: u64,
+    external: u64,
+    external_peak: u64,
+    reusable: u64,
+    reusable_peak: u64,
+    purgeable_volatile_pmap: u64,
+    purgeable_volatile_resident: u64,
+    purgeable_volatile_virtual: u64,
+    compressed: u64,
+    compressed_peak: u64,
+    compressed_lifetime: u64,
+    phys_footprint: u64,
+    _tail: [u64; 32],
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn mach_task_self() -> u32;
+    fn task_info(
+        target_task: u32,
+        flavor: i32,
+        task_info_out: *mut i32,
+        task_info_out_cnt: *mut u32,
+    ) -> i32;
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
+/// Advise the platform allocator to return freed empty pages to the OS after
+/// transient bursts (e.g., shader compilation, large catalog JSON parses, or closed result grids).
+pub(super) fn trim_allocator_caches() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        let _ = malloc_trim(0);
+    }
+}
+
+/// Zero-allocation OS memory footprint in MiB (`phys_footprint` on macOS, `VmRSS` on Linux,
+/// working set on Windows) without pulling in system-wide process enumeration.
 pub(super) fn read_process_rss_mb() -> f64 {
-    let mut sys = System::new();
-    let pid = Pid::from_u32(std::process::id());
-    sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    sys.process(pid)
-        .map(|p| p.memory() as f64 / (1024.0 * 1024.0))
-        .unwrap_or(0.0)
+    #[cfg(target_os = "macos")]
+    unsafe {
+        const TASK_VM_INFO: i32 = 22;
+        let mut info: MachTaskVmInfo = std::mem::zeroed();
+        let mut count = (std::mem::size_of::<MachTaskVmInfo>() / std::mem::size_of::<i32>()) as u32;
+        let rc = task_info(
+            mach_task_self(),
+            TASK_VM_INFO,
+            (&mut info as *mut MachTaskVmInfo).cast::<i32>(),
+            &mut count,
+        );
+        if rc == 0 {
+            let bytes = if info.phys_footprint > 0 {
+                info.phys_footprint
+            } else {
+                info.resident_size
+            };
+            return bytes as f64 / (1024.0 * 1024.0);
+        }
+        0.0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
+            && let Some(rss_pages) = statm
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u64>().ok())
+        {
+            return (rss_pages * 4096) as f64 / (1024.0 * 1024.0);
+        }
+        0.0
+    }
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[allow(dead_code)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn K32GetProcessMemoryInfo(
+                process: isize,
+                ppsmemcounters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+        unsafe {
+            let mut counters: ProcessMemoryCounters = std::mem::zeroed();
+            counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+            if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0 {
+                return counters.working_set_size as f64 / (1024.0 * 1024.0);
+            }
+        }
+        0.0
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        0.0
+    }
 }
 
 #[cfg(test)]

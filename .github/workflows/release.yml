@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.2.1)"
+        description: "Release tag to build and publish (e.g. v0.3.1)"
         required: true
-        default: "v0.2.1"
+        default: "v0.3.1"
 
 permissions:
   contents: write
@@ -256,11 +256,10 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Full Type Codecs Across All 11 Engines**: Native binary & spatial WKB/EWKB/WKT decoding for PostgreSQL PostGIS (`geometry`, `geography`), native `point`/`line`/`lseg`/`box`/`path`/`polygon`/`circle`, `numeric`, `inet`/`cidr`, `macaddr`, `timetz`, `interval`, multi-dimensional arrays, ranges, composites, enums, domains, and `pg_vector`; MSSQL temporal + XML + `[MS-SSCLRT]` spatial UDTs; DuckDB geometry/temporal/nested types; MySQL spatial + JSON + BIT; MongoDB BSON type inference + Decimal128/UUID; and ClickHouse typed decoding.
-            - **Clean Selectable Text, Dual Overlay Scrollbars & Smooth Resizers**: Fixes markdown list-item text & blue inline-code glare across Diagnostics, Crash Reports, History, DDL, Execution Plan, and SQL Diff; paints floating pill scrollbars on top of overflowing X & Y content on hover with zero track gutter; widens panel resizer handles with accurate sync.
-            - **Lazy SQL Console Persistence (`console_tabs.json`)**: Preserves all open query tabs, SQL buffers, connections, and active database contexts across restarts & auto-updates without waking inactive highlighters or allocating background RAM.
-            - **Console Connection + DB Picker, `(i)` Hints & Non-Capital Shortcuts**: Adds an interactive Connection Switcher alongside the Database Switcher, tucks shortcuts cleanly behind an `(i)` info popover, normalizes default keybindings to lowercase with modifiers (`Mod+k`, `Mod+Shift+p`, etc.), and adds `Copy as SQL UPDATE` in Data Grid.
-            - **Smaller Footprint & Native OS Window Controls**: Enables `opt-level = "z"` + full `lto = "fat"` in release builds, bounds table cache to 8 entries, suppresses console popups on Windows (`CREATE_NO_WINDOW`), uses native OS window controls cleanly on macOS, Windows, and Linux X11/Wayland (`app_id = cd.cc.kosh.Kosh`), and ships Zed-style community templates, `SECURITY.md`, and `docs/wiki`.
+            - **Sub-100 MB Foreground & Stress RAM Footprint**: Eliminates the 16.2 MB Tree-sitter `ts_query_new` large-zone spike via O(visible tokens) SQL AST highlighting, shrinks idle Metal path scratch textures by clustering non-adjacent UI strips (~10 MB -> <1 MB), adopts memoryless Apple Silicon MSAA render targets, caps CAMetalLayer drawables to 2, removes the 1-second 120 Hz no-op re-present spin, trims single-chunk GPUI element arenas (512 KB) and frame maps, deduplicates SQLite/query caches, strips unused startup font weight copies, and removes `sysinfo` via native Mach/procfs/Win32 RSS telemetry (~89-90 MB steady foreground, ~97 MB stress).
+            - **Virtualized High-Scale Data Grid, Explorer & History**: Adds horizontal column virtualization (`visible_col_window`) alongside row virtualization for 100+ column tables, virtualizes the Explorer tree (`uniform_list` + `ExplorerRowSpec`) across hundreds of tables, virtualizes Query History, makes Calendar/Time pickers lazy, and eliminates per-item heavy Markdown text views across Diagnostics, Crash Reports, and History.
+            - **Restored Vertical/Horizontal Scrolling & Floating Overlay Handlers**: Fixes `Scrollable` container flex sizing across `Both` and `Vertical` axes so Explorer, Appearance Studio, Inspector, Tools, DDL, and modals scroll cleanly even on compact screens, hides scrollbar tracks so only floating overlay thumbs appear over content, and adds outer slider thumb padding so 0%/100% handles never clip.
+            - **Unified Security & Multi-Engine Intelligence**: Keeps all database drivers, native binary/spatial codecs, encrypted credential vaulting, SQL/MongoDB autocomplete, and Zed-style community docs and templates cleanly tested (`cargo clippy -- -D warnings` with zero warnings across workspace).
 
             ### Downloads
             | Platform | Architecture | Packages |

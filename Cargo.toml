@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.1"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Amit Anand"]
@@ -49,7 +49,6 @@ smallvec = "1"
 smol = "2"
 sqlparser = "0.64"
 sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
-sysinfo = "0.38"
 tar = "0.4"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "time", "sync", "macros", "process"] }
@@ -89,3 +88,4 @@ opt-level = 2
 # Fix upstream xattr 0.2.3 failing against libc >= 0.2.190 on Linux where libc::ENOATTR was removed (equal to ENODATA).
 [patch.crates-io]
 xattr = { path = "crates/vendor/xattr" }
+gpui = { path = "crates/vendor/gpui" }

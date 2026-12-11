@@ -120,6 +120,24 @@ where
 
         let style = self.element.style().clone();
         *self.element.style() = StyleRefinement::default();
+        let preserve_row = matches!(
+            style.flex_direction,
+            Some(gpui::FlexDirection::Row | gpui::FlexDirection::RowReverse)
+        );
+        let inner = self.element.map(|el| {
+            let el = if preserve_row {
+                el.flex_row()
+            } else if !matches!(self.axis, ScrollbarAxis::Horizontal) {
+                el.flex_col()
+            } else {
+                el
+            };
+            match self.axis {
+                ScrollbarAxis::Vertical => el.flex_shrink_0().w_full().min_w_0(),
+                ScrollbarAxis::Horizontal => el.flex_shrink_0().h_full().min_h_0(),
+                ScrollbarAxis::Both => el.flex_shrink_0().min_w_full(),
+            }
+        });
 
         let scroll_handle_auto = scroll_handle.clone();
         let is_flex_fill = style.flex_grow.is_some()
@@ -144,9 +162,9 @@ where
                     .map(|this| match self.axis {
                         ScrollbarAxis::Vertical => this.flex_col().overflow_y_scroll(),
                         ScrollbarAxis::Horizontal => this.flex_row().overflow_x_scroll(),
-                        ScrollbarAxis::Both => this.overflow_scroll(),
+                        ScrollbarAxis::Both => this.flex_col().overflow_scroll(),
                     })
-                    .child(self.element.flex_1()),
+                    .child(inner),
             )
             .child(render_scrollbar(
                 "scrollbar",

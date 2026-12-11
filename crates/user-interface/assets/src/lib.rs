@@ -62,7 +62,11 @@ impl Assets {
             return Vec::new();
         };
         Self::iter()
-            .filter(|path| path.starts_with(prefix) && path.ends_with(".ttf"))
+            .filter(|path| {
+                path.starts_with(prefix)
+                    && path.ends_with(".ttf")
+                    && !path.contains("Italic")
+            })
             .filter_map(|path| Self::get(path.as_ref()).map(|f| f.data))
             .collect()
     }
