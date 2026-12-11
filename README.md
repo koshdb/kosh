@@ -1,14 +1,15 @@
 # Kosh
 
 [![CI](https://github.com/koshdb/kosh/actions/workflows/ci.yml/badge.svg)](https://github.com/koshdb/kosh/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/koshdb/kosh?include_prereleases&label=beta)](https://github.com/koshdb/kosh/releases)
+[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **Native GPU-accelerated multi-database IDE** built in **Rust** and **GPUI**, matching **DataGrip** and **DBeaver** ergonomics with multi-cell/multi-row editing, staged transactional SQL diffs, schema-aware autocomplete, sandboxed **pure-Rust Rhai** customization, built-in auto-updater with release notes, local crash diagnostics, and native installers for **macOS**, **Windows**, and **Linux**.
 
 - **Website & Downloads**: [https://kosh.cc.cd](https://kosh.cc.cd)
-- **Beta Release**: [`v0.2.0-beta.6`](https://github.com/koshdb/kosh/releases/tag/v0.2.0-beta.6)
-- **Contributing**: See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md)
+- **Latest Release**: [`v0.2.1`](https://github.com/koshdb/kosh/releases/tag/v0.2.1)
+- **Documentation & Wiki**: [`docs/wiki/Home.md`](docs/wiki/Home.md) · **Discussions**: [GitHub Discussions](https://github.com/koshdb/kosh/discussions)
+- **Contributing & Security**: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 
 ---
 
@@ -123,8 +124,8 @@ cargo check -p database-drivers --no-default-features --features pure-rust
 | **Build Universal `.app` / `.dmg` / `.pkg`** | `make bundle-macos-universal` *(runs `./packaging/macos/build_universal_dmg.sh universal`)* |
 | **Build Host-Arch Only** | `make bundle-macos-native` *(outputs in `dist/macos/`)* |
 | **Open `.app` directly** | `open dist/macos/Kosh.app` *(if Gatekeeper warns on ad-hoc builds: `xattr -dr com.apple.quarantine dist/macos/Kosh.app`)* |
-| **Install from `.dmg`** | `open dist/macos/Kosh-0.2.0-beta.6-universal.dmg` -> drag **Kosh.app** into **Applications** |
-| **Install from `.pkg`** | `sudo installer -pkg dist/macos/Kosh-0.2.0-beta.6-universal.pkg -target /` |
+| **Open from `.dmg`** | `open dist/macos/Kosh-0.2.1-universal.dmg` -> drag **Kosh.app** into **Applications** |
+| **Install from `.pkg`** | `sudo installer -pkg dist/macos/Kosh-0.2.1-universal.pkg -target /` |
 | **Homebrew Cask** | Defined in [`packaging/macos/kosh.rb`](packaging/macos/kosh.rb) (`brew install --cask kosh` once published) |
 
 ### Windows (`x64` & `ARM64`, Windows 10/11)
@@ -138,14 +139,14 @@ cargo build --release -p desktop-application
 rustup target add aarch64-pc-windows-msvc
 cargo build --release --target aarch64-pc-windows-msvc -p desktop-application
 
-# Build WiX v4 MSI installer (requires `dotnet tool install --global wix`)
-wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.2.0-beta.6-x64.msi
+# Build WiX v5 MSI installer (requires `dotnet tool install --global wix`)
+wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.2.1-x64.msi
 
 # Build NSIS user installer (requires NSIS / makensis) -> outputs dist\windows\Kosh-Setup.exe
 makensis packaging\windows\nsis\installer.nsi
 ```
 
-- **Open / Install**: Double-click `Kosh-0.2.0-beta.6-x64.msi` (or `msiexec /i dist\windows\Kosh-0.2.0-beta.6-x64.msi`) or run `dist\windows\Kosh-Setup.exe` (installs to `%LOCALAPPDATA%\Programs\Kosh` with Start Menu & Desktop shortcuts). MSIX (`packaging/windows/msix/AppxManifest.xml`) and Winget (`packaging/windows/winget/cd.cc.kosh.Kosh.yaml`) manifests are also included.
+- **Open / Install**: Double-click `Kosh-0.2.1-x64.msi` (or `msiexec /i dist\windows\Kosh-0.2.1-x64.msi`) or run `dist\windows\Kosh-Setup.exe` (installs to `%LOCALAPPDATA%\Programs\Kosh` with Start Menu & Desktop shortcuts). MSIX (`packaging/windows/msix/AppxManifest.xml`) and Winget (`packaging/windows/winget/cd.cc.kosh.Kosh.yaml`) manifests are also included.
 
 ### Linux (`x86_64` & `aarch64`)
 

@@ -1,6 +1,6 @@
 # Contributing to Kosh
 
-Thank you for your interest in contributing to **Kosh**! Community bug reports, pull requests, driver adapters, theme packs, and documentation improvements are welcome.
+Thank you for contributing to **Kosh**! Bug reports, performance improvements, database type codecs, theme packs, Rhai extensions, external drivers, and documentation updates are all welcome.
 
 ## Development Prerequisites
 
@@ -12,34 +12,31 @@ Thank you for your interest in contributing to **Kosh**! Community bug reports, 
 ## Quick Start
 
 ```bash
-# Run full workspace test suite
-cargo test --workspace
+# Run strict Clippy checks (zero warnings enforced)
+cargo clippy --workspace --all-targets --locked -- -D warnings
 
-# Check compilation across all workspace targets
-cargo check --workspace --all-targets
+# Run full workspace test suite
+cargo test --workspace --locked
 
 # Launch the desktop application
 cargo run -p desktop-application
 ```
 
-## Workspace Layout
+## Workspace Crates
 
-- `crates/database-domain`: Core value types, virtual grid model, selection ranges, staged SQL mutation engine, DDL builder, and SQL intelligence.
-- `crates/database-drivers`: Native async database drivers (`rustls` TLS) and connection manager.
-- `crates/driver-plugin-sdk`: JSON-RPC 2.0 out-of-process external driver SDK.
-- `crates/extension-runtime`: Rhai extension sandbox, keymaps, theme specs, and user preferences.
-- `crates/ui`: Customized GPUI widget library (`ui-components`) and bundled SVG/font assets (`ui-assets`).
-- `crates/desktop-application`: Desktop application entrypoint, dockable panels, data grid, structured viewer, and modals.
+| Crate | Purpose |
+| --- | --- |
+| [`crates/database-domain`](crates/database-domain) | Compact `Value`/`GridData` storage, selection geometry, staged mutation SQL generator, DDL & syntax validation. |
+| [`crates/database-drivers`](crates/database-drivers) | Async drivers for PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey, ClickHouse, MSSQL (`rustls`), WKB/EWKB spatial & binary codecs, external driver RPC bridge. |
+| [`crates/driver-plugin-sdk`](crates/driver-plugin-sdk) | JSON-RPC 2.0 out-of-process stdio driver SDK (`ExternalDriver` trait + `serve_stdio`). |
+| [`crates/extension-runtime`](crates/extension-runtime) | Sandboxed pure-Rust Rhai extension VM, keymap registry, dynamic themes, UI preferences. |
+| [`crates/user-interface/assets`](crates/user-interface/assets) | Embedded SVG icons, application emblem, and UTF-8 UI/monospace fonts loaded lazily per family. |
+| [`crates/user-interface/components`](crates/user-interface/components) | Customized GPU-accelerated GPUI UI components (overlay scrollbars, dockable tabs, splitters, virtual table, markdown & SQL/JSON code editor). |
+| [`crates/desktop-application`](crates/desktop-application) | Main native `kosh` application (workspace, Explorer, Data Grid, Inspector, DDL, encrypted vault, auto-updater, diagnostics). |
 
-## Pull Request Checklist
+## Engineering Standards
 
-1. Fork the repository and create a topic branch from `main` (e.g. `fix/grid-navigation` or `feat/duckdb-arrays`).
-2. Keep changes scoped and well-tested; add unit tests for new logic or bug fixes.
-3. Verify locally:
-   - `cargo test --workspace` passes cleanly without errors or new warnings.
-   - `cargo check --workspace --all-targets` succeeds.
-4. Open a Pull Request targeting `main` and fill out the PR template.
-
-## Reporting Bugs & Feature Requests
-
-Please use the GitHub Issue Templates so reports include OS, database engine/version, and clear reproduction steps.
+1. Keep files and symbols cleanly modularized with zero brand hardcoding in generic components (SOLID & ACID persistence principles).
+2. Always run `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` before opening a PR.
+3. Add unit tests for new type codecs, SQL translation, UI layout logic, and keybindings.
+4. For security vulnerabilities, see [`SECURITY.md`](SECURITY.md) instead of opening public issues.

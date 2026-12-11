@@ -3,8 +3,8 @@
 1 ICON "../assets/kosh.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,2,0,0
-PRODUCTVERSION 0,2,0,0
+FILEVERSION 0,2,1,0
+PRODUCTVERSION 0,2,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -12,10 +12,10 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Amit Anand"
       VALUE "FileDescription", "Kosh Database IDE"
-      VALUE "FileVersion", "0.2.0"
+      VALUE "FileVersion", "0.2.1"
       VALUE "InternalName", "kosh"
       VALUE "ProductName", "Kosh"
-      VALUE "ProductVersion", "0.2.0"
+      VALUE "ProductVersion", "0.2.1"
     END
   END
   BLOCK "VarFileInfo"

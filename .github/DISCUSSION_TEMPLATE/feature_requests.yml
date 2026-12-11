@@ -1,0 +1,32 @@
+title: "[Idea]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Share workflow improvements, new database engine adapters, Data Grid ergonomics, or customization ideas for Kosh!
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Data Grid & Editing
+        - SQL Console & Autocomplete
+        - Schema Explorer & DDL
+        - Database Drivers
+        - Themes, Fonts & UI Customization
+        - Extensions & Rhai Scripting
+        - Packaging & Auto-Updater
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What workflow problem does this solve?
+      placeholder: Describe how you work with DataGrip, DBeaver, mongosh, or psql today...
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed UX / Architecture
+      placeholder: Share how you'd expect shortcuts, layout, or behavior to feel in Kosh.

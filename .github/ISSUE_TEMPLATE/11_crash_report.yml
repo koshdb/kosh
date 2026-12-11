@@ -1,0 +1,45 @@
+name: Crash / Panic Report
+description: Report an unexpected panic or crash caught by Kosh Diagnostics
+title: "[Crash]: "
+labels: ["bug", "crash"]
+body:
+  - type: markdown
+    attributes:
+      value: You can copy the scrubbed Markdown report directly from **Tools & Rhai → Diagnostics → Copy Report** and paste it below. Passwords and credentials are automatically redacted.
+  - type: input
+    id: incident_id
+    attributes:
+      label: Incident ID (if available)
+      placeholder: e.g. 2fc4921f-8a35-43b9-9d30-6992b706f93a
+  - type: input
+    id: version
+    attributes:
+      label: Kosh Version
+      placeholder: e.g. 0.2.1
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x64)
+        - Windows (ARM64)
+        - Linux (x86_64)
+        - Linux (ARM64)
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Active Database Engine
+      placeholder: e.g. PostgreSQL, MySQL, MongoDB, DuckDB, SQLite, MSSQL
+  - type: textarea
+    id: trace
+    attributes:
+      label: Crash Report / Stack Trace
+      description: Paste the scrubbed Markdown output or recent events log
+    validations:
+      required: true
