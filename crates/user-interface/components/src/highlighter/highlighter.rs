@@ -8,23 +8,21 @@ use ropey::{ChunkCursor, Rope};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
+    sync::{Arc, LazyLock, Mutex},
 };
 use sum_tree::Bias;
 use tree_sitter::{
     InputEdit, Node, Parser, Point, Query, QueryCursor, QueryMatch, StreamingIterator, Tree,
 };
 
-/// A syntax highlighter that supports incremental parsing, multiline text,
-/// and caching of highlight results.
-#[allow(unused)]
-pub struct SyntaxHighlighter {
+#[derive(Debug)]
+#[allow(dead_code)]
+struct CompiledHighlightQueries {
     language: SharedString,
     query: Option<Query>,
     injection_queries: HashMap<SharedString, Query>,
-
     locals_pattern_index: usize,
     highlights_pattern_index: usize,
-    // highlight_indices: Vec<Option<Highlight>>,
     non_local_variable_patterns: Vec<bool>,
     injection_content_capture_index: Option<u32>,
     injection_language_capture_index: Option<u32>,
@@ -32,6 +30,18 @@ pub struct SyntaxHighlighter {
     local_def_capture_index: Option<u32>,
     local_def_value_capture_index: Option<u32>,
     local_ref_capture_index: Option<u32>,
+}
+
+static COMPILED_HIGHLIGHT_CACHE: LazyLock<
+    Mutex<HashMap<(SharedString, usize, usize), Arc<CompiledHighlightQueries>>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// A syntax highlighter that supports incremental parsing, multiline text,
+/// and caching of highlight results.
+#[allow(unused)]
+pub struct SyntaxHighlighter {
+    language: SharedString,
+    compiled: Arc<CompiledHighlightQueries>,
 
     /// The last parsed source text.
     text: Rope,
@@ -185,6 +195,52 @@ impl SyntaxHighlighter {
             .set_language(&config.language)
             .context("parse set_language")?;
 
+        let cache_key = (
+            config.name.clone(),
+            config.highlights.len(),
+            config.injections.len() + config.locals.len(),
+        );
+        if let Ok(guard) = COMPILED_HIGHLIGHT_CACHE.lock()
+            && let Some(compiled) = guard.get(&cache_key)
+        {
+            return Ok(Self {
+                language: config.name.clone(),
+                compiled: compiled.clone(),
+                text: Rope::new(),
+                parser,
+                tree: None,
+            });
+        }
+
+        // SQL uses zero-alloc AST leaf/parent highlighting directly on the Tree-sitter parse tree,
+        // avoiding `ts_query_new` compiling a >4 MB symbol-analysis matrix against the 1,000+ SQL symbols.
+        if config.name.as_ref() == "sql" {
+            let compiled = Arc::new(CompiledHighlightQueries {
+                language: config.name.clone(),
+                query: None,
+                injection_queries: HashMap::new(),
+                locals_pattern_index: 0,
+                highlights_pattern_index: 0,
+                non_local_variable_patterns: Vec::new(),
+                injection_content_capture_index: None,
+                injection_language_capture_index: None,
+                local_scope_capture_index: None,
+                local_def_capture_index: None,
+                local_def_value_capture_index: None,
+                local_ref_capture_index: None,
+            });
+            if let Ok(mut guard) = COMPILED_HIGHLIGHT_CACHE.lock() {
+                guard.insert(cache_key, compiled.clone());
+            }
+            return Ok(Self {
+                language: config.name.clone(),
+                compiled,
+                text: Rope::new(),
+                parser,
+                tree: None,
+            });
+        }
+
         // Concatenate the query strings, keeping track of the start offset of each section.
         let mut query_source = String::new();
         query_source.push_str(&config.injections);
@@ -210,28 +266,6 @@ impl SyntaxHighlighter {
                 }
             }
         }
-
-        // let Some(mut combined_injections_query) =
-        //     Query::new(&config.language, &config.injections).ok()
-        // else {
-        //     return None;
-        // };
-
-        // let mut has_combined_queries = false;
-        // for pattern_index in 0..locals_pattern_index {
-        //     let settings = query.property_settings(pattern_index);
-        //     if settings.iter().any(|s| &*s.key == "injection.combined") {
-        //         has_combined_queries = true;
-        //         query.disable_pattern(pattern_index);
-        //     } else {
-        //         combined_injections_query.disable_pattern(pattern_index);
-        //     }
-        // }
-        // let combined_injections_query = if has_combined_queries {
-        //     Some(combined_injections_query)
-        // } else {
-        //     None
-        // };
 
         // Find all of the highlighting patterns that are disabled for nodes that
         // have been identified as local variables.
@@ -282,13 +316,10 @@ impl SyntaxHighlighter {
             }
         }
 
-        // let highlight_indices = vec![None; query.capture_names().len()];
-
-        Ok(Self {
+        let compiled = Arc::new(CompiledHighlightQueries {
             language: config.name.clone(),
             query: Some(query),
             injection_queries,
-
             locals_pattern_index,
             highlights_pattern_index,
             non_local_variable_patterns,
@@ -298,6 +329,14 @@ impl SyntaxHighlighter {
             local_def_capture_index,
             local_def_value_capture_index,
             local_ref_capture_index,
+        });
+        if let Ok(mut guard) = COMPILED_HIGHLIGHT_CACHE.lock() {
+            guard.insert(cache_key, compiled.clone());
+        }
+
+        Ok(Self {
+            language: config.name.clone(),
+            compiled,
             text: Rope::new(),
             parser,
             tree: None,
@@ -359,15 +398,21 @@ impl SyntaxHighlighter {
             return highlights;
         };
 
-        let Some(query) = &self.query else {
+        let root_node = tree.root_node();
+
+        if self.language == "sql" {
+            collect_sql_ast_highlights(root_node, &self.text, &range, &mut highlights);
+            return highlights;
+        }
+
+        let Some(query) = &self.compiled.query else {
             return highlights;
         };
 
-        let root_node = tree.root_node();
-
         let source = &self.text;
+        let query_range = range.clone();
         let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(range);
+        cursor.set_byte_range(query_range);
         let mut matches = cursor.matches(query, root_node, TextProvider(source));
 
         while let Some(query_match) = matches.next() {
@@ -439,7 +484,7 @@ impl SyntaxHighlighter {
         let end_offset = self.text.clip_offset(node.end_byte(), Bias::Right);
 
         let mut cache = vec![];
-        let Some(query) = &self.injection_queries.get(injection_language) else {
+        let Some(query) = &self.compiled.injection_queries.get(injection_language) else {
             return cache;
         };
 
@@ -504,7 +549,7 @@ impl SyntaxHighlighter {
         query: &'a Query,
         query_match: &QueryMatch<'a, 'a>,
     ) -> (Option<SharedString>, Option<Node<'a>>, bool) {
-        let content_capture_index = self.injection_content_capture_index;
+        let content_capture_index = self.compiled.injection_content_capture_index;
         // let language_capture_index = self.injection_language_capture_index;
 
         let mut language_name: Option<SharedString> = None;
@@ -643,6 +688,208 @@ impl SyntaxHighlighter {
 /// To:
 ///
 /// AABCCDDCEEEE
+/// Classify SQL keyword AST leaves in O(visible nodes) without compiling a
+/// multi-hundred-branch Tree-sitter alternation table.
+fn sql_keyword_highlight_name(kind: &str) -> SharedString {
+    match kind {
+        "keyword_true" | "keyword_false" => SharedString::new_static("boolean"),
+        "keyword_gist" | "keyword_btree" | "keyword_hash" | "keyword_spgist" | "keyword_gin"
+        | "keyword_brin" | "keyword_array" | "keyword_object_id" | "keyword_cast" => {
+            SharedString::new_static("function.call")
+        }
+        "keyword_case" | "keyword_when" | "keyword_then" | "keyword_else" => {
+            SharedString::new_static("conditional")
+        }
+        "keyword_in" | "keyword_and" | "keyword_or" | "keyword_not" | "keyword_by"
+        | "keyword_on" | "keyword_do" | "keyword_union" | "keyword_except"
+        | "keyword_intersect" => SharedString::new_static("keyword.operator"),
+        "keyword_int" | "keyword_null" | "keyword_boolean" | "keyword_binary"
+        | "keyword_varbinary" | "keyword_image" | "keyword_bit" | "keyword_inet"
+        | "keyword_character" | "keyword_smallserial" | "keyword_serial" | "keyword_bigserial"
+        | "keyword_smallint" | "keyword_mediumint" | "keyword_bigint" | "keyword_tinyint"
+        | "keyword_decimal" | "keyword_float" | "keyword_double" | "keyword_numeric"
+        | "keyword_real" | "keyword_money" | "keyword_smallmoney" | "keyword_char"
+        | "keyword_nchar" | "keyword_varchar" | "keyword_nvarchar" | "keyword_varying"
+        | "keyword_text" | "keyword_string" | "keyword_uuid" | "keyword_json"
+        | "keyword_jsonb" | "keyword_xml" | "keyword_bytea" | "keyword_enum"
+        | "keyword_date" | "keyword_datetime" | "keyword_time" | "keyword_datetime2"
+        | "keyword_datetimeoffset" | "keyword_smalldatetime" | "keyword_timestamp"
+        | "keyword_timestamptz" | "keyword_geometry" | "keyword_geography" | "keyword_box2d"
+        | "keyword_box3d" | "keyword_interval" => SharedString::new_static("type.builtin"),
+        "keyword_materialized"
+        | "keyword_recursive"
+        | "keyword_temp"
+        | "keyword_temporary"
+        | "keyword_unlogged"
+        | "keyword_external"
+        | "keyword_parquet"
+        | "keyword_csv"
+        | "keyword_rcfile"
+        | "keyword_textfile"
+        | "keyword_orc"
+        | "keyword_avro"
+        | "keyword_jsonfile"
+        | "keyword_sequencefile"
+        | "keyword_volatile" => SharedString::new_static("storageclass"),
+        "keyword_restrict" | "keyword_unbounded" | "keyword_unique" | "keyword_cascade"
+        | "keyword_delayed" | "keyword_high_priority" | "keyword_low_priority"
+        | "keyword_ignore" | "keyword_respect" | "keyword_nothing" | "keyword_check"
+        | "keyword_option" | "keyword_local" | "keyword_cascaded" | "keyword_wait"
+        | "keyword_nowait" | "keyword_metadata" | "keyword_incremental" | "keyword_bin_pack"
+        | "keyword_noscan" | "keyword_stats" | "keyword_statistics" | "keyword_maxvalue"
+        | "keyword_minvalue" => SharedString::new_static("type.qualifier"),
+        "keyword_asc"
+        | "keyword_desc"
+        | "keyword_terminated"
+        | "keyword_escaped"
+        | "keyword_unsigned"
+        | "keyword_nulls"
+        | "keyword_last"
+        | "keyword_delimited"
+        | "keyword_replication"
+        | "keyword_auto_increment"
+        | "keyword_default"
+        | "keyword_collate"
+        | "keyword_concurrently"
+        | "keyword_engine"
+        | "keyword_always"
+        | "keyword_generated"
+        | "keyword_preceding"
+        | "keyword_following"
+        | "keyword_first"
+        | "keyword_current_timestamp"
+        | "keyword_immutable"
+        | "keyword_atomic"
+        | "keyword_parallel"
+        | "keyword_leakproof"
+        | "keyword_safe"
+        | "keyword_cost"
+        | "keyword_strict" => SharedString::new_static("attribute"),
+        _ => SharedString::new_static("keyword"),
+    }
+}
+
+fn classify_sql_literal(text: &Rope, start: usize, end: usize) -> SharedString {
+    let slice = text.slice(start..end);
+    let mut chars = slice.chars().peekable();
+    if matches!(chars.peek(), Some('+' | '-')) {
+        chars.next();
+    }
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    for ch in chars {
+        if ch.is_ascii_digit() {
+            saw_digit = true;
+        } else if ch == '.' && !saw_dot {
+            saw_dot = true;
+        } else {
+            return SharedString::new_static("string");
+        }
+    }
+    if saw_dot && saw_digit {
+        SharedString::new_static("float")
+    } else if saw_digit {
+        SharedString::new_static("number")
+    } else {
+        SharedString::new_static("string")
+    }
+}
+
+fn collect_sql_ast_highlights(
+    root: Node,
+    text: &Rope,
+    range: &Range<usize>,
+    highlights: &mut Vec<HighlightItem>,
+) {
+    let mut cursor = root.walk();
+    let mut descend = true;
+    loop {
+        let node = cursor.node();
+        let start = node.start_byte();
+        let end = node.end_byte();
+        let in_range = end > range.start && start < range.end;
+
+        if descend && in_range {
+            let kind = node.kind();
+            if kind == "comment" || kind == "marginalia" {
+                highlights.push(HighlightItem::new(
+                    start..end,
+                    SharedString::new_static("comment"),
+                ));
+                // Do not recurse into comment internals
+            } else if kind == "literal" {
+                let first_child_kind = node.child(0).map(|c| c.kind());
+                let tag = match first_child_kind {
+                    Some(ck) if ck.starts_with("keyword_") => sql_keyword_highlight_name(ck),
+                    _ => classify_sql_literal(text, start, end),
+                };
+                highlights.push(HighlightItem::new(start..end, tag));
+            } else if kind == "parameter" {
+                highlights.push(HighlightItem::new(
+                    start..end,
+                    SharedString::new_static("parameter"),
+                ));
+            } else if node.child_count() == 0 {
+                let tag: Option<SharedString> = if kind.starts_with("keyword_") {
+                    Some(sql_keyword_highlight_name(kind))
+                } else if kind == "identifier" {
+                    let field = cursor.field_name();
+                    let parent = node.parent();
+                    let parent_kind = parent.as_ref().map(|p| p.kind());
+                    match (parent_kind, field) {
+                        (Some("object_reference"), Some("name")) => {
+                            let is_call = parent
+                                .and_then(|p| p.parent())
+                                .is_some_and(|gp| gp.kind() == "invocation");
+                            Some(if is_call {
+                                SharedString::new_static("function.call")
+                            } else {
+                                SharedString::new_static("type")
+                            })
+                        }
+                        (Some("relation" | "pivot" | "unpivot" | "term" | "rename_columns"), Some("alias")) => {
+                            Some(SharedString::new_static("variable"))
+                        }
+                        (Some("field" | "rename_columns"), Some("name"))
+                        | (Some("path_expression"), Some("key")) => {
+                            Some(SharedString::new_static("field"))
+                        }
+                        (Some("named_argument"), Some("name")) => {
+                            Some(SharedString::new_static("parameter"))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    match kind {
+                        "double" => Some(SharedString::new_static("type.builtin")),
+                        "op_other" | "op_unary_other" | "+" | "-" | "*" | "/" | "%" | "^"
+                        | ":=" | "=>" | "=" | "<" | "<=" | "!=" | ">=" | ">" | "<>" => {
+                            Some(SharedString::new_static("operator"))
+                        }
+                        "(" | ")" => Some(SharedString::new_static("punctuation.bracket")),
+                        ";" | "," | "." => Some(SharedString::new_static("punctuation.delimiter")),
+                        _ => None,
+                    }
+                };
+                if let Some(name) = tag {
+                    highlights.push(HighlightItem::new(start..end, name));
+                }
+            } else if cursor.goto_first_child() {
+                descend = true;
+                continue;
+            }
+        }
+
+        if cursor.goto_next_sibling() {
+            descend = true;
+        } else if cursor.goto_parent() {
+            descend = false;
+        } else {
+            break;
+        }
+    }
+}
+
 pub(crate) fn unique_styles(
     total_range: &Range<usize>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
@@ -835,5 +1082,30 @@ mod tests {
                 (60..65, clean),
             ],
         );
+    }
+
+    #[cfg(feature = "tree-sitter-languages")]
+    #[test]
+    fn test_sql_ast_highlighting_without_query_matrix() {
+        let sql = "SELECT u.id AS user_id, COUNT(*) FROM public.users u WHERE u.name = 'ada' AND u.active = true AND u.score >= 3.14 AND u.age >= 18 -- ok\n";
+        let rope = Rope::from_str(sql);
+        let mut hl = SyntaxHighlighter::new("sql");
+        assert!(hl.compiled.query.is_none());
+        hl.update(None, &rope);
+        let items = hl.match_styles(0..sql.len());
+        let has = |needle: &str, expected_tag: &str| {
+            let offset = sql.find(needle).unwrap();
+            items.iter().any(|it| {
+                it.range.start <= offset && it.range.end >= offset + needle.len() && it.name.as_ref() == expected_tag
+            })
+        };
+        assert!(has("SELECT", "keyword"));
+        assert!(has("COUNT", "function.call"));
+        assert!(has("'ada'", "string"));
+        assert!(has("true", "boolean"));
+        assert!(has("3.14", "float"));
+        assert!(has("AND", "keyword.operator"));
+        assert!(has("18", "number"));
+        assert!(has("-- ok", "comment"));
     }
 }

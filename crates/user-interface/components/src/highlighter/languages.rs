@@ -61,7 +61,7 @@ impl Language {
             #[cfg(feature = "tree-sitter-languages")]
             Self::Sql => (
                 tree_sitter_sequel::LANGUAGE,
-                tree_sitter_sequel::HIGHLIGHTS_QUERY,
+                include_str!("languages/sql/highlights.scm"),
                 "",
                 "",
             ),
@@ -89,8 +89,11 @@ mod tests {
         assert_eq!(Language::Json.name(), "json");
         assert_eq!(Language::Plain.name(), "text");
         #[cfg(feature = "tree-sitter-languages")]
-        assert_eq!(Language::Sql.name(), "sql");
-        #[cfg(feature = "tree-sitter-languages")]
-        assert_eq!(Language::from_str("postgresql"), Language::Sql);
+        {
+            assert_eq!(Language::Sql.name(), "sql");
+            assert_eq!(Language::from_str("postgresql"), Language::Sql);
+            let hl = crate::highlighter::SyntaxHighlighter::new("sql");
+            assert!(hl.is_empty());
+        }
     }
 }
