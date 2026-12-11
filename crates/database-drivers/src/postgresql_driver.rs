@@ -966,13 +966,17 @@ impl PostgresSession {
                 self.reconnect_client().await?
             };
 
-            let stmt = match tokio::time::timeout(self.query_timeout, client.prepare(sql))
-                .await
-                .context("PostgreSQL query prepare timed out")?
-            {
-                Ok(s) => s,
-                Err(err) if attempt == 0 && err.is_closed() => continue,
-                Err(err) => return Err(err.into()),
+            let stmt = match tokio::time::timeout(self.query_timeout, client.prepare(sql)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(err)) if attempt == 0 && err.is_closed() => continue,
+                Ok(Err(err)) => return Err(err.into()),
+                Err(_) => {
+                    self.client_slot.lock().await.take();
+                    if attempt == 0 {
+                        continue;
+                    }
+                    anyhow::bail!("PostgreSQL query prepare timed out");
+                }
             };
 
             if stmt.columns().is_empty() {
@@ -981,11 +985,14 @@ impl PostgresSession {
                     client.execute(&stmt, &[]),
                 )
                 .await
-                .context("PostgreSQL statement timed out")?
                 {
-                    Ok(a) => a,
-                    Err(err) if attempt == 0 && err.is_closed() => continue,
-                    Err(err) => return Err(err.into()),
+                    Ok(Ok(a)) => a,
+                    Ok(Err(err)) if attempt == 0 && err.is_closed() => continue,
+                    Ok(Err(err)) => return Err(err.into()),
+                    Err(_) => {
+                        self.client_slot.lock().await.take();
+                        anyhow::bail!("PostgreSQL statement timed out");
+                    }
                 };
                 return Ok(QueryResult::command_ok(
                     affected,
@@ -1006,20 +1013,30 @@ impl PostgresSession {
                 client.query_raw(&stmt, empty_params),
             )
             .await
-            .context("PostgreSQL query execution timed out")?
             {
-                Ok(s) => s,
-                Err(err) if attempt == 0 && err.is_closed() => continue,
-                Err(err) => return Err(err.into()),
+                Ok(Ok(s)) => s,
+                Ok(Err(err)) if attempt == 0 && err.is_closed() => continue,
+                Ok(Err(err)) => return Err(err.into()),
+                Err(_) => {
+                    self.client_slot.lock().await.take();
+                    anyhow::bail!("PostgreSQL query execution timed out");
+                }
             };
             futures::pin_mut!(stream);
 
             let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
             let mut has_more = false;
-            while let Some(item) = tokio::time::timeout(self.query_timeout, stream.next())
-                .await
-                .context("PostgreSQL result stream timed out")?
-            {
+            loop {
+                let next_res = match tokio::time::timeout(self.query_timeout, stream.next()).await {
+                    Ok(item) => item,
+                    Err(_) => {
+                        self.client_slot.lock().await.take();
+                        anyhow::bail!("PostgreSQL result stream timed out");
+                    }
+                };
+                let Some(item) = next_res else {
+                    break;
+                };
                 let row = item?;
                 if grid.row_count >= max_rows {
                     has_more = true;
