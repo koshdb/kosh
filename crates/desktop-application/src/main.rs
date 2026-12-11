@@ -33,7 +33,7 @@ use crate::workspace::KoshWorkspace;
 pub fn app_version() -> &'static str {
     option_env!("KOSH_VERSION")
         .filter(|v| !v.is_empty())
-        .unwrap_or("0.2.1")
+        .unwrap_or("0.3.1")
 }
 
 fn main() {

@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/macos"
 APP_BUNDLE="$DIST_DIR/Kosh.app"
-VERSION="${KOSH_VERSION:-0.2.1}"
+VERSION="${KOSH_VERSION:-0.3.1}"
 MODE="${1:-universal}" # pass "native" for host arch only, or "universal" for lipo fat binary
 
 mkdir -p "$DIST_DIR"
