@@ -44,7 +44,7 @@ semver = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_repr = "0.1"
-sha2 = "0.10"
+sha2 = "0.11"
 smallvec = "1"
 smol = "2"
 sqlparser = "0.64"
