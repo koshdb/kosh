@@ -2120,26 +2120,22 @@ pub(crate) fn detect_destructive_sql(engine: &EngineKind, query: &str) -> Option
             continue;
         };
         match first {
-            "DROP" => {
+            "DROP"
                 if tokens.get(1).is_some_and(|k| {
                     matches!(
                         k.as_str(),
                         "TABLE" | "DATABASE" | "SCHEMA" | "VIEW" | "COLLECTION" | "FUNCTION" | "TRIGGER"
                     )
-                }) {
-                    return Some("DROP statement permanently removes database schema/data");
-                }
+                }) =>
+            {
+                return Some("DROP statement permanently removes database schema/data");
             }
             "TRUNCATE" => return Some("TRUNCATE wipes every row in the target table"),
-            "DELETE" => {
-                if !tokens.iter().any(|t| t == "WHERE") {
-                    return Some("DELETE statement has no WHERE clause — will delete every row");
-                }
+            "DELETE" if !tokens.iter().any(|t| t == "WHERE") => {
+                return Some("DELETE statement has no WHERE clause — will delete every row");
             }
-            "UPDATE" => {
-                if tokens.iter().any(|t| t == "SET") && !tokens.iter().any(|t| t == "WHERE") {
-                    return Some("UPDATE statement has no WHERE clause — will overwrite every row");
-                }
+            "UPDATE" if tokens.iter().any(|t| t == "SET") && !tokens.iter().any(|t| t == "WHERE") => {
+                return Some("UPDATE statement has no WHERE clause — will overwrite every row");
             }
             _ => {}
         }
