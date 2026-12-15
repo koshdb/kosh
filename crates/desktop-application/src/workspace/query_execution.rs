@@ -1,4 +1,4 @@
-use gpui::{AppContext, Context, Window};
+use gpui::{App, AppContext, Context, Entity, Window};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -129,9 +129,9 @@ impl KoshWorkspace {
                 db.as_deref(),
                 tbl.as_ref().map(|(sc, tn)| (sc, tn.as_str())),
             );
-            self.tabs[ix]
-                .grid
-                .update(cx, |g, cx| g.set_context_label(label, cx));
+            if let Some(grid) = &self.tabs[ix].grid {
+                grid.update(cx, |g, cx| g.set_context_label(label, cx));
+            }
         }
     }
 
@@ -148,6 +148,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> QueryTab {
         Self::build_tab_inner(
+            None,
             title,
             connection_id,
             engine,
@@ -162,7 +163,8 @@ impl KoshWorkspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_tab_lazy(
+    pub(super) fn build_tab_lazy_with_id(
+        explicit_id: Uuid,
         title: impl Into<String>,
         connection_id: Option<Uuid>,
         engine: EngineKind,
@@ -174,6 +176,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> QueryTab {
         Self::build_tab_inner(
+            Some(explicit_id),
             title,
             connection_id,
             engine,
@@ -188,26 +191,48 @@ impl KoshWorkspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_tab_inner(
+    pub(super) fn build_tab_with_id(
+        explicit_id: Uuid,
         title: impl Into<String>,
         connection_id: Option<Uuid>,
         engine: EngineKind,
         initial_sql: &str,
-        hydrate_now: bool,
         theme: &ResolvedKoshTheme,
         prefs: &UiPreferences,
         completion_provider: &Rc<KoshCompletionProvider>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> QueryTab {
-        let lang = if hydrate_now {
-            match engine.query_language() {
-                database_domain::QueryLanguage::Sql => "sql",
-                database_domain::QueryLanguage::MongoJson => "json",
-                database_domain::QueryLanguage::RedisCommand => "plaintext",
-            }
-        } else {
-            "plaintext"
+        Self::build_tab_inner(
+            Some(explicit_id),
+            title,
+            connection_id,
+            engine,
+            initial_sql,
+            true,
+            theme,
+            prefs,
+            completion_provider,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_tab_entities(
+        tab_id: Uuid,
+        engine: &EngineKind,
+        sql_text: &str,
+        theme: &ResolvedKoshTheme,
+        prefs: &UiPreferences,
+        completion_provider: &Rc<KoshCompletionProvider>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<DataGridView>, Vec<gpui::Subscription>) {
+        let lang = match engine.query_language() {
+            database_domain::QueryLanguage::Sql => "sql",
+            database_domain::QueryLanguage::MongoJson => "json",
+            database_domain::QueryLanguage::RedisCommand => "plaintext",
         };
         let editor = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -218,11 +243,7 @@ impl KoshWorkspace {
                     tab_size: 4,
                     hard_tabs: false,
                 })
-                .default_value(if hydrate_now {
-                    initial_sql.to_string()
-                } else {
-                    String::new()
-                });
+                .default_value(sql_text.to_string());
             state.lsp.completion_provider = Some(completion_provider.clone());
             state
         });
@@ -230,7 +251,6 @@ impl KoshWorkspace {
         let metrics = Self::grid_metrics_from(theme, prefs);
         let grid = cx.new(|cx| DataGridView::new(engine.clone(), metrics, window, cx));
 
-        let tab_id = Uuid::new_v4();
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&editor, window, move |this, ed, ev: &InputEvent, window, cx| {
             match ev {
@@ -404,6 +424,40 @@ impl KoshWorkspace {
             }
         }));
 
+        (editor, grid, subs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_tab_inner(
+        explicit_id: Option<Uuid>,
+        title: impl Into<String>,
+        connection_id: Option<Uuid>,
+        engine: EngineKind,
+        initial_sql: &str,
+        hydrate_now: bool,
+        theme: &ResolvedKoshTheme,
+        prefs: &UiPreferences,
+        completion_provider: &Rc<KoshCompletionProvider>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> QueryTab {
+        let tab_id = explicit_id.unwrap_or_else(Uuid::new_v4);
+        let (editor, grid, subs) = if hydrate_now {
+            let (ed, gr, sb) = Self::create_tab_entities(
+                tab_id,
+                &engine,
+                initial_sql,
+                theme,
+                prefs,
+                completion_provider,
+                window,
+                cx,
+            );
+            (Some(ed), Some(gr), sb)
+        } else {
+            (None, None, Vec::new())
+        };
+
         let diag = if hydrate_now {
             validate_query_syntax(&engine, initial_sql)
         } else {
@@ -429,6 +483,7 @@ impl KoshWorkspace {
             } else {
                 Some(initial_sql.to_string())
             },
+            last_used_seq: 0,
             dirty: false,
             engine,
             editor,
@@ -447,22 +502,103 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.tabs.get_mut(ix)
-            && let Some(sql) = tab.lazy_sql.take()
-        {
+        let Some(tab) = self.tabs.get(ix) else {
+            return;
+        };
+        let needs_entities = tab.editor.is_none() || tab.grid.is_none();
+        let has_lazy = tab.lazy_sql.is_some();
+        if !needs_entities && !has_lazy {
+            return;
+        }
+        let tab_id = tab.id;
+        let engine = tab.engine.clone();
+        let sql_owned = tab
+            .lazy_sql
+            .clone()
+            .unwrap_or_else(|| tab.current_sql(cx));
+        let where_opt = tab.active_table_where.clone();
+
+        if needs_entities {
+            let (ed, gr, subs) = Self::create_tab_entities(
+                tab_id,
+                &engine,
+                &sql_owned,
+                &self.theme,
+                &self.prefs,
+                &self.completion_provider,
+                window,
+                cx,
+            );
+            if let Some(w) = where_opt.as_deref() {
+                gr.update(cx, |g, cx| g.set_where_clause(w, window, cx));
+            }
+            if let Some(tab) = self.tabs.get_mut(ix) {
+                tab.editor = Some(ed);
+                tab.grid = Some(gr);
+                tab._subs = subs;
+                tab.lazy_sql = None;
+                let diag = validate_query_syntax(&tab.engine, &sql_owned);
+                tab.diagnostic = diag.summary;
+                tab.diagnostic_ok = diag.valid;
+                tab.dirty = sql_owned != tab.saved_snapshot;
+            }
+        } else if let Some(tab) = self.tabs.get_mut(ix) {
+            tab.lazy_sql = None;
             let lang = match tab.engine.query_language() {
                 database_domain::QueryLanguage::Sql => "sql",
                 database_domain::QueryLanguage::MongoJson => "json",
                 database_domain::QueryLanguage::RedisCommand => "plaintext",
             };
-            tab.editor.update(cx, |ed, cx| {
-                ed.set_highlighter(lang, cx);
-                ed.set_value(sql.clone(), window, cx);
-            });
-            let diag = validate_query_syntax(&tab.engine, &sql);
+            if let Some(ed) = &tab.editor {
+                ed.update(cx, |ed, cx| {
+                    ed.set_highlighter(lang, cx);
+                    ed.set_value(sql_owned.clone(), window, cx);
+                });
+            }
+            let diag = validate_query_syntax(&tab.engine, &sql_owned);
             tab.diagnostic = diag.summary;
             tab.diagnostic_ok = diag.valid;
-            tab.dirty = sql != tab.saved_snapshot;
+            tab.dirty = sql_owned != tab.saved_snapshot;
+        }
+    }
+
+    pub(super) fn prune_idle_tabs(&mut self, cx: &mut App) {
+        const MAX_HYDRATED_BG_TABS: usize = 4;
+        let mut hydrated_bg: Vec<(usize, u64)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|&(ix, t)| {
+                ix != self.active_tab_idx
+                    && (t.editor.is_some() || t.grid.is_some())
+                    && !t.dirty
+                    && !self.loading_tabs.contains(&t.id)
+                    && !self.paging_tabs.contains(&t.id)
+                    && t.grid
+                        .as_ref()
+                        .is_none_or(|g| g.read(cx).staged_change_count() == 0)
+            })
+            .map(|(ix, t)| (ix, t.last_used_seq))
+            .collect();
+        if hydrated_bg.len() <= MAX_HYDRATED_BG_TABS {
+            return;
+        }
+        hydrated_bg.sort_by_key(|&(_, seq)| seq);
+        let to_evict = hydrated_bg.len() - MAX_HYDRATED_BG_TABS;
+        let mut compacted = false;
+        for (ix, _) in hydrated_bg.into_iter().take(to_evict) {
+            if let Some(tab) = self.tabs.get_mut(ix) {
+                let cur_sql = tab.current_sql(cx);
+                tab.lazy_sql = Some(cur_sql);
+                tab.editor = None;
+                tab.grid = None;
+                tab._subs.clear();
+                tab.diagnostic = "Idle (click tab to resume)".to_string();
+                compacted = true;
+            }
+        }
+        if compacted {
+            trim_allocator_caches();
         }
     }
 
@@ -587,6 +723,7 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
@@ -603,12 +740,15 @@ impl KoshWorkspace {
         };
 
         let (full_sql, selected_sql, cursor_bytes) = {
-            let ed = tab.editor.read(cx);
-            (
-                ed.value().to_string(),
-                ed.selected_text_string(),
-                ed.cursor(),
-            )
+            if let Some(ed) = tab.editor.as_ref().map(|e| e.read(cx)) {
+                (
+                    ed.value().to_string(),
+                    ed.selected_text_string(),
+                    ed.cursor(),
+                )
+            } else {
+                (tab.current_sql(cx), None, 0)
+            }
         };
         let engine = session.engine().clone();
         let sql = if let Some(sel) = selected_sql.filter(|s| !s.trim().is_empty()) {
@@ -629,9 +769,7 @@ impl KoshWorkspace {
         if (self.prefs.confirm_destructive_sql || is_prod)
             && let Some(reason) = detect_destructive_sql(&engine, &sql)
         {
-            if !self.has_modal_open() {
-                self.previous_focus = window.focused(cx);
-            }
+            self.capture_previous_focus(window, cx);
             self.destructive_sql_modal = Some(DestructiveSqlModalState {
                 connection_id: conn_id,
                 tab_idx: self.active_tab_idx,
@@ -660,7 +798,7 @@ impl KoshWorkspace {
             return;
         };
         let engine = session.engine().clone();
-        self.destructive_sql_modal = None;
+        self.close_all_modals(window, cx);
         let max_rows = self.prefs.page_size;
         self.loading_tabs.insert(tab_id);
         let tab_db = self
@@ -672,18 +810,20 @@ impl KoshWorkspace {
         let next_gen = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.active_table_where = None;
             tab.result_generation = tab.result_generation.wrapping_add(1);
-            tab.grid.update(cx, |g, cx| {
-                g.set_context_label(ctx_lbl, cx);
-                g.set_where_clause("", window, cx);
-                g.set_loading(
-                    Some(if run_entire_script {
-                        "Executing full script...".to_string()
-                    } else {
-                        "Executing query...".to_string()
-                    }),
-                    cx,
-                );
-            });
+            if let Some(grid) = &tab.grid {
+                grid.update(cx, |g, cx| {
+                    g.set_context_label(ctx_lbl, cx);
+                    g.set_where_clause("", window, cx);
+                    g.set_loading(
+                        Some(if run_entire_script {
+                            "Executing full script...".to_string()
+                        } else {
+                            "Executing query...".to_string()
+                        }),
+                        cx,
+                    );
+                });
+            }
             tab.result_generation
         } else {
             0
@@ -761,18 +901,23 @@ impl KoshWorkspace {
                             tab_db.as_deref(),
                             src_tbl.as_ref().map(|t| (&t.schema, t.name.as_str())),
                         );
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
-                            && tab.result_generation == next_gen
+                        if let Some(tab_ix) = this.tabs.iter().position(|t| t.id == tab_id)
+                            && this.tabs[tab_ix].result_generation == next_gen
                         {
-                            tab.last_error = None;
-                            if let Some(ref st) = src_tbl {
-                                tab.table_context = Some((conn_id, st.schema.clone(), st.name.clone()));
+                            this.ensure_tab_hydrated(tab_ix, window, cx);
+                            if let Some(tab) = this.tabs.get_mut(tab_ix) {
+                                tab.last_error = None;
+                                if let Some(ref st) = src_tbl {
+                                    tab.table_context = Some((conn_id, st.schema.clone(), st.name.clone()));
+                                }
+                                if let Some(grid) = &tab.grid {
+                                    grid.update(cx, |g, cx| {
+                                        g.set_loading(None, cx);
+                                        g.set_context_label(ctx_lbl, cx);
+                                        g.set_result_with_fks(engine.clone(), query_result, fks, cx);
+                                    });
+                                }
                             }
-                            tab.grid.update(cx, |g, cx| {
-                                g.set_loading(None, cx);
-                                g.set_context_label(ctx_lbl, cx);
-                                g.set_result_with_fks(engine.clone(), query_result, fks, cx);
-                            });
                         }
                         this.record_history_entry(HistoryEntry {
                             timestamp: now,
@@ -791,7 +936,9 @@ impl KoshWorkspace {
                         let msg = format!("{err:#}");
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                             tab.last_error = Some(msg.clone());
-                            tab.grid.update(cx, |g, cx| g.set_loading(None, cx));
+                            if let Some(grid) = &tab.grid {
+                                grid.update(cx, |g, cx| g.set_loading(None, cx));
+                            }
                         }
                         this.record_history_entry(HistoryEntry {
                             timestamp: now,
@@ -850,16 +997,19 @@ impl KoshWorkspace {
     }
 
     pub(super) fn format_active_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+        if let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some(ed_ent) = &tab.editor
+        {
             let engine = tab.engine.clone();
-            let raw = tab.editor.read(cx).value().to_string();
+            let raw = ed_ent.read(cx).value().to_string();
             let formatted = if engine.query_language() == database_domain::QueryLanguage::MongoJson {
                 let res = auto_format_text(&raw, AutoFormatMode::Auto);
                 if res.ok { res.formatted } else { format_sql_pretty(&raw) }
             } else {
                 format_sql_pretty(&raw)
             };
-            tab.editor.update(cx, |ed, cx| {
+            ed_ent.update(cx, |ed, cx| {
                 ed.set_value(formatted, window, cx);
             });
             self.status_notice = "Formatted query SQL / JSON.".to_string();
@@ -868,19 +1018,24 @@ impl KoshWorkspace {
     }
 
     pub(super) fn save_active_query(&mut self, force_modal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
         let tab_idx = self.active_tab_idx;
-        let sql = tab.editor.read(cx).value().to_string();
-        let existing_id = if force_modal { None } else { tab.saved_query_id };
+        let sql = tab.current_sql(cx);
+        let tab_saved_id = tab.saved_query_id;
+        let tab_title = tab.title.clone();
+        let tab_engine = tab.engine.clone();
+        let tab_conn_id = tab.connection_id;
+        let existing_id = if force_modal { None } else { tab_saved_id };
 
         if let Some(qid) = existing_id
             && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == qid)
         {
             entry.sql = sql.clone();
-            entry.engine = tab.engine.clone();
-            entry.connection_id = tab.connection_id;
+            entry.engine = tab_engine;
+            entry.connection_id = tab_conn_id;
             entry.updated_at = chrono::Utc::now()
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let name = entry.name.clone();
@@ -895,15 +1050,12 @@ impl KoshWorkspace {
             return;
         }
 
-        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
-            self.previous_focus = window.focused(cx);
-        }
-        let existing_entry = tab
-            .saved_query_id
+        self.capture_previous_focus(window, cx);
+        let existing_entry = tab_saved_id
             .and_then(|id| self.saved_queries.iter().find(|q| q.id == id));
         let default_name = existing_entry
             .map(|q| q.name.clone())
-            .unwrap_or_else(|| suggest_query_name(&sql, &tab.title));
+            .unwrap_or_else(|| suggest_query_name(&sql, &tab_title));
         let default_folder = existing_entry
             .map(|q| q.folder.clone())
             .unwrap_or_else(|| "General".to_string());
@@ -940,7 +1092,7 @@ impl KoshWorkspace {
             self.close_all_modals(window, cx);
             return;
         };
-        let sql = tab.editor.read(cx).value().to_string();
+        let sql = tab.current_sql(cx);
         let name = if raw_name.is_empty() {
             suggest_query_name(&sql, &tab.title)
         } else {
@@ -989,9 +1141,6 @@ impl KoshWorkspace {
         }
         self.expanded_nodes.insert("exp:saved-queries".to_string());
         self.status_notice = format!("Saved query \"{name}\".");
-        if let Some(prev) = self.previous_focus.take() {
-            prev.focus(window);
-        }
         cx.notify();
     }
 
@@ -1066,6 +1215,7 @@ impl KoshWorkspace {
     }
 
     pub(super) fn explain_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
@@ -1076,7 +1226,7 @@ impl KoshWorkspace {
             cx.notify();
             return;
         };
-        let raw_sql = tab.editor.read(cx).value().to_string();
+        let raw_sql = tab.current_sql(cx);
         let stmt = extract_first_statement(&raw_sql);
         if stmt.is_empty() {
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -1126,8 +1276,12 @@ impl KoshWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
+        self.tab_use_seq = self.tab_use_seq.wrapping_add(1);
+        let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
         self.active_tab_idx = ix;
+        self.tabs[ix].last_used_seq = use_seq;
+        self.prune_idle_tabs(cx);
         let conn_id = self.tabs[ix].connection_id;
         let db_name = self.tabs[ix].database_name.clone();
         let tbl_ctx = self.tabs[ix].table_context.clone();
@@ -1221,7 +1375,8 @@ impl KoshWorkspace {
 
         if insp_active
             && let Some(tab) = self.tabs.get(self.active_tab_idx)
-            && let Some((coord, cname, dtype, val)) = tab.grid.read(cx).active_cell_info()
+            && let Some(grid) = &tab.grid
+            && let Some((coord, cname, dtype, val)) = grid.read(cx).active_cell_info()
         {
             let needs_sync = !matches!(
                 &self.inspector_cell,
@@ -1308,15 +1463,18 @@ impl KoshWorkspace {
                     self.tabs.len() - 1
                 };
                 self.tabs[target_ix].minimized = false;
+                self.ensure_tab_hydrated(target_ix, window, cx);
                 let ctx_lbl = self.format_context_label(
                     Some(conn_id),
                     self.tabs[target_ix].database_name.as_deref(),
                     Some((&schema, tname.as_str())),
                 );
-                self.tabs[target_ix].grid.update(cx, |g, cx| {
-                    g.set_context_label(ctx_lbl, cx);
-                    g.set_result_with_fks(eng, entry.result, entry.fks, cx);
-                });
+                if let Some(grid) = &self.tabs[target_ix].grid {
+                    grid.update(cx, |g, cx| {
+                        g.set_context_label(ctx_lbl, cx);
+                        g.set_result_with_fks(eng, entry.result, entry.fks, cx);
+                    });
+                }
                 self.activate_console_tab(target_ix, true, window, cx);
                 self.reveal_grid_if_allowed(window, cx);
             }
@@ -1382,6 +1540,7 @@ impl KoshWorkspace {
         };
 
         let tab_id = self.tabs[target_ix].id;
+        self.ensure_tab_hydrated(target_ix, window, cx);
         self.tabs[target_ix].active_table_where = None;
         self.tabs[target_ix].result_generation =
             self.tabs[target_ix].result_generation.wrapping_add(1);
@@ -1391,21 +1550,25 @@ impl KoshWorkspace {
             self.tabs[target_ix].database_name.as_deref(),
             Some((&schema, tname.as_str())),
         );
-        self.tabs[target_ix].grid.update(cx, |g, cx| {
-            g.set_context_label(ctx_lbl, cx);
-            g.set_where_clause("", window, cx);
-        });
+        if let Some(grid) = &self.tabs[target_ix].grid {
+            grid.update(cx, |g, cx| {
+                g.set_context_label(ctx_lbl, cx);
+                g.set_where_clause("", window, cx);
+            });
+        }
 
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
         if let Some(entry) = cached {
-            self.tabs[target_ix].grid.update(cx, |g, cx| {
-                g.set_result_with_fks(engine.clone(), entry.result, entry.fks, cx);
-                if !is_fresh_cache {
-                    g.set_loading(Some(format!("Refreshing {tname}...")), cx);
-                }
-            });
+            if let Some(grid) = &self.tabs[target_ix].grid {
+                grid.update(cx, |g, cx| {
+                    g.set_result_with_fks(engine.clone(), entry.result, entry.fks, cx);
+                    if !is_fresh_cache {
+                        g.set_loading(Some(format!("Refreshing {tname}...")), cx);
+                    }
+                });
+            }
             self.reveal_grid_if_allowed(window, cx);
             if is_fresh_cache {
                 self.status_notice = format!("Opened {tname} (instant cache)");
@@ -1413,9 +1576,11 @@ impl KoshWorkspace {
                 return;
             }
         } else {
-            self.tabs[target_ix].grid.update(cx, |g, cx| {
-                g.set_loading(Some(format!("Loading {tname}...")), cx);
-            });
+            if let Some(grid) = &self.tabs[target_ix].grid {
+                grid.update(cx, |g, cx| {
+                    g.set_loading(Some(format!("Loading {tname}...")), cx);
+                });
+            }
             self.reveal_grid_if_allowed(window, cx);
             self.status_notice = format!("Loading {tname}...");
         }
@@ -1446,10 +1611,15 @@ impl KoshWorkspace {
         let Some(tab_ix) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        self.ensure_tab_hydrated(tab_ix, window, cx);
         let trimmed = clause.trim().to_string();
+        let grid_source = self.tabs[tab_ix]
+            .grid
+            .as_ref()
+            .and_then(|g| g.read(cx).result().source_table.clone());
         let (conn_id, schema, tname) = if let Some((cid, sc, tn)) = self.tabs[tab_ix].table_context.clone() {
             (cid, sc, tn)
-        } else if let Some(src) = self.tabs[tab_ix].grid.read(cx).result().source_table.clone()
+        } else if let Some(src) = grid_source
             && let Some(cid) = self.tabs[tab_ix].connection_id.or(self.active_connection_id)
         {
             (cid, src.schema, src.name)
@@ -1461,11 +1631,17 @@ impl KoshWorkspace {
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
+            self.pending_where_on_connect = Some((tab_id, conn_id, trimmed.clone()));
+            self.status_notice = format!("Reconnecting to filter {tname}...");
             self.connect_profile(conn_id, false, window, cx);
             return;
         };
         let engine = session.engine().clone();
-        let fks = self.fks_for_result(conn_id, self.tabs[tab_ix].grid.read(cx).result());
+        let fks = self.tabs[tab_ix]
+            .grid
+            .as_ref()
+            .map(|g| self.fks_for_result(conn_id, g.read(cx).result()))
+            .unwrap_or_default();
         let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
         self.tabs[tab_ix].active_table_where = if trimmed.is_empty() {
             None
@@ -1475,9 +1651,11 @@ impl KoshWorkspace {
         self.tabs[tab_ix].result_generation =
             self.tabs[tab_ix].result_generation.wrapping_add(1);
         let expected_gen = self.tabs[tab_ix].result_generation;
-        self.tabs[tab_ix].grid.update(cx, |g, cx| {
-            g.set_loading(Some(format!("Filtering {tname}...")), cx);
-        });
+        if let Some(grid) = &self.tabs[tab_ix].grid {
+            grid.update(cx, |g, cx| {
+                g.set_loading(Some(format!("Filtering {tname}...")), cx);
+            });
+        }
         self.status_notice = if trimmed.is_empty() {
             format!("Cleared WHERE filter on {tname}...")
         } else {
@@ -1604,19 +1782,35 @@ impl KoshWorkspace {
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
                             && tab.result_generation == expected_gen
                         {
-                            tab.grid.update(cx, |g, cx| {
-                                g.set_loading(None, cx);
-                                g.set_result_with_fks(engine, res, fks, cx);
-                            });
+                            tab.last_error = None;
+                            if let Some(grid) = &tab.grid {
+                                grid.update(cx, |g, cx| {
+                                    g.set_loading(None, cx);
+                                    g.set_result_with_fks(engine, res, fks, cx);
+                                });
+                            }
                         }
                         this.reveal_grid_if_allowed(window, cx);
                         this.status_notice = format!("Loaded {tname}: {count} rows ({ms:.2} ms)");
                     }
                     Err(err) => {
+                        let err_msg = format!("{err:#}");
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            tab.grid.update(cx, |g, cx| g.set_loading(None, cx));
+                            tab.last_error = Some(err_msg.clone());
+                            if let Some(grid) = &tab.grid {
+                                grid.update(cx, |g, cx| g.set_loading(None, cx));
+                            }
                         }
-                        this.status_notice = format!("Failed loading {tname}: {err:#}");
+                        record_diag_error("query", format!("Filter / load {tname} failed: {err_msg}"), None);
+                        this.status_notice = format!("Failed loading {tname}: {err_msg}");
+                        push_simple_toast(
+                            "table-where-err",
+                            ToastLevel::Error,
+                            format!("Filter / Load {tname} Failed"),
+                            err_msg,
+                            window,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -1637,25 +1831,34 @@ impl KoshWorkspace {
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
             return;
         };
+        let grid_src = tab.grid.as_ref().and_then(|g| g.read(cx).result().source_table.clone());
         let (conn_id, schema, tname) = if let Some((cid, sc, tn)) = tab.table_context.clone() {
             (cid, sc, tn)
-        } else if let Some(src) = tab.grid.read(cx).result().source_table.clone()
+        } else if let Some(src) = grid_src
             && let Some(cid) = tab.connection_id.or(self.active_connection_id)
         {
             (cid, src.schema, src.name)
         } else {
-            tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+            if let Some(grid) = &tab.grid {
+                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+            }
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
-            tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+            if let Some(grid) = &tab.grid {
+                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+            }
             return;
         };
         let expected_gen = tab.result_generation;
         let where_clause = tab.active_table_where.clone();
         let next_offset = {
-            let r = tab.grid.read(cx).result();
-            r.page_offset + r.grid.row_count
+            if let Some(grid) = &tab.grid {
+                let r = grid.read(cx).result();
+                r.page_offset + r.grid.row_count
+            } else {
+                0
+            }
         };
         let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
         self.paging_tabs.insert(tab_id);
@@ -1692,19 +1895,23 @@ impl KoshWorkspace {
                         let added = res.grid.row_count;
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
                             if tab.result_generation == expected_gen {
-                                tab.grid.update(cx, |g, cx| {
-                                    g.append_result_page(res, cx);
-                                });
+                                if let Some(grid) = &tab.grid {
+                                    grid.update(cx, |g, cx| {
+                                        g.append_result_page(res, cx);
+                                    });
+                                }
                                 this.status_notice =
                                     format!("Loaded +{added} more rows for {tname}");
-                            } else {
-                                tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                            } else if let Some(grid) = &tab.grid {
+                                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
                             }
                         }
                     }
                     Err(err) => {
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && let Some(grid) = &tab.grid
+                        {
+                            grid.update(cx, |g, cx| g.set_loading_more(false, cx));
                         }
                         this.status_notice = format!("Paging {tname} failed: {err:#}");
                     }
@@ -1774,7 +1981,7 @@ impl KoshWorkspace {
             return;
         };
 
-        self.commit_diff_modal = None;
+        self.close_all_modals(window, cx);
         self.status_notice = format!("Committing {} statement(s)...", stmts.len());
         cx.notify();
 
@@ -1789,8 +1996,10 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(count) => {
-                        if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id) {
-                            tab.grid.update(cx, |g, cx| g.discard_staged(cx));
+                        if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
+                            && let Some(grid) = &tab.grid
+                        {
+                            grid.update(cx, |g, cx| g.discard_staged(cx));
                         }
                         this.status_notice = format!("Committed {count} change(s) cleanly.");
                         push_simple_toast(
@@ -1861,9 +2070,10 @@ impl KoshWorkspace {
                 && t.connection_id == Some(conn_id)
                 && t.title == title
         }) {
-            self.tabs[ix]
-                .editor
-                .update(cx, |ed, cx| ed.set_value(sql, window, cx));
+            self.ensure_tab_hydrated(ix, window, cx);
+            if let Some(ed) = &self.tabs[ix].editor {
+                ed.update(cx, |ed, cx| ed.set_value(sql, window, cx));
+            }
             self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
             self.reveal_section(WorkspaceSection::DataGrid, window, cx);
             self.activate_console_tab(ix, false, window, cx);
@@ -1941,8 +2151,10 @@ impl KoshWorkspace {
             cx,
         );
         tab.file_path = Some(path.clone());
-        if ext != "sql" && ext != "json" {
-            tab.editor.update(cx, |ed, cx| {
+        if ext != "sql" && ext != "json"
+            && let Some(ed_ent) = &tab.editor
+        {
+            ed_ent.update(cx, |ed, cx| {
                 let mut next = InputState::new(window, cx)
                     .code_editor(if ext == "json" { "json" } else { "text" })
                     .line_number(self.prefs.show_line_numbers)
@@ -1961,8 +2173,11 @@ impl KoshWorkspace {
     }
 
     pub(super) fn insert_snippet_into_active(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            tab.editor.update(cx, |ed, cx| {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+        if let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some(ed_ent) = &tab.editor
+        {
+            ed_ent.update(cx, |ed, cx| {
                 let current = ed.value().to_string();
                 let next = if current.trim().is_empty() {
                     sql.to_string()
@@ -2001,7 +2216,11 @@ impl KoshWorkspace {
     }
 
     pub(super) fn toggle_comment_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let Some(editor) = tab.editor.clone() else {
             return;
         };
         let prefix = if tab.engine == EngineKind::MongoDb {
@@ -2009,7 +2228,7 @@ impl KoshWorkspace {
         } else {
             "-- "
         };
-        tab.editor.update(cx, |ed, cx| {
+        editor.update(cx, |ed, cx| {
             let raw = ed.value().to_string();
             let pos = ed.cursor_position();
             let sel = ed.selected_text_range_bytes();
@@ -2050,10 +2269,11 @@ impl KoshWorkspace {
     }
 
     pub(super) fn duplicate_line_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+        let Some(editor) = self.tabs.get(self.active_tab_idx).and_then(|t| t.editor.clone()) else {
             return;
         };
-        tab.editor.update(cx, |ed, cx| {
+        editor.update(cx, |ed, cx| {
             let raw = ed.value().to_string();
             let mut pos = ed.cursor_position();
             let mut lines: Vec<String> = raw.split('\n').map(str::to_string).collect();

@@ -125,6 +125,11 @@ impl KoshWorkspace {
                         );
                         if run_active_tab_after {
                             this.run_active_query(window, cx);
+                        } else if let Some((pending_tab_id, pending_cid, pending_clause)) =
+                            this.pending_where_on_connect.take()
+                            && pending_cid == profile_id
+                        {
+                            this.apply_table_where_filter(pending_tab_id, pending_clause, window, cx);
                         }
                     }
                     Err(err) => {
@@ -277,9 +282,7 @@ impl KoshWorkspace {
             return;
         };
         self.context_menu = None;
-        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
-            self.previous_focus = window.focused(cx);
-        }
+        self.capture_previous_focus(window, cx);
         let modal = ConnectionModalState::from_profile(&prof, window, cx);
         let name_inp = modal.name_input.clone();
         self.connection_modal = Some(modal);

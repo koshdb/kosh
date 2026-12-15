@@ -74,10 +74,12 @@ impl KoshWorkspace {
     pub(super) fn sync_grid_prefs(&mut self, cx: &mut Context<Self>) {
         let metrics = Self::grid_metrics_from(&self.theme, &self.prefs);
         for tab in &self.tabs {
-            let m = metrics.clone();
-            tab.grid.update(cx, |g, cx| {
-                g.set_theme_and_metrics(m, cx);
-            });
+            if let Some(grid) = &tab.grid {
+                let m = metrics.clone();
+                grid.update(cx, |g, cx| {
+                    g.set_theme_and_metrics(m, cx);
+                });
+            }
         }
     }
 

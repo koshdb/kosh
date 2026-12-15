@@ -60,8 +60,10 @@ impl KoshWorkspace {
             WorkspaceSection::Explorer => self.render_explorer_pane(&theme, window, cx).into_any_element(),
             WorkspaceSection::QueryEditor => self.render_editor_pane(&theme, window, cx).into_any_element(),
             WorkspaceSection::DataGrid => {
-                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                    div().size_full().overflow_hidden().child(tab.grid.clone()).into_any_element()
+                if let Some(tab) = self.tabs.get(self.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    div().size_full().overflow_hidden().child(grid.clone()).into_any_element()
                 } else {
                     div().into_any_element()
                 }
@@ -218,15 +220,18 @@ impl KoshWorkspace {
                 let show_btn_text = self.prefs.toolbar_label_mode != "icons";
                 let (stmts, diff_err, staged_count, target_tbl) =
                     match self.tabs.get(self.active_tab_idx) {
-                        Some(t) => {
-                            let g = t.grid.read(cx);
-                            let count = g.staged_change_count();
-                            let tbl = g.source_table_name();
-                            match g.preview_staged_sql() {
-                                Ok(s) => (s, None, count, tbl),
-                                Err(e) => (Vec::new(), Some(e), count, tbl),
+                        Some(t) => match &t.grid {
+                            Some(grid) => {
+                                let g = grid.read(cx);
+                                let count = g.staged_change_count();
+                                let tbl = g.source_table_name();
+                                match g.preview_staged_sql() {
+                                    Ok(s) => (s, None, count, tbl),
+                                    Err(e) => (Vec::new(), Some(e), count, tbl),
+                                }
                             }
-                        }
+                            None => (Vec::new(), None, 0, None),
+                        },
                         None => (Vec::new(), None, 0, None),
                     };
                 let raw_txt = if !stmts.is_empty() {
@@ -242,7 +247,10 @@ impl KoshWorkspace {
                 let diff_q = self.diff_filter_input.read(cx).value().to_string();
                 let txt = filter_lines_locally(&raw_txt, &diff_q);
                 let diff_md = format!("```sql\n{}\n```", txt);
-                let active_grid = self.tabs.get(self.active_tab_idx).map(|t| t.grid.clone());
+                let active_grid = self
+                    .tabs
+                    .get(self.active_tab_idx)
+                    .and_then(|t| t.grid.clone());
                 let stmts_exec = stmts.clone();
                 let txt_copy = txt.clone();
                 let tbl_suffix = target_tbl
@@ -575,9 +583,12 @@ impl KoshWorkspace {
                                                         .cursor_pointer()
                                                         .hover(|s| s.bg(theme.bg_elevated))
                                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                                            if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                                                            this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
+                                                            if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                                && let Some(editor) = &tab.editor
+                                                            {
                                                                 let sql_val = sql_to_load.clone();
-                                                                tab.editor.update(cx, |ed, cx| {
+                                                                editor.update(cx, |ed, cx| {
                                                                     ed.set_value(sql_val, window, cx);
                                                                 });
                                                                 this.reveal_section(
@@ -1214,8 +1225,11 @@ impl KoshWorkspace {
                                         shortcut_label(cx, "find_in_tab")
                                     ))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                                            tab.editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                                        this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
+                                        if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                            && let Some(editor) = &tab.editor
+                                        {
+                                            editor.update(cx, |ed, cx| ed.open_search(window, cx));
                                         }
                                     })),
                             )
@@ -1433,8 +1447,16 @@ impl KoshWorkspace {
             .when_some(active_tab, |col, tab| {
                 col.when_some(tab.last_error.as_ref(), |col, err| {
                     let err_copy = err.clone();
+                    let err_low = err.to_ascii_lowercase();
                     let missing_db = err.contains("1046")
-                        || err.to_ascii_lowercase().contains("no database selected");
+                        || err_low.contains("no database selected");
+                    let disconnected = err_low.contains("not connected")
+                        || err_low.contains("closed")
+                        || err_low.contains("lost connection")
+                        || err_low.contains("broken pipe")
+                        || err_low.contains("reset by peer")
+                        || err_low.contains("timed out")
+                        || err_low.contains("eof");
                     let err_conn_id = tab.connection_id.or(self.active_connection_id);
                     col.child(
                         h_flex()
@@ -1487,6 +1509,20 @@ impl KoshWorkspace {
                                                 })),
                                         )
                                     })
+                                    .when(disconnected && err_conn_id.is_some(), |h| {
+                                        h.child(
+                                            Button::new("err-reconnect-btn")
+                                                .outline()
+                                                .with_size(btn_sz)
+                                                .icon(IconName::Redo)
+                                                .label("Reconnect")
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if let Some(cid) = err_conn_id {
+                                                        this.connect_profile(cid, true, window, cx);
+                                                    }
+                                                })),
+                                        )
+                                    })
                                     .child(
                                         Button::new("err-copy-btn")
                                             .ghost()
@@ -1504,14 +1540,16 @@ impl KoshWorkspace {
                             ),
                     )
                 })
-                .child(
-                    div().flex_1().w_full().overflow_hidden().child(
-                        Input::new(&tab.editor)
-                            .appearance(false)
-                            .h_full()
-                            .bordered(false),
-                    ),
-                )
+                .when_some(tab.editor.as_ref(), |col, editor| {
+                    col.child(
+                        div().flex_1().w_full().overflow_hidden().child(
+                            Input::new(editor)
+                                .appearance(false)
+                                .h_full()
+                                .bordered(false),
+                        ),
+                    )
+                })
             })
     }
 

@@ -232,7 +232,11 @@ impl KoshWorkspace {
                 "Focus Dock Panels (Explorer, Console, Data Grid, Inspector, DDL, Themes, Tools)",
             ),
         };
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             660.0,
@@ -562,10 +566,7 @@ impl KoshWorkspace {
                                 let db_name = src.database_name.clone();
                                 let tbl_ctx = src.table_context.clone();
                                 let eng = src.engine.clone();
-                                let sql = src
-                                    .lazy_sql
-                                    .clone()
-                                    .unwrap_or_else(|| src.editor.read(cx).value().to_string());
+                                let sql = src.current_sql(cx);
                                 let mut new_tab = Self::build_tab(
                                     title,
                                     cid,
@@ -874,9 +875,11 @@ impl KoshWorkspace {
                                         database_domain::QueryLanguage::MongoJson => "json",
                                         database_domain::QueryLanguage::RedisCommand => "plaintext",
                                     };
-                                    tab.editor.update(cx, |ed, cx| {
-                                        ed.set_highlighter(lang, cx);
-                                    });
+                                    if let Some(ed) = &tab.editor {
+                                        ed.update(cx, |ed, cx| {
+                                            ed.set_highlighter(lang, cx);
+                                        });
+                                    }
                                 }
                                 if !this.manager.is_connected(cid) {
                                     this.connect_profile(cid, false, window, cx);
@@ -1014,7 +1017,11 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let modal_h = px(540.0).min((window.viewport_size().height - px(80.0)).max(px(240.0)));
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             600.0,
@@ -1081,7 +1088,11 @@ impl KoshWorkspace {
         let seg_r = r_sm(cx);
 
         let body_max_h = (f32::from(window.viewport_size().height) - 210.0).clamp(180.0, 460.0);
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             680.0,
@@ -1551,7 +1562,11 @@ impl KoshWorkspace {
         let ddl_preview = modal.preview_ddl(cx);
         let cols = modal.draft.columns.clone();
 
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             640.0,
@@ -1693,7 +1708,7 @@ impl KoshWorkspace {
                             .icon(IconName::Check)
                             .label("Open DDL in Console")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.table_designer_modal = None;
+                                this.close_all_modals(window, cx);
                                 this.insert_snippet_into_active(&ddl_preview, window, cx);
                             })),
                     ),
@@ -1727,7 +1742,11 @@ impl KoshWorkspace {
                 | UpdateStatus::Installing { .. }
         );
 
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             560.0,
@@ -1968,7 +1987,11 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let url_open = notes.html_url.clone();
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             560.0,
@@ -2075,7 +2098,11 @@ impl KoshWorkspace {
         let gh_url = build_github_issue_url(&report);
         let crash_dir = self.diagnostics.crashes_dir().to_path_buf();
 
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             620.0,
@@ -2263,7 +2290,11 @@ impl KoshWorkspace {
     ) -> impl IntoElement {
         let preview = stmts.join("\n");
         let stmts_exec = stmts;
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             580.0,
@@ -2305,9 +2336,8 @@ impl KoshWorkspace {
                                 .with_size(Size::Small)
                                 .icon(IconName::Close)
                                 .label("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.commit_diff_modal = None;
-                                    cx.notify();
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_all_modals(window, cx);
                                 })),
                         )
                         .child(
@@ -2337,7 +2367,11 @@ impl KoshWorkspace {
         let conn_id = modal.connection_id;
         let run_full = modal.run_entire_script;
         let sql_exec = modal.sql.clone();
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.danger.opacity(0.65),
             560.0,
@@ -2465,7 +2499,11 @@ impl KoshWorkspace {
             return div().into_any_element();
         };
         let is_rename = m.existing_id.is_some();
-        modal_backdrop(modal_card(
+        modal_backdrop(
+            cx.listener(|this, _, window, cx| {
+                this.close_all_modals(window, cx);
+            }),
+            modal_card(
             theme.bg_modal,
             theme.border,
             460.0,

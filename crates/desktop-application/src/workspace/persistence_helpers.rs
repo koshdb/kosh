@@ -242,6 +242,10 @@ pub(crate) struct PersistedConsoleTab {
     pub(crate) connection_id: Option<Uuid>,
     #[serde(default)]
     pub(crate) database_name: Option<String>,
+    #[serde(default)]
+    pub(crate) table_context: Option<(Uuid, Option<String>, String)>,
+    #[serde(default)]
+    pub(crate) active_table_where: Option<String>,
     pub(crate) engine: EngineKind,
     #[serde(default)]
     pub(crate) file_path: Option<PathBuf>,
@@ -1017,5 +1021,40 @@ mod tests {
         assert_eq!(redis_inspect_query("user:42", "HASH"), "HGETALL user:42");
         assert_eq!(redis_inspect_query("queue:jobs", "LIST"), "LRANGE queue:jobs 0 100");
         assert_eq!(redis_inspect_query("my key", "STRING"), "GET \"my key\"");
+    }
+
+    #[test]
+    fn persisted_console_tab_preserves_table_context_and_where_with_legacy_defaults() {
+        let cid = Uuid::new_v4();
+        let tab = PersistedConsoleTab {
+            id: Uuid::new_v4(),
+            title: "users".to_string(),
+            connection_id: Some(cid),
+            database_name: Some("app".to_string()),
+            table_context: Some((cid, Some("app".to_string()), "users".to_string())),
+            active_table_where: Some("status = 'active'".to_string()),
+            engine: EngineKind::MySql,
+            file_path: None,
+            saved_query_id: None,
+            sql: "SELECT * FROM `app`.`users` WHERE status = 'active';".to_string(),
+            saved_snapshot: String::new(),
+            minimized: false,
+        };
+        let raw = serde_json::to_string(&tab).expect("serialize tab");
+        let back: PersistedConsoleTab = serde_json::from_str(&raw).expect("deserialize tab");
+        assert_eq!(back.id, tab.id);
+        assert_eq!(back.table_context, tab.table_context);
+        assert_eq!(back.active_table_where.as_deref(), Some("status = 'active'"));
+
+        let mut obj = serde_json::to_value(&tab).expect("tab to value");
+        let map = obj.as_object_mut().expect("json object");
+        map.remove("table_context");
+        map.remove("active_table_where");
+        map.remove("minimized");
+        let parsed_legacy: PersistedConsoleTab =
+            serde_json::from_value(obj).expect("legacy json deserializes");
+        assert_eq!(parsed_legacy.table_context, None);
+        assert_eq!(parsed_legacy.active_table_where, None);
+        assert!(!parsed_legacy.minimized);
     }
 }

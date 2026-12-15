@@ -1,5 +1,5 @@
 cask "kosh" do
-  version "0.5.1"
+  version "0.5.2"
   sha256 :no_check
 
   url "https://github.com/koshdb/kosh/releases/download/v#{version}/Kosh-#{version}-universal.dmg"

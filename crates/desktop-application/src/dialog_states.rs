@@ -501,7 +501,10 @@ pub fn render_engine_pills(
     }))
 }
 
-pub fn modal_backdrop(child: impl gpui::IntoElement) -> impl gpui::IntoElement {
+pub fn modal_backdrop(
+    on_dismiss: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static,
+    child: impl gpui::IntoElement,
+) -> impl gpui::IntoElement {
     div()
         .id("kosh-modal-backdrop")
         .occlude()
@@ -517,7 +520,10 @@ pub fn modal_backdrop(child: impl gpui::IntoElement) -> impl gpui::IntoElement {
             l: 0.0,
             a: 0.44,
         })
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(gpui::MouseButton::Left, move |ev, window, cx| {
+            cx.stop_propagation();
+            on_dismiss(ev, window, cx);
+        })
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .child(child)
 }

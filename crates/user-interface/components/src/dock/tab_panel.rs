@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     ClosePanel, DockArea, DockEvent, DockPlacement, Panel, PanelControl, PanelEvent, PanelState,
-    PanelStyle, PanelView, StackPanel, ToggleZoom,
+    PanelView, StackPanel, ToggleZoom,
 };
 
 #[derive(Clone)]
@@ -815,13 +815,12 @@ impl TabPanel {
 
         let is_bottom_dock = bottom_dock_button.is_some();
 
-        let panel_style = dock_area.read(cx).panel_style;
+        let _panel_style = dock_area.read(cx).panel_style;
         let visible_panels = self.visible_panels(cx).collect::<Vec<_>>();
         let is_panel_focused = self.is_panel_focused(window, cx);
         let show_focus = cx.theme().show_focus_indicator;
 
         if visible_panels.len() == 1
-            && panel_style == PanelStyle::default()
             && let Some(panel) = visible_panels.first()
         {
             if !panel.visible(cx) {
@@ -832,21 +831,21 @@ impl TabPanel {
             let bar_r = cx.theme().panel_radius.max(px(0.));
             let header_mode = cx.theme().single_tab_header_mode.as_ref();
 
-            if !self.collapsed && header_mode != "always" {
+            if should_use_single_tab_smart_handle(self.collapsed, header_mode) {
                 let is_compact_bar = header_mode == "compact";
                 let revealed = is_compact_bar || self.single_header_hovered;
-                let bar_h = if revealed { px(22.) } else { px(8.) };
+                let bar_h = if revealed { px(22.) } else { px(9.) };
                 let drag_panel = panel.clone();
                 let drop_view = view.clone();
                 let dock_hover_bg = cx.theme().accent.opacity(0.08);
                 let dot_col = cx.theme().muted_foreground.opacity(0.75);
-                let idle_pill_col = cx.theme().border.opacity(0.95);
+                let idle_pill_col = cx.theme().muted_foreground.opacity(0.42);
                 let bar_bg = if revealed {
-                    cx.theme().tab_bar.opacity(0.7)
+                    cx.theme().tab_bar
                 } else {
                     gpui::Hsla::transparent_black()
                 };
-                let bar_border = cx.theme().border.opacity(0.55);
+                let bar_border = cx.theme().border.opacity(0.65);
                 let title_fg = cx.theme().muted_foreground;
 
                 let mut root = h_flex()
@@ -1840,5 +1839,23 @@ impl Render for TabPanel {
                         .border_color(border_col),
                 )
             })
+    }
+}
+
+#[inline]
+pub(crate) fn should_use_single_tab_smart_handle(collapsed: bool, header_mode: &str) -> bool {
+    !collapsed && header_mode != "always"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_use_single_tab_smart_handle;
+
+    #[test]
+    fn single_tab_smart_handle_applies_regardless_of_panel_style() {
+        assert!(should_use_single_tab_smart_handle(false, "slim"));
+        assert!(should_use_single_tab_smart_handle(false, "compact"));
+        assert!(!should_use_single_tab_smart_handle(false, "always"));
+        assert!(!should_use_single_tab_smart_handle(true, "slim"));
     }
 }

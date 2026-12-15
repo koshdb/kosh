@@ -213,6 +213,8 @@ pub struct KoshWorkspace {
     pub(crate) status_notice: String,
     pub(crate) rss_mb: f64,
     pub(crate) console_save_gen: u64,
+    pub(crate) tab_use_seq: u64,
+    pub(crate) pending_where_on_connect: Option<(Uuid, Uuid, String)>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -309,7 +311,8 @@ impl KoshWorkspace {
                     .map(|(ix, saved)| {
                         let hydrate_now = ix == target_idx;
                         let mut t = if hydrate_now {
-                            Self::build_tab(
+                            Self::build_tab_with_id(
+                                saved.id,
                                 saved.title,
                                 saved.connection_id,
                                 saved.engine,
@@ -321,7 +324,8 @@ impl KoshWorkspace {
                                 cx,
                             )
                         } else {
-                            Self::build_tab_lazy(
+                            Self::build_tab_lazy_with_id(
+                                saved.id,
                                 saved.title,
                                 saved.connection_id,
                                 saved.engine,
@@ -333,8 +337,14 @@ impl KoshWorkspace {
                                 cx,
                             )
                         };
-                        t.id = saved.id;
                         t.database_name = saved.database_name;
+                        t.table_context = saved.table_context;
+                        t.active_table_where = saved.active_table_where;
+                        if let Some(w) = t.active_table_where.as_deref()
+                            && let Some(grid) = &t.grid
+                        {
+                            grid.update(cx, |g, cx| g.set_where_clause(w, window, cx));
+                        }
                         t.file_path = saved.file_path;
                         t.saved_query_id = saved.saved_query_id;
                         t.saved_snapshot = saved.saved_snapshot;
@@ -608,8 +618,10 @@ impl KoshWorkspace {
                 let coord = cell.coord;
                 let txt = ed.read(cx).value().to_string();
                 let is_null_token = txt.trim() == "[NULL]";
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| {
                         g.set_cell_value_from_inspector(coord, &txt, is_null_token, cx);
                         cell.raw_value = g.effective_cell_value(coord.row, coord.col);
                     });
@@ -1000,6 +1012,8 @@ impl KoshWorkspace {
             status_notice: "Connecting to Kosh Sample SQLite...".to_string(),
             rss_mb: read_process_rss_mb(),
             console_save_gen: 0,
+            tab_use_seq: 1,
+            pending_where_on_connect: None,
             _subscriptions: subs,
         };
 
@@ -1276,13 +1290,12 @@ impl KoshWorkspace {
                 title: t.title.clone(),
                 connection_id: t.connection_id,
                 database_name: t.database_name.clone(),
+                table_context: t.table_context.clone(),
+                active_table_where: t.active_table_where.clone(),
                 engine: t.engine.clone(),
                 file_path: t.file_path.clone(),
                 saved_query_id: t.saved_query_id,
-                sql: t
-                    .lazy_sql
-                    .clone()
-                    .unwrap_or_else(|| t.editor.read(cx).value().to_string()),
+                sql: t.current_sql(cx),
                 saved_snapshot: t.saved_snapshot.clone(),
                 minimized: t.minimized,
             })
@@ -1521,12 +1534,14 @@ impl KoshWorkspace {
 
     pub fn section_focus_handle(&self, section: WorkspaceSection, cx: &App) -> Option<FocusHandle> {
         match section {
-            WorkspaceSection::QueryEditor => {
-                self.tabs.get(self.active_tab_idx).map(|t| t.editor.focus_handle(cx))
-            }
-            WorkspaceSection::DataGrid => {
-                self.tabs.get(self.active_tab_idx).map(|t| t.grid.focus_handle(cx))
-            }
+            WorkspaceSection::QueryEditor => self
+                .tabs
+                .get(self.active_tab_idx)
+                .and_then(|t| t.editor.as_ref().map(|e| e.focus_handle(cx))),
+            WorkspaceSection::DataGrid => self
+                .tabs
+                .get(self.active_tab_idx)
+                .and_then(|t| t.grid.as_ref().map(|g| g.focus_handle(cx))),
             WorkspaceSection::Inspector => Some(self.inspector_input.focus_handle(cx)),
             WorkspaceSection::Ddl => Some(self.ddl_editor.focus_handle(cx)),
             _ => None,
@@ -1539,7 +1554,7 @@ impl KoshWorkspace {
                 let n = self
                     .tabs
                     .get(self.active_tab_idx)
-                    .map(|t| t.grid.read(cx).staged_change_count())
+                    .and_then(|t| t.grid.as_ref().map(|g| g.read(cx).staged_change_count()))
                     .unwrap_or(0);
                 if n > 0 {
                     format!("SQL Diff ({n})")
@@ -1833,22 +1848,26 @@ impl Render for KoshWorkspace {
             active_cols,
             active_latency,
         ) = if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            let grid = tab.grid.read(cx);
-            let agg = if self.prefs.show_selection_aggregates {
-                grid.selection_aggregate_summary()
+            if let Some(grid_ent) = &tab.grid {
+                let grid = grid_ent.read(cx);
+                let agg = if self.prefs.show_selection_aggregates {
+                    grid.selection_aggregate_summary()
+                } else {
+                    None
+                };
+                (
+                    tab.diagnostic.clone(),
+                    tab.diagnostic_ok,
+                    grid.selection_summary(),
+                    agg,
+                    grid.staged_change_count(),
+                    grid.visible_row_count(),
+                    grid.col_count(),
+                    grid.result().execution_time_ms,
+                )
             } else {
-                None
-            };
-            (
-                tab.diagnostic.clone(),
-                tab.diagnostic_ok,
-                grid.selection_summary(),
-                agg,
-                grid.staged_change_count(),
-                grid.visible_row_count(),
-                grid.col_count(),
-                grid.result().execution_time_ms,
-            )
+                (tab.diagnostic.clone(), tab.diagnostic_ok, String::new(), None, 0, 0, 0, 0.0)
+            }
         } else {
             (String::new(), true, String::new(), None, 0, 0, 0, 0.0)
         };
@@ -1915,53 +1934,73 @@ impl Render for KoshWorkspace {
             .on_action(cx.listener(|this, _: &FormatActiveSql, win, cx| this.format_active_sql(win, cx)))
             .on_action(cx.listener(|this, _: &BatchEditSelection, win, cx| {
                 this.reveal_section(WorkspaceSection::DataGrid, win, cx);
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.begin_edit_selection(win, cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.begin_edit_selection(win, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &SetSelectionNull, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.set_selected_cells_null(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.set_selected_cells_null(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopySelectionTsv, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.copy_selection_tsv(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_tsv(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopySelectionCsv, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.copy_selection_csv(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_csv(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopySelectionJson, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.copy_selection_json(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_json(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &CopySelectionMarkdown, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.copy_selection_markdown(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_markdown(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &PasteSelectionTsv, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.paste_tsv_into_selection(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.paste_tsv_into_selection(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &StageAddRow, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.stage_add_row(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.stage_add_row(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &StageDeleteRows, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.stage_delete_selected_rows(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.stage_delete_selected_rows(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoStagedGridChange, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.undo_staged(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.undo_staged(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSearchEverywhere, win, cx| {
@@ -2068,13 +2107,17 @@ impl Render for KoshWorkspace {
                 this.explain_active_query(win, cx);
             }))
             .on_action(cx.listener(|this, _: &CommitStagedChanges, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.request_commit(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.request_commit(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &DiscardStagedChanges, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.discard_staged(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.discard_staged(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &RefreshActiveCatalog, win, cx| {
@@ -2085,13 +2128,14 @@ impl Render for KoshWorkspace {
             .on_action(cx.listener(|this, _: &ui_components::input::Undo, window, cx| {
                 if !this.any_text_input_focused(window, cx)
                     && let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
                 {
-                    tab.grid.update(cx, |g, cx| g.undo_staged(cx));
+                    grid.update(cx, |g, cx| g.undo_staged(cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenKeyboardShortcuts, win, cx| {
                 if !this.has_modal_open() {
-                    this.previous_focus = win.focused(cx);
+                    this.capture_previous_focus(win, cx);
                 }
                 this.show_shortcuts_modal = true;
                 this.focus_handle.focus(win);
@@ -2100,14 +2144,18 @@ impl Render for KoshWorkspace {
             .on_action(cx.listener(|this, _: &ExpandViewerScopes, _, cx| {
                 this.inspector_collapsed_scopes.clear();
                 this.ddl_collapsed_scopes.clear();
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.expand_all_scopes(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.expand_all_scopes(cx));
                 }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CollapseViewerScopes, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.collapse_all_scopes(cx));
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.collapse_all_scopes(cx));
                 }
                 let insp_val = this.inspector_input.read(cx).value().to_string();
                 let (_, insp_scopes) = build_syntax_folded_lines(&insp_val, Some("json"), &HashSet::new());
@@ -2156,8 +2204,20 @@ impl Render for KoshWorkspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
                     if this.context_menu.is_some() {
                         this.context_menu = None;
+                        changed = true;
+                    }
+                    if this.color_picker.is_some() {
+                        this.color_picker = None;
+                        changed = true;
+                    }
+                    if this.show_console_info_popover {
+                        this.show_console_info_popover = false;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -2367,9 +2427,7 @@ impl Render for KoshWorkspace {
                                             if this.show_shortcuts_modal {
                                                 this.close_all_modals(window, cx);
                                             } else {
-                                                if !this.has_modal_open() {
-                                                    this.previous_focus = window.focused(cx);
-                                                }
+                                                this.capture_previous_focus(window, cx);
                                                 this.show_shortcuts_modal = true;
                                                 this.focus_handle.focus(window);
                                                 cx.notify();
