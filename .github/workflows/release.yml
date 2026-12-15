@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.4.1)"
+        description: "Release tag to build and publish (e.g. v0.5.1)"
         required: true
-        default: "v0.4.1"
+        default: "v0.5.1"
 
 permissions:
   contents: write
@@ -256,10 +256,10 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Data Grid Transpose (`Mod+Shift+t`), Top `WHERE` Bar (`Mod+Shift+w`), Column Jumper (`Mod+Shift+l`) & Concurrent Progressive Scroll Paging**: Flip rows and columns into an interactive Transposed View, filter server pages directly with SQL `WHERE` clauses (`fetch_table_page_where` across all 9 drivers), jump across wide tables by column name/type, restrict `Shift`/drag/select-all strictly to visible filtered rows while keeping filter selections across toggles, and stream scroll batches progressively (200-row default, 5000-row cap) alongside SQL Console execution without query collisions.
-            - **Universal `Mod+f` Find & Always-Visible Local Filter Bars**: Focus inline find/filter controls across Explorer, SQL Console (adaptive `SearchPanel`), Data Grid, Execution Plan, Staged SQL Diff, History, Inspector & FK, DDL & Routines, Tools & Rhai, and UI & Theme Studio, while stabilizing Tree-sitter SQL syntax highlighting across edits with full-parse fallback.
-            - **Dockable Tab Icon Shelf, Minimize/Restore & Compact Toolbars**: Dock an icon strip (`left`/`top`/`bottom`/`right`/`hidden`) displaying all workspace panels plus open and minimized query tabs with dirty/active badges, minimize dock panels or console tabs with full layout persistence, and switch toolbar density (`icons`/`compact`/`full`) with a live Connection / DB / Schema / Table context strip.
-            - **3-Layer Expandable Settings Tree (`L0 ROOT -> L1 -> L2`)**: Reorganizes UI & Theme Studio into Root essential controls -> expandable branches -> fine-grained leaf controls with live cross-panel search and sub-100 MB physical footprint (~86 MB `footprint -s`, zero `clippy -- -D warnings` warnings, all 161 workspace tests passing).
+            - **Schema-Aware `WHERE` Assist (`Ctrl+Space`), Table Presets & Column Freezing**: Context-aware `WHERE` / MongoDB filter suggestions (columns, PK/FK hints, typed operators incl. PostgreSQL `ILIKE`, recent filter history), right-click column header context menu (`Sort`, `Auto-Fit`, `Copy Column Name`, `Freeze First 1..6 Columns`), table style presets (`Kosh Modern`, `Kosh Classic`, `DBeaver`, `DataGrip`), Boolean Checkbox/Pill styles, custom `NULL` text, configurable grid rules, zebra striping, and Status Bar selection aggregates (`Sum`, `Avg`, `Min..Max`, `Distinct`).
+            - **Smart Slim Single-Tab Headers & Clean Auto Tab Shelf**: Single-tab dock panels render an 8px draggable grip pill that expands cleanly to a 22px header on hover (`slim` default, or `compact` / `always`), reclaiming 24px of workspace height while preserving drag-and-drop and minimize/zoom controls; Tab Icon Shelf defaults to `"auto"` (appearing only when panels/tabs are minimized) and excludes active SQL Console tabs unless opted in.
+            - **Interactive Transposed Resizing, Active-Only Linking & Destructive SQL Guard**: Drag `Field \ Row` and `#N` record column borders directly in Transposed view (or use inline steppers / Studio sliders) to customize Field width (`120..520 px`), Record width (`100..640 px`), and Row height (`22..96 px`); prevent background events from stealing tabs or expanding hidden panels unless active and open; confirm `DROP`, `TRUNCATE`, `FLUSHALL`/`FLUSHDB`, and `DELETE`/`UPDATE` without `WHERE` before execution.
+            - **Hardened Reliability & Footprint**: Eliminated slider min/max clamping panic on startup, zero `clippy -- -D warnings` diagnostics, 165 passing workspace tests, and ~59 MB clean `footprint -s` macOS physical memory footprint.
 
             ### Downloads
             | Platform | Architecture | Packages |
