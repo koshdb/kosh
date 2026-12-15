@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.3.1)"
+        description: "Release tag to build and publish (e.g. v0.4.1)"
         required: true
-        default: "v0.3.1"
+        default: "v0.4.1"
 
 permissions:
   contents: write
@@ -256,10 +256,10 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Sub-100 MB Foreground & Stress RAM Footprint**: Eliminates the 16.2 MB Tree-sitter `ts_query_new` large-zone spike via O(visible tokens) SQL AST highlighting, shrinks idle Metal path scratch textures by clustering non-adjacent UI strips (~10 MB -> <1 MB), adopts memoryless Apple Silicon MSAA render targets, caps CAMetalLayer drawables to 2, removes the 1-second 120 Hz no-op re-present spin, trims single-chunk GPUI element arenas (512 KB) and frame maps, deduplicates SQLite/query caches, strips unused startup font weight copies, and removes `sysinfo` via native Mach/procfs/Win32 RSS telemetry (~89-90 MB steady foreground, ~97 MB stress).
-            - **Virtualized High-Scale Data Grid, Explorer & History**: Adds horizontal column virtualization (`visible_col_window`) alongside row virtualization for 100+ column tables, virtualizes the Explorer tree (`uniform_list` + `ExplorerRowSpec`) across hundreds of tables, virtualizes Query History, makes Calendar/Time pickers lazy, and eliminates per-item heavy Markdown text views across Diagnostics, Crash Reports, and History.
-            - **Restored Vertical/Horizontal Scrolling & Floating Overlay Handlers**: Fixes `Scrollable` container flex sizing across `Both` and `Vertical` axes so Explorer, Appearance Studio, Inspector, Tools, DDL, and modals scroll cleanly even on compact screens, hides scrollbar tracks so only floating overlay thumbs appear over content, and adds outer slider thumb padding so 0%/100% handles never clip.
-            - **Unified Security & Multi-Engine Intelligence**: Keeps all database drivers, native binary/spatial codecs, encrypted credential vaulting, SQL/MongoDB autocomplete, and Zed-style community docs and templates cleanly tested (`cargo clippy -- -D warnings` with zero warnings across workspace).
+            - **Data Grid Transpose (`Mod+Shift+t`), Top `WHERE` Bar (`Mod+Shift+w`), Column Jumper (`Mod+Shift+l`) & Concurrent Progressive Scroll Paging**: Flip rows and columns into an interactive Transposed View, filter server pages directly with SQL `WHERE` clauses (`fetch_table_page_where` across all 9 drivers), jump across wide tables by column name/type, restrict `Shift`/drag/select-all strictly to visible filtered rows while keeping filter selections across toggles, and stream scroll batches progressively (200-row default, 5000-row cap) alongside SQL Console execution without query collisions.
+            - **Universal `Mod+f` Find & Always-Visible Local Filter Bars**: Focus inline find/filter controls across Explorer, SQL Console (adaptive `SearchPanel`), Data Grid, Execution Plan, Staged SQL Diff, History, Inspector & FK, DDL & Routines, Tools & Rhai, and UI & Theme Studio, while stabilizing Tree-sitter SQL syntax highlighting across edits with full-parse fallback.
+            - **Dockable Tab Icon Shelf, Minimize/Restore & Compact Toolbars**: Dock an icon strip (`left`/`top`/`bottom`/`right`/`hidden`) displaying all workspace panels plus open and minimized query tabs with dirty/active badges, minimize dock panels or console tabs with full layout persistence, and switch toolbar density (`icons`/`compact`/`full`) with a live Connection / DB / Schema / Table context strip.
+            - **3-Layer Expandable Settings Tree (`L0 ROOT -> L1 -> L2`)**: Reorganizes UI & Theme Studio into Root essential controls -> expandable branches -> fine-grained leaf controls with live cross-panel search and sub-100 MB physical footprint (~86 MB `footprint -s`, zero `clippy -- -D warnings` warnings, all 161 workspace tests passing).
 
             ### Downloads
             | Platform | Architecture | Packages |

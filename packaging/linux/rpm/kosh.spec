@@ -1,5 +1,5 @@
 Name:           kosh
-Version:        0.2.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Native GPU-accelerated multi-database IDE built with Rust and GPUI
 
@@ -14,7 +14,7 @@ Requires:       fontconfig freetype libX11 libxcb libxkbcommon libxkbcommon-x11 
 %description
 Kosh is a high-performance native multi-database client built with Rust and GPUI,
 supporting PostgreSQL, MySQL, MariaDB, SQLite, libSQL, DuckDB, MongoDB, Redis, Valkey,
-ClickHouse, and SQL Server, with Lua customization and external driver plugins.
+ClickHouse, and SQL Server, with Pure-Rust Rhai customization and external driver plugins.
 
 %prep
 %autosetup
