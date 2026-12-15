@@ -140,6 +140,7 @@ pub struct KoshWorkspace {
     pub(crate) ddl_fold_mode: bool,
     pub(crate) ddl_collapsed_scopes: HashSet<String>,
     pub(crate) wrap_fold_lines: bool,
+    pub(crate) last_synced_ddl_key: Option<(Uuid, Option<String>, String)>,
 
     // Appearance, Fonts & Theme Studio
     pub(crate) customize_tab: CustomizeTab,
@@ -160,6 +161,9 @@ pub struct KoshWorkspace {
     pub(crate) timeout_slider: Entity<SliderState>,
     pub(crate) history_limit_slider: Entity<SliderState>,
     pub(crate) ui_scale_slider: Entity<SliderState>,
+    pub(crate) transposed_field_width_slider: Entity<SliderState>,
+    pub(crate) transposed_record_width_slider: Entity<SliderState>,
+    pub(crate) transposed_row_height_slider: Entity<SliderState>,
     pub(crate) needs_backdrop_sync: bool,
 
     // Built-in Micro-Tools, Pure-Rust Rhai Console & Diagnostics
@@ -198,6 +202,7 @@ pub struct KoshWorkspace {
     pub(crate) connection_modal: Option<ConnectionModalState>,
     pub(crate) table_designer_modal: Option<TableDesignerModalState>,
     pub(crate) commit_diff_modal: Option<Vec<String>>,
+    pub(crate) destructive_sql_modal: Option<DestructiveSqlModalState>,
     pub(crate) context_menu: Option<WorkspaceContextMenu>,
     pub(crate) show_console_info_popover: bool,
     pub(crate) color_picker: Option<ActiveColorPicker>,
@@ -509,6 +514,27 @@ impl KoshWorkspace {
                 .step(0.05)
                 .default_value(prefs.ui_scale.clamp(0.85, 1.5))
         });
+        let transposed_field_width_slider = cx.new(|_| {
+            SliderState::new()
+                .max(520.0)
+                .min(120.0)
+                .step(10.0)
+                .default_value(prefs.transposed_field_width.clamp(120.0, 520.0))
+        });
+        let transposed_record_width_slider = cx.new(|_| {
+            SliderState::new()
+                .max(640.0)
+                .min(100.0)
+                .step(10.0)
+                .default_value(prefs.transposed_record_width.clamp(100.0, 640.0))
+        });
+        let transposed_row_height_slider = cx.new(|_| {
+            SliderState::new()
+                .min(22.0)
+                .max(96.0)
+                .step(2.0)
+                .default_value(prefs.transposed_row_height.clamp(22.0, 96.0))
+        });
 
         let mut subs = Vec::new();
         let make_filter_input =
@@ -681,6 +707,21 @@ impl KoshWorkspace {
             this.prefs.ui_scale = val.start().clamp(0.85, 1.5);
             this.apply_preferences(cx);
         }));
+        subs.push(cx.subscribe(&transposed_field_width_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.transposed_field_width = val.start().clamp(120.0, 520.0);
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&transposed_record_width_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.transposed_record_width = val.start().clamp(100.0, 640.0);
+            this.apply_preferences(cx);
+        }));
+        subs.push(cx.subscribe(&transposed_row_height_slider, |this, _, ev: &SliderEvent, cx| {
+            let SliderEvent::Change(val) = ev;
+            this.prefs.transposed_row_height = val.start().clamp(22.0, 96.0);
+            this.apply_preferences(cx);
+        }));
 
         // Live-update Theme Studio whenever user edits a hex field
         for inp in [
@@ -801,6 +842,7 @@ impl KoshWorkspace {
             window,
             |this, _, ev: &DockEvent, window, cx| match ev {
                 DockEvent::LayoutChanged => {
+                    this.sync_active_dock_panels_lazily(window, cx);
                     this.schedule_layout_save(window, cx);
                 }
                 DockEvent::MinimizePanel(name) => {
@@ -893,6 +935,7 @@ impl KoshWorkspace {
             ddl_fold_mode: false,
             ddl_collapsed_scopes: HashSet::new(),
             wrap_fold_lines: false,
+            last_synced_ddl_key: None,
             customize_tab: CustomizeTab::Appearance,
             expanded_type_style_cat: None,
             fonts_preloaded: false,
@@ -911,6 +954,9 @@ impl KoshWorkspace {
             timeout_slider,
             history_limit_slider,
             ui_scale_slider,
+            transposed_field_width_slider,
+            transposed_record_width_slider,
+            transposed_row_height_slider,
             needs_backdrop_sync: true,
             tools_subtab: ToolsSubTab::MicroTools,
             tool_input,
@@ -945,6 +991,7 @@ impl KoshWorkspace {
             connection_modal: None,
             table_designer_modal: None,
             commit_diff_modal: None,
+            destructive_sql_modal: None,
             context_menu: None,
             show_console_info_popover: false,
             color_picker: None,
@@ -1603,97 +1650,104 @@ impl KoshWorkspace {
                 .into_any_element()
         });
 
-        let query_tab_buttons = self.tabs.iter().enumerate().map(|(ix, tab)| {
-            let is_active = ix == self.active_tab_idx && !tab.minimized;
-            let is_minimized = tab.minimized;
-            let eng_color = engine_color(&tab.engine);
-            let title_clone = tab.title.clone();
-            let tip = if is_minimized {
-                format!("{} · {} (Minimized) · Click to restore", title_clone, tab.engine.display_name())
-            } else {
-                format!("{} · {} · Click to switch · Right-click to minimize", title_clone, tab.engine.display_name())
-            };
+        let query_tab_buttons: Vec<gpui::AnyElement> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.minimized || self.prefs.shelf_include_console_tabs)
+            .map(|(ix, tab)| {
+                let is_active = ix == self.active_tab_idx && !tab.minimized;
+                let is_minimized = tab.minimized;
+                let eng_color = engine_color(&tab.engine);
+                let title_clone = tab.title.clone();
+                let tip = if is_minimized {
+                    format!("{} · {} (Minimized) · Click to restore", title_clone, tab.engine.display_name())
+                } else {
+                    format!("{} · {} · Click to switch · Right-click to minimize", title_clone, tab.engine.display_name())
+                };
 
-            div()
-                .id(("shelf-tab", tab.id.as_u128() as u64))
-                .relative()
-                .flex_none()
-                .w(px(28.0))
-                .h(px(28.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .rounded(r_xs(cx))
-                .cursor_pointer()
-                .bg(if is_active {
-                    theme.selection_bg
-                } else if is_minimized {
-                    theme.bg_base.opacity(0.7)
-                } else {
-                    theme.bg_surface.opacity(0.55)
-                })
-                .border_1()
-                .border_color(if is_active {
-                    eng_color
-                } else if is_minimized {
-                    theme.border.opacity(0.9)
-                } else {
-                    theme.border.opacity(0.35)
-                })
-                .hover(|s| s.bg(theme.bg_elevated))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.restore_or_focus_console_tab(ix, window, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, _, window, cx| {
-                        if this.tabs.get(ix).is_some_and(|t| t.minimized) {
+                div()
+                    .id(("shelf-tab", tab.id.as_u128() as u64))
+                    .relative()
+                    .flex_none()
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .rounded(r_xs(cx))
+                    .cursor_pointer()
+                    .bg(if is_active {
+                        theme.selection_bg
+                    } else if is_minimized {
+                        theme.bg_base.opacity(0.7)
+                    } else {
+                        theme.bg_surface.opacity(0.55)
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        eng_color
+                    } else if is_minimized {
+                        theme.border.opacity(0.9)
+                    } else {
+                        theme.border.opacity(0.35)
+                    })
+                    .hover(|s| s.bg(theme.bg_elevated))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
                             this.restore_or_focus_console_tab(ix, window, cx);
-                        } else {
-                            this.minimize_console_tab(ix, window, cx);
-                        }
-                    }),
-                )
-                .child(
-                    Icon::new(engine_icon(&tab.engine))
-                        .size(px(13.0))
-                        .text_color(if is_minimized {
-                            eng_color.opacity(0.5)
-                        } else {
-                            eng_color
                         }),
-                )
-                .child(
-                    div()
-                        .text_size(rems(0.62))
-                        .line_height(rems(0.8))
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(if is_active {
-                            theme.text_primary
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(format!("{}", ix + 1)),
-                )
-                .when(is_minimized || tab.dirty, |btn| {
-                    btn.child(
-                        div()
-                            .absolute()
-                            .top(px(2.0))
-                            .right(px(2.0))
-                            .w(px(4.5))
-                            .h(px(4.5))
-                            .rounded(r_pill(cx))
-                            .bg(if is_minimized { theme.warning } else { theme.accent }),
                     )
-                })
-                .into_any_element()
-        });
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| {
+                            if this.tabs.get(ix).is_some_and(|t| t.minimized) {
+                                this.restore_or_focus_console_tab(ix, window, cx);
+                            } else {
+                                this.minimize_console_tab(ix, window, cx);
+                            }
+                        }),
+                    )
+                    .child(
+                        Icon::new(engine_icon(&tab.engine))
+                            .size(px(13.0))
+                            .text_color(if is_minimized {
+                                eng_color.opacity(0.5)
+                            } else {
+                                eng_color
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(0.62))
+                            .line_height(rems(0.8))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(if is_active {
+                                theme.text_primary
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(format!("{}", ix + 1)),
+                    )
+                    .when(is_minimized || tab.dirty, |btn| {
+                        btn.child(
+                            div()
+                                .absolute()
+                                .top(px(2.0))
+                                .right(px(2.0))
+                                .w(px(4.5))
+                                .h(px(4.5))
+                                .rounded(r_pill(cx))
+                                .bg(if is_minimized { theme.warning } else { theme.accent }),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let has_query_tab_btns = !query_tab_buttons.is_empty();
 
         let sep = if vertical {
             div().w(px(20.0)).h(px(1.0)).my_1().bg(theme.border)
@@ -1718,8 +1772,7 @@ impl KoshWorkspace {
                 })
                 .when(!is_rounded, |b| b.border_r_1().border_l_1().border_color(theme.border))
                 .children(panel_buttons)
-                .child(sep)
-                .children(query_tab_buttons)
+                .when(has_query_tab_btns, |col| col.child(sep).children(query_tab_buttons))
                 .into_any_element()
         } else {
             h_flex()
@@ -1740,8 +1793,7 @@ impl KoshWorkspace {
                 })
                 .when(!is_rounded, |b| b.border_b_1().border_t_1().border_color(theme.border))
                 .children(panel_buttons)
-                .child(sep)
-                .children(query_tab_buttons)
+                .when(has_query_tab_btns, |row| row.child(sep).children(query_tab_buttons))
                 .into_any_element()
         }
     }
@@ -1775,24 +1827,39 @@ impl Render for KoshWorkspace {
             active_diag,
             active_diag_ok,
             active_sel_summary,
+            active_sel_agg,
             active_staged_n,
             active_rows,
             active_cols,
             active_latency,
         ) = if let Some(tab) = self.tabs.get(self.active_tab_idx) {
             let grid = tab.grid.read(cx);
+            let agg = if self.prefs.show_selection_aggregates {
+                grid.selection_aggregate_summary()
+            } else {
+                None
+            };
             (
                 tab.diagnostic.clone(),
                 tab.diagnostic_ok,
                 grid.selection_summary(),
+                agg,
                 grid.staged_change_count(),
                 grid.visible_row_count(),
                 grid.col_count(),
                 grid.result().execution_time_ms,
             )
         } else {
-            (String::new(), true, String::new(), 0, 0, 0, 0.0)
+            (String::new(), true, String::new(), None, 0, 0, 0, 0.0)
         };
+        let has_minimized_for_shelf =
+            !self.minimized_dock_panels.is_empty() || self.tabs.iter().any(|t| t.minimized);
+        let shelf_pos = self.prefs.tab_shelf_position.as_str();
+        let show_shelf_top = shelf_pos == "top";
+        let show_shelf_left =
+            shelf_pos == "left" || (shelf_pos == "auto" && has_minimized_for_shelf);
+        let show_shelf_right = shelf_pos == "right";
+        let show_shelf_bottom = shelf_pos == "bottom";
 
         let chrome_r = cx.theme().panel_radius;
         let chrome_gap = px(self.prefs.panel_gap.clamp(0.0, 12.0));
@@ -2313,16 +2380,16 @@ impl Render for KoshWorkspace {
                 }),
             )
             // Top Dockable Tab Icon Shelf (if configured "top")
-            .when(self.prefs.tab_shelf_position == "top", |root| {
+            .when(show_shelf_top, |root| {
                 root.child(self.render_tab_shelf(&theme, false, window, cx))
             })
-            // 2. Full-Width Drag-and-Drop DockArea Workspace + optional Left/Right Tab Icon Shelf
+            // 2. Full-Width Drag-and-Drop DockArea Workspace + optional/auto Left/Right Tab Icon Shelf
             .child(
                 h_flex()
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
-                    .when(self.prefs.tab_shelf_position == "left", |row| {
+                    .when(show_shelf_left, |row| {
                         row.child(self.render_tab_shelf(&theme, true, window, cx))
                     })
                     .child(
@@ -2333,12 +2400,12 @@ impl Render for KoshWorkspace {
                             .overflow_hidden()
                             .child(self.dock_area.clone()),
                     )
-                    .when(self.prefs.tab_shelf_position == "right", |row| {
+                    .when(show_shelf_right, |row| {
                         row.child(self.render_tab_shelf(&theme, true, window, cx))
                     }),
             )
             // Bottom Dockable Tab Icon Shelf (if configured "bottom")
-            .when(self.prefs.tab_shelf_position == "bottom", |root| {
+            .when(show_shelf_bottom, |root| {
                 root.child(self.render_tab_shelf(&theme, false, window, cx))
             })
             // 3. Clean IDE Status Bar
@@ -2377,15 +2444,35 @@ impl Render for KoshWorkspace {
                                     .text_color(theme.text_secondary)
                                     .child(self.status_notice.clone()),
                             )
-                            .when(!active_sel_summary.is_empty(), |h| {
-                                h.child(
-                                    div()
-                                        .px_1p5()
-                                        .rounded(r_xs(cx))
-                                        .bg(theme.accent_muted)
-                                        .text_color(theme.selection_border)
-                                        .child(active_sel_summary),
-                                )
+                            .map(|h| {
+                                if let Some(agg) = active_sel_agg {
+                                    let compact = agg.format_compact();
+                                    let tip = agg.format_tooltip();
+                                    if !compact.is_empty() {
+                                        return h.child(
+                                            div()
+                                                .id("sb-agg-pill")
+                                                .px_1p5()
+                                                .rounded(r_xs(cx))
+                                                .bg(theme.accent_muted)
+                                                .text_color(theme.selection_border)
+                                                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                                .child(compact),
+                                        );
+                                    }
+                                }
+                                if !active_sel_summary.is_empty() {
+                                    h.child(
+                                        div()
+                                            .px_1p5()
+                                            .rounded(r_xs(cx))
+                                            .bg(theme.accent_muted)
+                                            .text_color(theme.selection_border)
+                                            .child(active_sel_summary),
+                                    )
+                                } else {
+                                    h
+                                }
                             })
                             .when(active_staged_n > 0, |h| {
                                 h.child(
@@ -2430,6 +2517,7 @@ impl Render for KoshWorkspace {
                                     .cursor_pointer()
                                     .text_color(theme.text_muted)
                                     .hover(|s| s.text_color(theme.text_primary))
+                                    .tooltip(|w, cx| Tooltip::new("Click to reset UI zoom to 100% (Cmd+0)").build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.prefs.ui_scale = 1.0;
                                         this.ui_scale_slider.update(cx, |s, cx| s.set_value(1.0, window, cx));
@@ -2445,6 +2533,7 @@ impl Render for KoshWorkspace {
                                     .cursor_pointer()
                                     .text_color(col)
                                     .hover(|s| s.text_color(theme.text_primary))
+                                    .tooltip(|w, cx| Tooltip::new("Open Crash & Query Diagnostics log").build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.tools_subtab = ToolsSubTab::Diagnostics;
                                         this.reveal_section(WorkspaceSection::Tools, window, cx);
@@ -2473,6 +2562,7 @@ impl Render for KoshWorkspace {
                                     .bg(theme.bg_surface)
                                     .text_color(col)
                                     .hover(|s| s.bg(theme.bg_elevated))
+                                    .tooltip(|w, cx| Tooltip::new("Check GitHub Releases for app updates").build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_updates_modal = true;
                                         if matches!(this.updater.status(), UpdateStatus::Idle | UpdateStatus::Errored { .. }) {
@@ -2487,7 +2577,9 @@ impl Render for KoshWorkspace {
                             })
                             .child(
                                 div()
+                                    .id("sb-ram-pill")
                                     .text_color(theme.text_muted)
+                                    .tooltip(|w, cx| Tooltip::new("Current Kosh process physical RAM footprint").build(w, cx))
                                     .child(format!("RAM {:.0} MB", read_process_rss_mb())),
                             ),
                     ),
@@ -2519,6 +2611,9 @@ impl Render for KoshWorkspace {
             })
             .when_some(self.commit_diff_modal.clone(), |root, stmts| {
                 root.child(self.render_commit_diff_modal(&theme, stmts, window, cx))
+            })
+            .when_some(self.destructive_sql_modal.clone(), |root, modal| {
+                root.child(self.render_destructive_sql_modal(&theme, modal, window, cx))
             })
             .when_some(self.context_menu.clone(), |root, cm| {
                 root.child(self.render_workspace_context_menu(cm, &theme, window, cx))

@@ -2325,6 +2325,137 @@ impl KoshWorkspace {
         .into_any_element()
     }
 
+    pub(super) fn render_destructive_sql_modal(
+        &self,
+        theme: &ResolvedKoshTheme,
+        modal: DestructiveSqlModalState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let preview = modal.sql.clone();
+        let tab_id_opt = self.tabs.get(modal.tab_idx).map(|t| t.id);
+        let conn_id = modal.connection_id;
+        let run_full = modal.run_entire_script;
+        let sql_exec = modal.sql.clone();
+        modal_backdrop(modal_card(
+            theme.bg_modal,
+            theme.danger.opacity(0.65),
+            560.0,
+            v_flex()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .rounded(r_sm(cx))
+                                        .bg(theme.danger.opacity(0.16))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(IconName::TriangleAlert)
+                                                .size(px(15.0))
+                                                .text_color(theme.danger),
+                                        ),
+                                )
+                                .child(
+                                    v_flex()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(theme.text_primary)
+                                                .child("Confirm Potentially Destructive Command"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.danger)
+                                                .child(modal.reason),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Button::new("close-destructive-sql")
+                                .outline()
+                                .with_size(Size::XSmall)
+                                .icon(IconName::Close)
+                                .label("Esc")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_all_modals(window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("destructive-sql-scroll")
+                        .p_2p5()
+                        .max_h(px(260.0))
+                        .overflow_scrollbar()
+                        .rounded(r_md(cx))
+                        .bg(theme.bg_base)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            TextView::markdown(
+                                "destructive-sql-md",
+                                format!("```sql\n{preview}\n```"),
+                                window,
+                                cx,
+                            )
+                            .selectable(true),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-destructive-sql")
+                                .outline()
+                                .with_size(Size::Small)
+                                .label("Cancel (Esc)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_all_modals(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("confirm-destructive-sql")
+                                .danger()
+                                .with_size(Size::Small)
+                                .icon(IconName::TriangleAlert)
+                                .label("Execute Anyway")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some(tid) = tab_id_opt
+                                        .or_else(|| this.tabs.get(this.active_tab_idx).map(|t| t.id))
+                                    {
+                                        this.execute_sql_confirmed(
+                                            tid,
+                                            conn_id,
+                                            sql_exec.clone(),
+                                            run_full,
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.close_all_modals(window, cx);
+                                    }
+                                })),
+                        ),
+                ),
+        ))
+        .into_any_element()
+    }
+
     pub(super) fn render_save_query_modal(
         &self,
         theme: &ResolvedKoshTheme,

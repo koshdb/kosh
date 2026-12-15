@@ -62,7 +62,17 @@ pub struct DataGridView {
     is_dragging_rows: bool,
     pending_multi_sel: Option<(CellCoord, GridSelection)>,
     resizing_col: Option<(usize, f32, f32)>,
+    resizing_tr: Option<(bool, f32, f32)>,
     suppress_next_header_click: bool,
+
+    // Visual table style preset & behavior controls
+    table_preset: String,
+    grid_lines_mode: String,
+    zebra_striping: bool,
+    null_display: String,
+    bool_style: String,
+    active_cell_outline: bool,
+    pinned_data_cols: usize,
 
     // Filtering & sorting via display row index map so CellCoord edits stay exact
     filter_input: Entity<InputState>,
@@ -70,7 +80,16 @@ pub struct DataGridView {
     where_input: Entity<InputState>,
     applied_where: String,
     show_where_bar: bool,
+    where_suggestions_open: bool,
+    where_suggestion_ix: usize,
+    where_suggestion_user_nav: bool,
+    where_history: Vec<String>,
+    where_box_bounds: Option<Bounds<Pixels>>,
     transposed: bool,
+    transposed_field_width: f32,
+    transposed_record_width: f32,
+    transposed_row_height: f32,
+    tr_size_popover_open: bool,
     context_label: Option<String>,
     loading_more: bool,
     progressive_page_size: usize,
@@ -156,13 +175,29 @@ impl DataGridView {
             }
         });
 
-        let sub_where = cx.subscribe_in(&where_input, window, |this, inp, ev: &InputEvent, _, cx| {
+        let sub_where = cx.subscribe_in(&where_input, window, |this, inp, ev: &InputEvent, window, cx| {
             match ev {
-                InputEvent::PressEnter { .. } => {
-                    let clause = inp.read(cx).value().trim().to_string();
-                    this.submit_where_clause(clause, cx);
+                InputEvent::Focus => {
+                    this.where_suggestions_open = true;
+                    this.where_suggestion_ix = 0;
+                    this.where_suggestion_user_nav = false;
+                    cx.notify();
                 }
-                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    if this.where_suggestions_open && this.where_suggestion_user_nav {
+                        this.accept_selected_where_suggestion(window, cx);
+                    } else {
+                        let clause = inp.read(cx).value().trim().to_string();
+                        this.where_suggestions_open = false;
+                        this.submit_where_clause(clause, cx);
+                    }
+                }
+                InputEvent::Change => {
+                    this.where_suggestions_open = true;
+                    this.where_suggestion_ix = 0;
+                    this.where_suggestion_user_nav = false;
+                    cx.notify();
+                }
                 _ => {}
             }
         });
@@ -208,13 +243,30 @@ impl DataGridView {
             is_dragging_rows: false,
             pending_multi_sel: None,
             resizing_col: None,
+            resizing_tr: None,
             suppress_next_header_click: false,
+            table_preset: metrics.table_preset,
+            grid_lines_mode: metrics.grid_lines_mode,
+            zebra_striping: metrics.zebra_striping,
+            null_display: metrics.null_display,
+            bool_style: metrics.bool_style,
+            active_cell_outline: metrics.active_cell_outline,
+            pinned_data_cols: metrics.pinned_data_cols.min(6),
             filter_input,
             filter_enabled: true,
             where_input,
             applied_where: String::new(),
             show_where_bar: initial_where_bar,
+            where_suggestions_open: false,
+            where_suggestion_ix: 0,
+            where_suggestion_user_nav: false,
+            where_history: Vec::new(),
+            where_box_bounds: None,
             transposed: initial_transposed,
+            transposed_field_width: metrics.transposed_field_width.clamp(120.0, 520.0),
+            transposed_record_width: metrics.transposed_record_width.clamp(100.0, 640.0),
+            transposed_row_height: metrics.transposed_row_height.clamp(22.0, 96.0),
+            tr_size_popover_open: false,
             context_label: None,
             loading_more: false,
             progressive_page_size: initial_page_size,
@@ -303,6 +355,16 @@ impl DataGridView {
         self.show_where_bar = metrics.show_where_bar;
         self.progressive_page_size = metrics.progressive_page_size.clamp(25, 2000);
         self.toolbar_label_mode = metrics.toolbar_label_mode;
+        self.table_preset = metrics.table_preset;
+        self.grid_lines_mode = metrics.grid_lines_mode;
+        self.zebra_striping = metrics.zebra_striping;
+        self.null_display = metrics.null_display;
+        self.bool_style = metrics.bool_style;
+        self.active_cell_outline = metrics.active_cell_outline;
+        self.pinned_data_cols = metrics.pinned_data_cols.min(6);
+        self.transposed_field_width = metrics.transposed_field_width.clamp(120.0, 520.0);
+        self.transposed_record_width = metrics.transposed_record_width.clamp(100.0, 640.0);
+        self.transposed_row_height = metrics.transposed_row_height.clamp(22.0, 96.0);
         if !self.view_mode_explicitly_set {
             let next_mode = parse_result_view_mode(&metrics.default_view_mode);
             if self.view_mode != next_mode {
@@ -333,14 +395,21 @@ impl DataGridView {
     }
 
     pub fn submit_where_clause(&mut self, clause: String, cx: &mut Context<Self>) {
-        self.applied_where = clause.trim().to_string();
-        let out = self.applied_where.clone();
-        cx.emit(DataGridEvent::WhereSubmitted(out));
+        let trimmed = clause.trim().to_string();
+        self.applied_where = trimmed.clone();
+        self.where_suggestions_open = false;
+        if !trimmed.is_empty() {
+            self.where_history.retain(|h| h != &trimmed);
+            self.where_history.insert(0, trimmed.clone());
+            self.where_history.truncate(15);
+        }
+        cx.emit(DataGridEvent::WhereSubmitted(trimmed));
         cx.notify();
     }
 
     pub fn clear_where_clause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.applied_where.clear();
+        self.where_suggestions_open = false;
         self.where_input
             .update(cx, |inp, cx| inp.set_value("", window, cx));
         cx.emit(DataGridEvent::WhereSubmitted(String::new()));
@@ -351,13 +420,153 @@ impl DataGridView {
         if !self.show_where_bar {
             self.show_where_bar = true;
         }
+        self.where_suggestions_open = true;
+        self.where_suggestion_ix = 0;
+        self.where_suggestion_user_nav = false;
         self.where_input.update(cx, |inp, cx| inp.focus(window, cx));
         cx.notify();
+    }
+
+    fn current_where_suggestions(&self, cx: &App) -> Vec<WhereSuggestion> {
+        let raw = self.where_input.read(cx).value().to_string();
+        build_where_suggestions(&self.engine, &self.result.columns, &self.where_history, &raw)
+    }
+
+    fn apply_where_suggestion(
+        &mut self,
+        sug: &WhereSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur = self.where_input.read(cx).value().to_string();
+        let chars: Vec<char> = cur.chars().collect();
+        let keep_len = chars.len().saturating_sub(sug.replace_tail_chars);
+        let prefix: String = chars[..keep_len].iter().collect();
+        let next_val = format!("{prefix}{}", sug.insert_text);
+        self.where_input.update(cx, |inp, cx| {
+            inp.set_value(next_val, window, cx);
+            inp.focus(window, cx);
+        });
+        self.where_suggestion_ix = 0;
+        self.where_suggestion_user_nav = false;
+        self.where_suggestions_open = !matches!(sug.kind, WhereSuggestionKind::Recent);
+        cx.notify();
+    }
+
+    fn accept_selected_where_suggestion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let suggestions = self.current_where_suggestions(cx);
+        if suggestions.is_empty() {
+            return false;
+        }
+        let ix = self.where_suggestion_ix.min(suggestions.len() - 1);
+        let chosen = suggestions[ix].clone();
+        self.apply_where_suggestion(&chosen, window, cx);
+        true
+    }
+
+    pub fn set_transposed_metrics(
+        &mut self,
+        field_width: f32,
+        record_width: f32,
+        row_height: f32,
+        emit: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.transposed_field_width = field_width.clamp(120.0, 520.0);
+        self.transposed_record_width = record_width.clamp(100.0, 640.0);
+        self.transposed_row_height = row_height.clamp(22.0, 96.0);
+        if emit {
+            cx.emit(DataGridEvent::TransposedMetricsChanged {
+                field_width: self.transposed_field_width,
+                record_width: self.transposed_record_width,
+                row_height: self.transposed_row_height,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn set_pinned_data_cols(&mut self, count: usize, cx: &mut Context<Self>) {
+        let clamped = count.min(self.result.columns.len()).min(6);
+        if self.pinned_data_cols != clamped {
+            self.pinned_data_cols = clamped;
+            cx.emit(DataGridEvent::PinColumnsChanged(clamped));
+            cx.notify();
+        }
+    }
+
+    pub fn apply_table_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        self.table_preset = preset.to_string();
+        match preset {
+            "kosh-classic" => {
+                self.grid_lines_mode = "both".to_string();
+                self.zebra_striping = false;
+                self.show_null_badges = false;
+                self.null_display = "[NULL]".to_string();
+                self.bool_style = "text".to_string();
+                self.active_cell_outline = true;
+            }
+            "dbeaver" => {
+                self.grid_lines_mode = "both".to_string();
+                self.zebra_striping = true;
+                self.show_null_badges = true;
+                self.null_display = "[NULL]".to_string();
+                self.bool_style = "checkbox".to_string();
+                self.active_cell_outline = true;
+            }
+            "datagrip" => {
+                self.grid_lines_mode = "horizontal".to_string();
+                self.zebra_striping = true;
+                self.show_null_badges = false;
+                self.null_display = "null".to_string();
+                self.bool_style = "pill".to_string();
+                self.active_cell_outline = true;
+            }
+            _ => {
+                self.table_preset = "kosh-modern".to_string();
+                self.grid_lines_mode = "both".to_string();
+                self.zebra_striping = true;
+                self.show_null_badges = true;
+                self.null_display = "NULL".to_string();
+                self.bool_style = "text".to_string();
+                self.active_cell_outline = true;
+            }
+        }
+        cx.emit(DataGridEvent::TablePresetChanged(self.table_preset.clone()));
+        cx.notify();
+    }
+
+    pub fn selection_aggregate_summary(&self) -> Option<SelectionAggregateSummary> {
+        let col_count = self.result.columns.len();
+        if col_count == 0 {
+            return None;
+        }
+        let coords = self.selection.all_selected_cells(col_count);
+        if coords.len() <= 1 {
+            return None;
+        }
+        let vals: Vec<Value> = coords
+            .iter()
+            .take(5000)
+            .map(|c| self.effective_cell_value(c.row, c.col))
+            .collect();
+        SelectionAggregateSummary::from_values(vals.iter(), coords.len())
+    }
+
+    pub fn active_cell_info(&self) -> Option<(CellCoord, String, String, Value)> {
+        let coord = self.selection.active.or(self.selection.anchor)?;
+        let meta = self.result.columns.get(coord.col)?;
+        let val = self.effective_cell_value(coord.row, coord.col);
+        Some((coord, meta.name.clone(), meta.data_type.clone(), val))
     }
 
     pub fn set_transposed(&mut self, transposed: bool, cx: &mut Context<Self>) {
         if self.transposed != transposed {
             self.transposed = transposed;
+            self.tr_size_popover_open = false;
             self.view_mode_explicitly_set = true;
             self.scroll_handle
                 .0
@@ -448,7 +657,7 @@ impl DataGridView {
             let coord = CellCoord::new(active_row, col_ix);
             self.selection.select_single_cell(coord);
             self.ensure_cell_visible(vis_row, vis_row, col_ix);
-            self.emit_inspect(coord, cx);
+            self.emit_inspect(coord, false, cx);
         }
         self.focus_handle.focus(window);
         cx.notify();
@@ -1132,7 +1341,7 @@ impl DataGridView {
         }
         if changed_count > 0 {
             self.rebuild_display_rows(cx);
-            self.emit_inspect(primary_coord, cx);
+            self.emit_inspect(primary_coord, false, cx);
         }
         self.focus_handle.focus(window);
         cx.notify();
@@ -1236,7 +1445,7 @@ impl DataGridView {
             self.staged.apply_diff_batch(batch);
             self.rebuild_display_rows(cx);
             if let Some(c) = active_c {
-                self.emit_inspect(c, cx);
+                self.emit_inspect(c, false, cx);
             }
             cx.emit(DataGridEvent::StatusNotice(format!(
                 "Staged NULL across {updated} cell(s)"
@@ -1591,6 +1800,36 @@ impl DataGridView {
         cx.notify();
     }
 
+    pub fn filter_where_by_cell_value(
+        &mut self,
+        coord: CellCoord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(meta) = self.result.columns.get(coord.col) else {
+            return;
+        };
+        let val = self.effective_cell_value(coord.row, coord.col);
+        let clause = if self.engine == EngineKind::MongoDb {
+            if val.is_null() {
+                format!("{{ \"{}\": null }}", meta.name)
+            } else {
+                format!("{{ \"{}\": {} }}", meta.name, serde_json::to_string(&val.display_full()).unwrap_or_else(|_| "\"\"".to_string()))
+            }
+        } else if val.is_null() {
+            format!("{} IS NULL", meta.name)
+        } else {
+            format!("{} = {}", meta.name, sql_literal(&val))
+        };
+        if !self.show_where_bar {
+            self.show_where_bar = true;
+        }
+        self.where_input.update(cx, |inp, cx| {
+            inp.set_value(clause.clone(), window, cx);
+        });
+        self.submit_where_clause(clause, cx);
+    }
+
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
@@ -1628,7 +1867,7 @@ impl DataGridView {
         if self.staged.undo() {
             self.rebuild_display_rows(cx);
             if let Some(c) = self.selection.active {
-                self.emit_inspect(c, cx);
+                self.emit_inspect(c, false, cx);
             }
             cx.notify();
         }
@@ -1641,7 +1880,7 @@ impl DataGridView {
         self.editing_cells.clear();
         self.rebuild_display_rows(cx);
         if let Some(c) = self.selection.active {
-            self.emit_inspect(c, cx);
+            self.emit_inspect(c, false, cx);
         }
         cx.notify();
     }
@@ -1660,7 +1899,7 @@ impl DataGridView {
         }
     }
 
-    fn emit_inspect(&mut self, coord: CellCoord, cx: &mut Context<Self>) {
+    fn emit_inspect(&mut self, coord: CellCoord, explicit: bool, cx: &mut Context<Self>) {
         if let Some(meta) = self.result.columns.get(coord.col) {
             let val = self.effective_cell_value(coord.row, coord.col);
             cx.emit(DataGridEvent::InspectCell {
@@ -1668,21 +1907,22 @@ impl DataGridView {
                 column_name: meta.name.clone(),
                 data_type: meta.data_type.clone(),
                 value: val,
+                explicit,
             });
         }
     }
 
     fn ensure_cell_visible(&self, vis_row: usize, prev_vis_row: usize, col: usize) {
         let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
-        let (v_item, prev_v_item) = if self.transposed {
-            (col, col)
+        let (v_item, prev_v_item, eff_row_h) = if self.transposed {
+            (col, col, self.transposed_row_height.max(22.0))
         } else {
-            (vis_row, prev_vis_row)
+            (vis_row, prev_vis_row, self.row_height)
         };
         let vp_h = f32::from(base_handle.bounds().size.height);
         let cur_top = -f32::from(base_handle.offset().y);
-        let item_top = v_item as f32 * self.row_height;
-        let item_bot = item_top + self.row_height;
+        let item_top = v_item as f32 * eff_row_h;
+        let item_bot = item_top + eff_row_h;
 
         if vp_h > 1.0 {
             if item_bot > cur_top + vp_h {
@@ -1701,17 +1941,23 @@ impl DataGridView {
             self.scroll_handle.scroll_to_item(v_item, strat);
         }
 
+        let pinned_cols = self.pinned_data_cols.min(self.result.columns.len());
+        let pinned_cols_w: f32 = self.col_widths.iter().take(pinned_cols).sum();
         let (left_x, cell_w, min_x_guard) = if self.transposed {
             (
-                TRANSPOSED_FIELD_WIDTH + vis_row as f32 * TRANSPOSED_RECORD_WIDTH,
-                TRANSPOSED_RECORD_WIDTH,
-                TRANSPOSED_FIELD_WIDTH,
+                self.transposed_field_width + vis_row as f32 * self.transposed_record_width,
+                self.transposed_record_width,
+                self.transposed_field_width,
             )
         } else {
             (
                 GUTTER_WIDTH + self.col_widths.iter().take(col).sum::<f32>(),
                 self.col_widths.get(col).copied().unwrap_or(140.0),
-                if self.pin_serial_column { GUTTER_WIDTH } else { 0.0 },
+                if self.pin_serial_column {
+                    GUTTER_WIDTH + pinned_cols_w
+                } else {
+                    pinned_cols_w
+                },
             )
         };
         let right_x = left_x + cell_w;
@@ -1955,7 +2201,7 @@ impl DataGridView {
                     let next_coord = CellCoord::new(self.display_rows[next_vis_row], next_col);
                     self.selection.select_single_cell(next_coord);
                     self.ensure_cell_visible(next_vis_row, cur_vis_row, next_col);
-                    self.emit_inspect(next_coord, cx);
+                    self.emit_inspect(next_coord, false, cx);
                 }
                 self.focus_handle.focus(window);
                 cx.stop_propagation();
@@ -2037,7 +2283,7 @@ impl DataGridView {
             )
         {
             self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
-            self.emit_inspect(next_coord, cx);
+            self.emit_inspect(next_coord, false, cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -2159,7 +2405,7 @@ impl DataGridView {
             self.transposed,
         ) {
             self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
-            self.emit_inspect(next_coord, cx);
+            self.emit_inspect(next_coord, false, cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -2594,7 +2840,7 @@ impl DataGridView {
             .occlude()
             .font_family(cx.theme().font_family.clone())
             .text_size(cx.theme().font_size)
-            .w(px(270.0))
+            .w(px(280.0))
             .p_1p5()
             .gap_0p5()
             .rounded(r_lg(cx))
@@ -2619,126 +2865,235 @@ impl DataGridView {
                 .absolute()
                 .size_full(),
             )
-            .child(item_row(
-                "ctx-edit",
-                "Edit Cell In Place".into(),
-                shortcut_label(cx, "grid_edit_cell"),
-                false,
-                Box::new(move |this, window, cx| this.begin_edit_at(cm.coord, window, cx)),
-            ))
-            .child(item_row(
-                "ctx-null",
-                "Set Cell(s) to NULL".into(),
-                shortcut_label(cx, "grid_set_null"),
-                false,
-                Box::new(|this, _, cx| this.set_selected_cells_null(cx)),
-            ))
-            .child(sep())
-            .child(item_row(
-                "ctx-copy-val",
-                "Copy Cell Value".into(),
-                String::new(),
-                false,
-                Box::new(move |this, _, cx| this.copy_cell_value(cm.coord, cx)),
-            ))
-            .child(item_row(
-                "ctx-copy-tsv",
-                "Copy Selection (TSV)".into(),
-                shortcut_label(cx, "grid_copy"),
-                false,
-                Box::new(|this, _, cx| this.copy_selection_tsv(cx)),
-            ))
-            .child(item_row(
-                "ctx-copy-csv",
-                "Copy Row(s) as CSV".into(),
-                String::new(),
-                false,
-                Box::new(|this, _, cx| this.copy_selection_csv(cx)),
-            ))
-            .child(item_row(
-                "ctx-copy-sql",
-                "Copy Row(s) as SQL INSERT".into(),
-                shortcut_label(cx, "grid_copy_insert_sql"),
-                false,
-                Box::new(|this, _, cx| this.copy_selection_insert_sql(cx)),
-            ))
-            .child(item_row(
-                "ctx-copy-in",
-                "Copy Selection as SQL IN (...)".into(),
-                String::new(),
-                false,
-                Box::new(|this, _, cx| this.copy_selection_sql_in(cx)),
-            ))
-            .child(item_row(
-                "ctx-copy-json",
-                "Copy Row(s) as JSON".into(),
-                String::new(),
-                false,
-                Box::new(|this, _, cx| this.copy_selection_json(cx)),
-            ))
-            .child(item_row(
-                "ctx-copy-md",
-                "Copy Row(s) as Markdown".into(),
-                String::new(),
-                false,
-                Box::new(|this, _, cx| this.copy_selection_markdown(cx)),
-            ))
-            .child(item_row(
-                "ctx-paste",
-                "Paste".into(),
-                shortcut_label(cx, "grid_paste"),
-                false,
-                Box::new(|this, _, cx| this.paste_tsv_into_selection(cx)),
-            ))
-            .child(sep())
-            .child(item_row(
-                "ctx-filter-val",
-                "Filter Rows by This Value".into(),
-                String::new(),
-                false,
-                Box::new(move |this, window, cx| this.filter_by_cell_value(cm.coord, window, cx)),
-            ))
-            .when_some(fk_opt, |col, fk| {
-                let target_tbl = fk.ref_table.clone();
-                let vals = self.selected_column_values_for(&fk.column, Some(cm.coord.row));
-                let jump_lbl = if vals.len() > 1 {
-                    format!("Jump Relation ({target_tbl} · {})", vals.len())
-                } else {
-                    format!("Jump Relation ({target_tbl})")
-                };
+            .when_some(cm.header_col, |col, hcol| {
+                let col_name = self
+                    .result
+                    .columns
+                    .get(hcol)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                let is_sorted = self.sort_col.is_some_and(|(sc, _)| sc == hcol);
+                let pin_target = (hcol + 1).min(6);
+                let has_pins = self.pinned_data_cols > 0;
                 col.child(item_row(
-                    "ctx-jump-fk",
-                    SharedString::from(jump_lbl),
-                    shortcut_label(cx, "grid_jump_relation"),
+                    "ctx-hdr-sort-asc",
+                    "Sort Ascending".into(),
+                    String::new(),
                     false,
                     Box::new(move |this, _, cx| {
-                        this.jump_relation_at_coord(cm.coord, cx);
+                        this.sort_col = Some((hcol, true));
+                        this.rebuild_display_rows(cx);
+                        cx.notify();
                     }),
                 ))
-            })
-            .child(sep())
-            .child(item_row(
-                "ctx-add-row",
-                "Insert New Row".into(),
-                shortcut_label(cx, "grid_add_row"),
-                false,
-                Box::new(|this, _, cx| this.stage_add_row(cx)),
-            ))
-            .child(item_row(
-                "ctx-del-row",
-                "Delete Selected Row(s)".into(),
-                shortcut_label(cx, "grid_delete_rows"),
-                true,
-                Box::new(|this, _, cx| this.stage_delete_selected_rows(cx)),
-            ))
-            .when(has_staged, |col| {
-                col.child(sep()).child(item_row(
-                    "ctx-commit",
-                    SharedString::from(format!("Commit {} Change(s)", self.staged.change_count())),
-                    shortcut_label(cx, "grid_commit_changes"),
+                .child(item_row(
+                    "ctx-hdr-sort-desc",
+                    "Sort Descending".into(),
+                    String::new(),
                     false,
-                    Box::new(|this, _, cx| this.request_commit(cx)),
+                    Box::new(move |this, _, cx| {
+                        this.sort_col = Some((hcol, false));
+                        this.rebuild_display_rows(cx);
+                        cx.notify();
+                    }),
                 ))
+                .when(is_sorted, |c| {
+                    c.child(item_row(
+                        "ctx-hdr-sort-clear",
+                        "Clear Sort".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, _, cx| {
+                            this.sort_col = None;
+                            this.rebuild_display_rows(cx);
+                            cx.notify();
+                        }),
+                    ))
+                })
+                .child(sep())
+                .child(item_row(
+                    "ctx-hdr-autofit",
+                    "Auto-Fit Column Width".into(),
+                    "Dbl-click".to_string(),
+                    false,
+                    Box::new(move |this, _, cx| this.auto_fit_column(hcol, cx)),
+                ))
+                .child(item_row(
+                    "ctx-hdr-copy-name",
+                    SharedString::from(format!("Copy Column Name ({col_name})")),
+                    String::new(),
+                    false,
+                    Box::new(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(col_name.clone()));
+                    }),
+                ))
+                .child(item_row(
+                    "ctx-hdr-find-cols",
+                    "Find & Jump to Column...".into(),
+                    shortcut_label(cx, "grid_column_search"),
+                    false,
+                    Box::new(|this, window, cx| this.toggle_column_search(window, cx)),
+                ))
+                .child(sep())
+                .child(item_row(
+                    "ctx-hdr-pin",
+                    SharedString::from(format!("Freeze First {pin_target} Column(s)")),
+                    String::new(),
+                    false,
+                    Box::new(move |this, _, cx| this.set_pinned_data_cols(pin_target, cx)),
+                ))
+                .when(has_pins, |c| {
+                    c.child(item_row(
+                        "ctx-hdr-unpin",
+                        "Unfreeze Data Columns".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, _, cx| this.set_pinned_data_cols(0, cx)),
+                    ))
+                })
+            })
+            .when(cm.header_col.is_none(), |menu_col| {
+                let has_where_src = self.source_table_name().is_some();
+                menu_col
+                    .child(item_row(
+                        "ctx-inspect",
+                        "Inspect Value in Inspector".into(),
+                        String::new(),
+                        false,
+                        Box::new(move |this, _, cx| this.emit_inspect(cm.coord, true, cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-edit",
+                        "Edit Cell In Place".into(),
+                        shortcut_label(cx, "grid_edit_cell"),
+                        false,
+                        Box::new(move |this, window, cx| this.begin_edit_at(cm.coord, window, cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-null",
+                        "Set Cell(s) to NULL".into(),
+                        shortcut_label(cx, "grid_set_null"),
+                        false,
+                        Box::new(|this, _, cx| this.set_selected_cells_null(cx)),
+                    ))
+                    .child(sep())
+                    .child(item_row(
+                        "ctx-copy-val",
+                        "Copy Cell Value".into(),
+                        String::new(),
+                        false,
+                        Box::new(move |this, _, cx| this.copy_cell_value(cm.coord, cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-copy-tsv",
+                        "Copy Selection (TSV)".into(),
+                        shortcut_label(cx, "grid_copy"),
+                        false,
+                        Box::new(|this, _, cx| this.copy_selection_tsv(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-copy-csv",
+                        "Copy Row(s) as CSV".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, _, cx| this.copy_selection_csv(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-copy-sql",
+                        "Copy Row(s) as SQL INSERT".into(),
+                        shortcut_label(cx, "grid_copy_insert_sql"),
+                        false,
+                        Box::new(|this, _, cx| this.copy_selection_insert_sql(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-copy-in",
+                        "Copy Selection as SQL IN (...)".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, _, cx| this.copy_selection_sql_in(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-copy-json",
+                        "Copy Row(s) as JSON".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, _, cx| this.copy_selection_json(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-copy-md",
+                        "Copy Row(s) as Markdown".into(),
+                        String::new(),
+                        false,
+                        Box::new(|this, _, cx| this.copy_selection_markdown(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-paste",
+                        "Paste".into(),
+                        shortcut_label(cx, "grid_paste"),
+                        false,
+                        Box::new(|this, _, cx| this.paste_tsv_into_selection(cx)),
+                    ))
+                    .child(sep())
+                    .child(item_row(
+                        "ctx-filter-val",
+                        "Local Filter by This Value".into(),
+                        String::new(),
+                        false,
+                        Box::new(move |this, window, cx| this.filter_by_cell_value(cm.coord, window, cx)),
+                    ))
+                    .when(has_where_src, |c| {
+                        c.child(item_row(
+                            "ctx-where-val",
+                            "Server WHERE = This Value".into(),
+                            shortcut_label(cx, "grid_focus_where"),
+                            false,
+                            Box::new(move |this, window, cx| {
+                                this.filter_where_by_cell_value(cm.coord, window, cx);
+                            }),
+                        ))
+                    })
+                    .when_some(fk_opt, |col, fk| {
+                        let target_tbl = fk.ref_table.clone();
+                        let vals = self.selected_column_values_for(&fk.column, Some(cm.coord.row));
+                        let jump_lbl = if vals.len() > 1 {
+                            format!("Jump Relation ({target_tbl} · {})", vals.len())
+                        } else {
+                            format!("Jump Relation ({target_tbl})")
+                        };
+                        col.child(item_row(
+                            "ctx-jump-fk",
+                            SharedString::from(jump_lbl),
+                            shortcut_label(cx, "grid_jump_relation"),
+                            false,
+                            Box::new(move |this, _, cx| {
+                                this.jump_relation_at_coord(cm.coord, cx);
+                            }),
+                        ))
+                    })
+                    .child(sep())
+                    .child(item_row(
+                        "ctx-add-row",
+                        "Insert New Row".into(),
+                        shortcut_label(cx, "grid_add_row"),
+                        false,
+                        Box::new(|this, _, cx| this.stage_add_row(cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-del-row",
+                        "Delete Selected Row(s)".into(),
+                        shortcut_label(cx, "grid_delete_rows"),
+                        true,
+                        Box::new(|this, _, cx| this.stage_delete_selected_rows(cx)),
+                    ))
+                    .when(has_staged, |col| {
+                        col.child(sep()).child(item_row(
+                            "ctx-commit",
+                            SharedString::from(format!("Commit {} Change(s)", self.staged.change_count())),
+                            shortcut_label(cx, "grid_commit_changes"),
+                            false,
+                            Box::new(|this, _, cx| this.request_commit(cx)),
+                        ))
+                    })
             });
 
         let vp = window.viewport_size();
@@ -2804,6 +3159,7 @@ impl DataGridView {
             _ => None,
         };
         let is_highlighted = self.highlighted_col == Some(c);
+        let is_pinned = c < self.pinned_data_cols;
 
         v_flex()
             .flex_1()
@@ -2815,6 +3171,13 @@ impl DataGridView {
                     .gap_1()
                     .overflow_hidden()
                     .items_center()
+                    .when(is_pinned, |h| {
+                        h.child(
+                            Icon::new(IconName::PanelLeft)
+                                .size(px(10.0))
+                                .text_color(theme.accent),
+                        )
+                    })
                     .when(meta.is_primary_key, |h| {
                         h.child(
                             div()
@@ -2947,7 +3310,7 @@ impl DataGridView {
                     }
                     this.focus_handle.focus(window);
                     this.ensure_cell_visible(vis_r, vis_r, 0);
-                    this.emit_inspect(CellCoord::new(r, 0), cx);
+                    this.emit_inspect(CellCoord::new(r, 0), false, cx);
                     cx.notify();
                 });
             })
@@ -2970,6 +3333,7 @@ impl DataGridView {
                     this.context_menu = Some(GridContextMenu {
                         position: ev.position,
                         coord: CellCoord::new(r, 0),
+                        header_col: None,
                     });
                     this.focus_handle.focus(window);
                     cx.notify();
@@ -3083,6 +3447,8 @@ impl DataGridView {
         let fk_for_click = fk_opt.clone();
         let val_for_click = val.clone();
 
+        let show_v_lines = view.grid_lines_mode == "both" || view.grid_lines_mode == "vertical";
+
         div()
             .id(("grid-cell", cell_id))
             .group("cell")
@@ -3096,8 +3462,7 @@ impl DataGridView {
             .px_2()
             .gap_1()
             .bg(cell_bg)
-            .border_r_1()
-            .border_color(theme.border)
+            .when(show_v_lines, |d| d.border_r_1().border_color(theme.border))
             .overflow_hidden()
             .cursor_pointer()
             .when(is_active, |d| {
@@ -3156,7 +3521,7 @@ impl DataGridView {
                         this.is_dragging_selection = true;
                     }
                     this.focus_handle.focus(window);
-                    this.emit_inspect(coord, cx);
+                    this.emit_inspect(coord, false, cx);
                     cx.notify();
                 });
             })
@@ -3166,11 +3531,12 @@ impl DataGridView {
                     this.commit_active_edit_if_editing(window, cx);
                     if !this.selection.is_cell_selected(coord) {
                         this.selection.select_single_cell(coord);
-                        this.emit_inspect(coord, cx);
+                        this.emit_inspect(coord, false, cx);
                     }
                     this.context_menu = Some(GridContextMenu {
                         position: ev.position,
                         coord,
+                        header_col: None,
                     });
                     this.focus_handle.focus(window);
                     cx.notify();
@@ -3187,7 +3553,12 @@ impl DataGridView {
                     }
                 });
             })
-            .child(if val.is_null() && view.show_null_badges {
+            .child(if val.is_null() {
+                let null_txt = if view.null_display.trim().is_empty() {
+                    "NULL".to_string()
+                } else {
+                    view.null_display.clone()
+                };
                 div()
                     .flex_1()
                     .flex()
@@ -3196,7 +3567,7 @@ impl DataGridView {
                         GridTextAlign::Right => d.justify_end(),
                         GridTextAlign::Left => d.justify_start(),
                     })
-                    .child(
+                    .child(if view.show_null_badges {
                         div()
                             .px_1p5()
                             .py_0p5()
@@ -3204,9 +3575,94 @@ impl DataGridView {
                             .bg(theme.null_badge_bg)
                             .text_size(rems(0.82))
                             .text_color(theme.text_muted)
-                            .child("NULL"),
-                    )
+                            .child(null_txt)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(cx.theme().mono_font_size)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .italic()
+                            .text_color(theme.text_muted.opacity(0.8))
+                            .child(null_txt)
+                            .into_any_element()
+                    })
                     .into_any_element()
+            } else if let Value::Bool(bval) = val {
+                if view.bool_style == "checkbox" {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .map(|d| match val_style.align {
+                            GridTextAlign::Center => d.justify_center(),
+                            GridTextAlign::Right => d.justify_end(),
+                            GridTextAlign::Left => d.justify_start(),
+                        })
+                        .child(
+                            div()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded(r_xs(cx))
+                                .border_1()
+                                .border_color(if bval { theme.accent } else { theme.border })
+                                .bg(if bval { theme.accent_muted } else { theme.bg_surface.opacity(0.6) })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(bval, |bx| {
+                                    bx.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(10.0))
+                                            .text_color(theme.accent),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(cx.theme().mono_font_size)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_color(if is_modified { theme.warning } else { value_fg })
+                                .child(if bval { "true" } else { "false" }),
+                        )
+                        .into_any_element()
+                } else if view.bool_style == "pill" {
+                    let pill_col = if bval { theme.success } else { theme.text_muted };
+                    div()
+                        .flex_1()
+                        .flex()
+                        .map(|d| match val_style.align {
+                            GridTextAlign::Center => d.justify_center(),
+                            GridTextAlign::Right => d.justify_end(),
+                            GridTextAlign::Left => d.justify_start(),
+                        })
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(r_xs(cx))
+                                .bg(pill_col.opacity(0.14))
+                                .text_size(rems(0.80))
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_color(if is_modified { theme.warning } else { pill_col })
+                                .child(if bval { "true" } else { "false" }),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .text_size(cx.theme().mono_font_size)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .map(|d| match val_style.align {
+                            GridTextAlign::Left => d,
+                            GridTextAlign::Center => d.text_center(),
+                            GridTextAlign::Right => d.text_right(),
+                        })
+                        .text_color(if is_modified { theme.warning } else { value_fg })
+                        .truncate()
+                        .child(val.display_inline(120))
+                        .into_any_element()
+                }
             } else {
                 div()
                     .flex_1()
@@ -3261,8 +3717,8 @@ impl DataGridView {
                     )
                 },
             )
-            .when(is_active || is_modified, |cell| {
-                let (ring_w, ring_col) = if is_active {
+            .when((is_active && view.active_cell_outline) || is_modified, |cell| {
+                let (ring_w, ring_col) = if is_active && view.active_cell_outline {
                     (px(2.0), theme.selection_border)
                 } else {
                     (px(1.5), theme.warning.opacity(0.85))
@@ -3480,6 +3936,348 @@ impl DataGridView {
                     .into_any_element()
             })
     }
+
+    fn render_where_suggestions_popover(
+        &self,
+        where_bounds: Bounds<Pixels>,
+        theme: &ResolvedKoshTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let suggestions = self.current_where_suggestions(cx);
+        let sel_ix = self.where_suggestion_ix.min(suggestions.len().saturating_sub(1));
+        let ge = cx.entity().clone();
+        let anchor_pos = point(
+            where_bounds.origin.x,
+            where_bounds.origin.y + where_bounds.size.height + px(4.0),
+        );
+        let width_px = f32::from(where_bounds.size.width).clamp(320.0, 560.0);
+
+        deferred(
+            anchored()
+                .anchor(Corner::TopLeft)
+                .position(anchor_pos)
+                .snap_to_window_with_margin(px(8.0))
+                .child(
+                    v_flex()
+                        .id("grid-where-suggestions-popover")
+                        .occlude()
+                        .font_family(cx.theme().font_family.clone())
+                        .text_size(cx.theme().font_size)
+                        .w(px(width_px))
+                        .max_h(px(300.0))
+                        .p_1p5()
+                        .gap_0p5()
+                        .rounded(r_lg(cx))
+                        .bg(theme.bg_popover)
+                        .border_1()
+                        .border_color(theme.accent.opacity(0.65))
+                        .shadow_xl()
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .px_1p5()
+                                .pb_1()
+                                .justify_between()
+                                .items_center()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(theme.text_muted)
+                                        .child(if self.engine == EngineKind::MongoDb {
+                                            "Mongo Filter Assist"
+                                        } else {
+                                            "WHERE Filter Assist"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(rems(0.75))
+                                        .text_color(theme.text_muted)
+                                        .child("↑↓ select · Tab insert · Enter run · Esc close"),
+                                ),
+                        )
+                        .when(suggestions.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .px_2()
+                                    .py_2()
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .child("No matching fields or operators for current clause."),
+                            )
+                        })
+                        .children(suggestions.into_iter().take(10).enumerate().map(|(ix, sug)| {
+                            let active = ix == sel_ix;
+                            let ge_pick = ge.clone();
+                            let sug_pick = sug.clone();
+                            let (kind_tag, kind_color) = match sug.kind {
+                                WhereSuggestionKind::Recent => ("HIST", theme.warning),
+                                WhereSuggestionKind::Column => ("COL", theme.accent),
+                                WhereSuggestionKind::Operator => ("OP", theme.success),
+                                WhereSuggestionKind::Keyword => ("SQL", theme.selection_border),
+                            };
+                            h_flex()
+                                .id(("where-sug-row", ix))
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .gap_2()
+                                .items_center()
+                                .justify_between()
+                                .rounded(r_sm(cx))
+                                .cursor_pointer()
+                                .bg(if active {
+                                    theme.selection_bg
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .hover(|s| s.bg(theme.bg_elevated))
+                                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    let s = sug_pick.clone();
+                                    ge_pick.update(cx, |this, cx| {
+                                        this.apply_where_suggestion(&s, window, cx);
+                                    });
+                                })
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .px_1()
+                                                .py_0p5()
+                                                .rounded(r_xs(cx))
+                                                .bg(kind_color.opacity(0.14))
+                                                .text_size(rems(0.70))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(kind_color)
+                                                .child(kind_tag),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(theme.text_primary)
+                                                .child(sug.label),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(150.0))
+                                        .truncate()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_size(rems(0.75))
+                                        .text_color(if !sug.data_type.is_empty() {
+                                            resolve_grid_header_type_color(
+                                                &style_for_category(
+                                                    &self.type_styles,
+                                                    classify_data_type(&sug.data_type, None),
+                                                )
+                                                .color,
+                                                theme,
+                                            )
+                                        } else {
+                                            theme.text_muted
+                                        })
+                                        .child(sug.detail),
+                                )
+                        })),
+                ),
+        )
+        .with_priority(3)
+    }
+
+    fn render_transposed_size_popover(
+        &self,
+        theme: &ResolvedKoshTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let ge = cx.entity().clone();
+        let fw = self.transposed_field_width;
+        let rw = self.transposed_record_width;
+        let rh = self.transposed_row_height;
+
+        let metric_row = |id: &'static str,
+                          label: &'static str,
+                          val_label: String,
+                          df: f32,
+                          dr: f32,
+                          dh: f32| {
+            let g_minus = ge.clone();
+            let g_plus = ge.clone();
+            h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_secondary)
+                        .child(label),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            Button::new(SharedString::from(format!("{id}-minus")))
+                                .ghost()
+                                .compact()
+                                .xsmall()
+                                .icon(IconName::Minus)
+                                .on_click(move |_, _, cx| {
+                                    g_minus.update(cx, |this, cx| {
+                                        this.set_transposed_metrics(
+                                            this.transposed_field_width - df,
+                                            this.transposed_record_width - dr,
+                                            this.transposed_row_height - dh,
+                                            true,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(px(54.0))
+                                .text_center()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_xs()
+                                .text_color(theme.text_primary)
+                                .child(val_label),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("{id}-plus")))
+                                .ghost()
+                                .compact()
+                                .xsmall()
+                                .icon(IconName::Plus)
+                                .on_click(move |_, _, cx| {
+                                    g_plus.update(cx, |this, cx| {
+                                        this.set_transposed_metrics(
+                                            this.transposed_field_width + df,
+                                            this.transposed_record_width + dr,
+                                            this.transposed_row_height + dh,
+                                            true,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        ),
+                )
+        };
+
+        div()
+            .id("grid-tr-size-overlay")
+            .occlude()
+            .absolute()
+            .top(px(74.0))
+            .left(px(12.0))
+            .w(px(270.0))
+            .p_2()
+            .gap_1p5()
+            .flex()
+            .flex_col()
+            .rounded(r_lg(cx))
+            .bg(theme.bg_popover)
+            .border_1()
+            .border_color(theme.accent.opacity(0.65))
+            .shadow_xl()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_primary)
+                            .child("Transposed Layout Sizing"),
+                    )
+                    .child(
+                        Button::new("tr-size-close")
+                            .ghost()
+                            .compact()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tr_size_popover_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(metric_row(
+                "tr-fw",
+                "Field Col Width",
+                format!("{} px", fw.round() as i32),
+                16.0,
+                0.0,
+                0.0,
+            ))
+            .child(metric_row(
+                "tr-rw",
+                "Record Col Width",
+                format!("{} px", rw.round() as i32),
+                0.0,
+                16.0,
+                0.0,
+            ))
+            .child(metric_row(
+                "tr-rh",
+                "Field Row Height",
+                format!("{} px", rh.round() as i32),
+                0.0,
+                0.0,
+                4.0,
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .pt_1()
+                    .justify_between()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_size(rems(0.75))
+                            .text_color(theme.text_muted)
+                            .child("Tip: Drag Field / #N borders too"),
+                    )
+                    .child(
+                        Button::new("tr-size-reset")
+                            .outline()
+                            .compact()
+                            .xsmall()
+                            .label("Reset")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_transposed_metrics(210.0, 180.0, 34.0, true, cx);
+                            })),
+                    ),
+            )
+    }
 }
 
 impl Render for DataGridView {
@@ -3542,21 +4340,39 @@ impl Render for DataGridView {
                                         cx.notify();
                                     }
                                 }
+                                if let Some((is_field_col, start_x, orig_w)) = this.resizing_tr {
+                                    let delta = f32::from(ev.position.x) - start_x;
+                                    if is_field_col {
+                                        this.transposed_field_width = (orig_w + delta).clamp(120.0, 520.0);
+                                    } else {
+                                        this.transposed_record_width = (orig_w + delta).clamp(100.0, 640.0);
+                                    }
+                                    cx.notify();
+                                }
                             });
                         });
                         let ge_up = grid_entity.clone();
                         window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
                             ge_up.update(cx, |this, cx| {
+                                let finished_tr = this.resizing_tr.take().is_some();
                                 if this.resizing_col.is_some()
+                                    || finished_tr
                                     || this.is_dragging_selection
                                     || this.is_dragging_rows
                                 {
-                                    if this.resizing_col.is_some() {
+                                    if this.resizing_col.is_some() || finished_tr {
                                         this.suppress_next_header_click = true;
                                     }
                                     this.resizing_col = None;
                                     this.is_dragging_selection = false;
                                     this.is_dragging_rows = false;
+                                    if finished_tr {
+                                        cx.emit(DataGridEvent::TransposedMetricsChanged {
+                                            field_width: this.transposed_field_width,
+                                            record_width: this.transposed_record_width,
+                                            row_height: this.transposed_row_height,
+                                        });
+                                    }
                                     cx.notify();
                                 }
                             });
@@ -3566,8 +4382,31 @@ impl Render for DataGridView {
                 .absolute()
                 .size_full(),
             )
-            // 1. Active Connection / Table Context + DBeaver/DataGrip Top WHERE Filter Clause Strip
+            // 1. Active Connection / Table Context + Schema-Aware WHERE Filter Strip
             .when(col_count > 0 || self.context_label.is_some() || has_where_source, |root| {
+                let ge_where_bounds = cx.entity().clone();
+                let mut ctx_tooltip = format!("{context_text}\n{} visible / {} loaded row(s) · {} col(s)", vis_row_count, total_raw_rows, col_count);
+                if let Some((sc, asc)) = self.sort_col
+                    && let Some(meta) = self.result.columns.get(sc)
+                {
+                    ctx_tooltip.push_str(&format!("\nSorted by {} {}", meta.name, if asc { "ASC" } else { "DESC" }));
+                }
+                if self.pinned_data_cols > 0 {
+                    ctx_tooltip.push_str(&format!("\nPinned first {} data column(s)", self.pinned_data_cols));
+                }
+                let filter_badge = if self.loading_more {
+                    Some("Fetching...".to_string())
+                } else if filter_has_text || !self.filter_enabled {
+                    Some(format!(
+                        "{}/{} filtered{}",
+                        vis_row_count,
+                        total_raw_rows,
+                        if self.filter_enabled { "" } else { " (paused)" }
+                    ))
+                } else {
+                    None
+                };
+
                 root.child(
                     h_flex()
                         .w_full()
@@ -3580,52 +4419,162 @@ impl Render for DataGridView {
                         .border_b_1()
                         .border_color(theme.border)
                         .child(
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                .max_w(px(320.0))
-                                .min_w_0()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(r_xs(cx))
-                                .bg(theme.bg_elevated)
-                                .border_1()
-                                .border_color(theme.border)
+                            Button::new("grid-ctx-pill")
+                                .ghost()
+                                .compact()
+                                .with_size(btn_sz)
+                                .tooltip(ctx_tooltip)
                                 .child(
-                                    Icon::new(IconName::Database)
-                                        .size(px(12.0))
-                                        .text_color(theme.accent),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(theme.text_primary)
-                                        .truncate()
-                                        .child(context_text),
+                                    h_flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .max_w(px(280.0))
+                                        .min_w_0()
+                                        .child(
+                                            Icon::new(IconName::Database)
+                                                .size(px(12.0))
+                                                .text_color(theme.accent),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(theme.text_primary)
+                                                .truncate()
+                                                .child(context_text),
+                                        ),
                                 ),
                         )
                         .when(self.show_where_bar && has_where_source, |strip| {
                             strip
                                 .child(
                                     div()
+                                        .relative()
                                         .flex_1()
-                                        .min_w(px(160.0))
+                                        .min_w(px(180.0))
+                                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                            if !this.where_input.read(cx).focus_handle(cx).is_focused(window) {
+                                                return;
+                                            }
+                                            let key = ev.keystroke.key.as_str();
+                                            let m = ev.keystroke.modifiers;
+                                            if key == "space" && m.control {
+                                                this.where_suggestions_open = !this.where_suggestions_open;
+                                                this.where_suggestion_ix = 0;
+                                                this.where_suggestion_user_nav = false;
+                                                cx.stop_propagation();
+                                                cx.notify();
+                                                return;
+                                            }
+                                            if !this.where_suggestions_open {
+                                                if matches!(key, "down" | "arrowdown") {
+                                                    let sugs = this.current_where_suggestions(cx);
+                                                    if !sugs.is_empty() {
+                                                        this.where_suggestions_open = true;
+                                                        this.where_suggestion_ix = 0;
+                                                        this.where_suggestion_user_nav = true;
+                                                        cx.stop_propagation();
+                                                        cx.notify();
+                                                    }
+                                                }
+                                                return;
+                                            }
+                                            let sugs = this.current_where_suggestions(cx);
+                                            match key {
+                                                "down" | "arrowdown" if !sugs.is_empty() => {
+                                                    this.where_suggestion_ix = (this.where_suggestion_ix + 1) % sugs.len();
+                                                    this.where_suggestion_user_nav = true;
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                                "up" | "arrowup" if !sugs.is_empty() => {
+                                                    this.where_suggestion_ix = if this.where_suggestion_ix == 0 {
+                                                        sugs.len() - 1
+                                                    } else {
+                                                        this.where_suggestion_ix - 1
+                                                    };
+                                                    this.where_suggestion_user_nav = true;
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                                "tab" => {
+                                                    if this.accept_selected_where_suggestion(window, cx) {
+                                                        cx.stop_propagation();
+                                                    }
+                                                }
+                                                "enter" if this.where_suggestion_user_nav => {
+                                                    if this.accept_selected_where_suggestion(window, cx) {
+                                                        cx.stop_propagation();
+                                                    }
+                                                }
+                                                "escape" => {
+                                                    this.where_suggestions_open = false;
+                                                    this.where_suggestion_user_nav = false;
+                                                    cx.stop_propagation();
+                                                    cx.notify();
+                                                }
+                                                _ => {}
+                                            }
+                                        }))
+                                        .child(
+                                            canvas(
+                                                move |bounds, _, cx| {
+                                                    ge_where_bounds.update(cx, |this, _| {
+                                                        this.where_box_bounds = Some(bounds);
+                                                    });
+                                                },
+                                                |_, _, _, _| {},
+                                            )
+                                            .absolute()
+                                            .size_full(),
+                                        )
                                         .child(
                                             Input::new(&self.where_input)
                                                 .with_size(btn_sz)
                                                 .font_family(cx.theme().mono_font_family.clone())
                                                 .prefix(
                                                     div()
-                                                        .text_xs()
+                                                        .px_1()
+                                                        .rounded(r_xs(cx))
+                                                        .bg(theme.accent_muted)
+                                                        .text_size(rems(0.76))
                                                         .font_family(cx.theme().mono_font_family.clone())
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .font_weight(gpui::FontWeight::BOLD)
                                                         .text_color(theme.accent)
-                                                        .child("WHERE"),
+                                                        .child(if self.engine == EngineKind::MongoDb {
+                                                            "FILTER"
+                                                        } else {
+                                                            "WHERE"
+                                                        }),
                                                 )
                                                 .cleanable(true),
                                         ),
                                 )
+                                .child({
+                                    let assist_btn = Button::new("grid-where-assist")
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(if self.where_suggestions_open {
+                                            IconName::ChevronUp
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
+                                        .tooltip("Toggle field, operator & recent WHERE filter suggestions (Ctrl+Space)");
+                                    (if self.where_suggestions_open {
+                                        assist_btn.outline()
+                                    } else {
+                                        assist_btn.ghost()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.where_suggestions_open = !this.where_suggestions_open;
+                                        this.where_suggestion_ix = 0;
+                                        this.where_suggestion_user_nav = false;
+                                        if this.where_suggestions_open {
+                                            this.where_input.update(cx, |inp, cx| inp.focus(window, cx));
+                                        }
+                                        cx.notify();
+                                    }))
+                                })
                                 .child(
                                     Button::new("grid-where-apply")
                                         .compact()
@@ -3640,10 +4589,11 @@ impl Render for DataGridView {
                                             }
                                         })
                                         .tooltip(format!(
-                                            "Query table with WHERE filter ({})",
+                                            "Query table with server WHERE filter ({})",
                                             shortcut_label(cx, "grid_focus_where")
                                         ))
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            this.where_suggestions_open = false;
                                             let clause = this.where_input.read(cx).value().trim().to_string();
                                             this.submit_where_clause(clause, cx);
                                         })),
@@ -3662,38 +4612,23 @@ impl Render for DataGridView {
                                     )
                                 })
                         })
-                        .when(
-                            filter_has_text || self.loading_more || self.result.has_more,
-                            |strip| {
-                                let badge_txt = if self.loading_more {
-                                    "Loading more rows...".to_string()
-                                } else if filter_has_text {
-                                    format!(
-                                        "{}/{} visible{}",
-                                        vis_row_count,
-                                        total_raw_rows,
-                                        if self.filter_enabled { "" } else { " (filter paused)" }
-                                    )
-                                } else {
-                                    format!("{} loaded · scroll for more", total_raw_rows)
-                                };
-                                strip.child(
-                                    div()
-                                        .flex_none()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(r_xs(cx))
-                                        .bg(theme.bg_elevated)
-                                        .text_xs()
-                                        .text_color(if self.loading_more {
-                                            theme.warning
-                                        } else {
-                                            theme.text_muted
-                                        })
-                                        .child(badge_txt),
-                                )
-                            },
-                        ),
+                        .when_some(filter_badge, |strip, badge_txt| {
+                            strip.child(
+                                div()
+                                    .flex_none()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(r_xs(cx))
+                                    .bg(theme.bg_elevated)
+                                    .text_xs()
+                                    .text_color(if self.loading_more {
+                                        theme.warning
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .child(badge_txt),
+                            )
+                        }),
                 )
             })
             // 2. Icon-First Responsive DataGrid Toolbar — adaptive to Toolbar Label Mode
@@ -3804,8 +4739,28 @@ impl Render for DataGridView {
                                 h.child(tr_btn.on_click(cx.listener(|this, _, _, cx| {
                                     this.set_transposed(!this.transposed, cx);
                                 })))
+                                .when(self.transposed, |hh| {
+                                    let sz_btn = Button::new("grid-tr-size")
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Settings2)
+                                        .when(show_btn_text, |b| b.label("Row/Col Size"))
+                                        .tooltip("Customize transposed Field width, Record width & Row height");
+                                    hh.child(
+                                        (if self.tr_size_popover_open {
+                                            sz_btn.outline()
+                                        } else {
+                                            sz_btn.ghost()
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tr_size_popover_open = !this.tr_size_popover_open;
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
                             }),
                     )
+                    .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(theme.border))
                     .when(self.view_mode == ResultViewMode::Table, |bar| {
                         bar.child(
                             h_flex()
@@ -3941,11 +4896,156 @@ impl Render for DataGridView {
                                         .with_size(btn_sz)
                                         .icon(IconName::Palette)
                                         .when(show_btn_text, |b| b.label("Colors"))
-                                        .tooltip("Customize per-type value colors and text alignment")
+                                        .tooltip("Customize per-type value colors, icons and text alignment in Studio")
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(DataGridEvent::OpenTypeStyleConfig);
                                         })),
                                 )
+                                .child({
+                                    let gv_style = cx.entity().clone();
+                                    let preset_lbl = match self.table_preset.as_str() {
+                                        "kosh-classic" => "Classic",
+                                        "dbeaver" => "DBeaver",
+                                        "datagrip" => "DataGrip",
+                                        _ => "Modern",
+                                    };
+                                    Button::new("grid-table-style")
+                                        .outline()
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Layers)
+                                        .when(show_btn_text, |b| b.label(preset_lbl))
+                                        .dropdown_caret(true)
+                                        .tooltip("Switch grid visual preset (Kosh Modern / Classic / DBeaver / DataGrip) or pinned columns")
+                                        .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, cx| {
+                                            let cur = gv_style.read(cx);
+                                            let cur_preset = cur.table_preset.clone();
+                                            let cur_pins = cur.pinned_data_cols;
+                                            let cur_lines = cur.grid_lines_mode.clone();
+                                            let g1 = gv_style.clone();
+                                            let g2 = gv_style.clone();
+                                            let g3 = gv_style.clone();
+                                            let g4 = gv_style.clone();
+                                            let g5 = gv_style.clone();
+                                            let g6 = gv_style.clone();
+                                            let g7 = gv_style.clone();
+                                            let g8 = gv_style.clone();
+                                            let g9 = gv_style.clone();
+                                            let g10 = gv_style.clone();
+                                            let g11 = gv_style.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Preset: Kosh Modern",
+                                                    if cur_preset == "kosh-modern" { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g1.update(cx, |this, cx| this.apply_table_preset("kosh-modern", cx));
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Preset: Kosh Classic",
+                                                    if cur_preset == "kosh-classic" { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g2.update(cx, |this, cx| this.apply_table_preset("kosh-classic", cx));
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Preset: DBeaver Compact",
+                                                    if cur_preset == "dbeaver" { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g3.update(cx, |this, cx| this.apply_table_preset("dbeaver", cx));
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Preset: DataGrip Clean",
+                                                    if cur_preset == "datagrip" { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g4.update(cx, |this, cx| this.apply_table_preset("datagrip", cx));
+                                                }),
+                                            )
+                                            .separator()
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "Cycle Grid Lines ({cur_lines})"
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g5.update(cx, |this, cx| {
+                                                        this.grid_lines_mode = match this.grid_lines_mode.as_str() {
+                                                            "both" => "horizontal".to_string(),
+                                                            "horizontal" => "vertical".to_string(),
+                                                            "vertical" => "none".to_string(),
+                                                            _ => "both".to_string(),
+                                                        };
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Unpin Data Columns",
+                                                    if cur_pins == 0 { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g6.update(cx, |this, cx| this.set_pinned_data_cols(0, cx));
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Freeze First Column",
+                                                    if cur_pins == 1 { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g7.update(cx, |this, cx| this.set_pinned_data_cols(1, cx));
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Freeze First 2 Columns",
+                                                    if cur_pins == 2 { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g8.update(cx, |this, cx| this.set_pinned_data_cols(2, cx));
+                                                }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new(format!(
+                                                    "{}Freeze First 3 Columns",
+                                                    if cur_pins == 3 { "✓ " } else { "" }
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    g9.update(cx, |this, cx| this.set_pinned_data_cols(3, cx));
+                                                }),
+                                            )
+                                            .separator()
+                                            .item(
+                                                PopupMenuItem::new("Open Full Grid Studio...").on_click(
+                                                    move |_, _, cx| {
+                                                        g10.update(cx, |_, cx| {
+                                                            cx.emit(DataGridEvent::OpenTypeStyleConfig);
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new("Auto-Fit All Column Widths").on_click(
+                                                    move |_, _, cx| {
+                                                        g11.update(cx, |this, cx| {
+                                                            for idx in 0..this.result.columns.len() {
+                                                                this.auto_fit_column(idx, cx);
+                                                            }
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                        })
+                                })
+                                .child(div().w(px(1.0)).h(px(16.0)).mx_0p5().bg(theme.border))
                         })
                     })
                     .when(
@@ -4204,8 +5304,11 @@ impl Render for DataGridView {
             .when(col_count > 0 && self.view_mode == ResultViewMode::Table && !self.transposed, |this| {
                 let col_widths = self.col_widths.clone();
                 let columns = self.result.columns.clone();
-                let pinned = self.pin_serial_column;
+                let pin_n = self.pinned_data_cols.min(columns.len());
+                let pinned = self.pin_serial_column || pin_n > 0;
+                let scroll_data_w: f32 = col_widths.iter().skip(pin_n).sum::<f32>().max(0.0);
                 let hx = self.scroll_handle.0.borrow().base_handle.offset().x;
+                let grid_lines_hdr = self.grid_lines_mode.clone();
 
                 let corner_cell = div()
                     .id("grid-corner-select-all")
@@ -4244,98 +5347,126 @@ impl Render for DataGridView {
                     )
                     .child("#");
 
+                let make_hdr_cell = |c: usize, meta: &database_domain::ColumnMeta, is_frozen: bool, cx: &mut Context<Self>| {
+                    let w = col_widths.get(c).copied().unwrap_or(140.0);
+                    let is_resizing_this = self.resizing_col.is_some_and(|(rc, _, _)| rc == c);
+                    let is_hl = self.highlighted_col == Some(c);
+                    let show_v = grid_lines_hdr == "both" || grid_lines_hdr == "vertical";
+
+                    div()
+                        .id(("col-hdr", c))
+                        .relative()
+                        .w(px(w))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .when(show_v, |h| h.border_r_1().border_color(theme.border))
+                        .bg(if is_hl {
+                            theme.accent_muted.opacity(0.6)
+                        } else if is_frozen {
+                            theme.bg_sticky
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.bg_elevated))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.suppress_next_header_click {
+                                this.suppress_next_header_click = false;
+                                return;
+                            }
+                            this.sort_col = match this.sort_col {
+                                Some((sc, true)) if sc == c => Some((c, false)),
+                                Some((sc, false)) if sc == c => None,
+                                _ => Some((c, true)),
+                            };
+                            this.rebuild_display_rows(cx);
+                            cx.notify();
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.context_menu = Some(GridContextMenu {
+                                    position: ev.position,
+                                    coord: CellCoord::new(0, c),
+                                    header_col: Some(c),
+                                });
+                                this.focus_handle.focus(window);
+                                cx.notify();
+                            }),
+                        )
+                        .child(self.build_column_header_inner(c, meta, &theme, cx))
+                        .child(
+                            div()
+                                .id(("col-resize", c))
+                                .group(SharedString::from(format!("col-resize-grp-{c}")))
+                                .occlude()
+                                .cursor_col_resize()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right(-px(6.0))
+                                .w(px(12.0))
+                                .flex()
+                                .justify_center()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if ev.click_count >= 2 {
+                                            this.auto_fit_column(c, cx);
+                                            this.suppress_next_header_click = true;
+                                            return;
+                                        }
+                                        let cur_w = this.col_widths.get(c).copied().unwrap_or(140.0);
+                                        this.resizing_col =
+                                            Some((c, f32::from(ev.position.x), cur_w));
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(2.0))
+                                        .bg(if is_resizing_this {
+                                            theme.accent
+                                        } else {
+                                            gpui::Hsla::transparent_black()
+                                        })
+                                        .group_hover(
+                                            SharedString::from(format!("col-resize-grp-{c}")),
+                                            |s| s.bg(theme.accent),
+                                        ),
+                                ),
+                        )
+                        .into_any_element()
+                };
+
+                let frozen_header_elems: Vec<gpui::AnyElement> = (0..pin_n)
+                    .map(|c| make_hdr_cell(c, &columns[c], true, cx))
+                    .collect();
+
                 let vp_w = self
                     .table_viewport_bounds
                     .map(|b| f32::from(b.size.width))
                     .unwrap_or(2800.0);
                 let scroll_x = -f32::from(hx).min(0.0);
                 let (h_vis_start, h_vis_end, h_left_sp, h_right_sp) =
-                    visible_col_window(&col_widths, scroll_x, vp_w);
+                    visible_col_window(&col_widths[pin_n..], scroll_x, vp_w);
 
                 let mut col_header_elems: Vec<gpui::AnyElement> =
                     Vec::with_capacity(h_vis_end.saturating_sub(h_vis_start) + 2);
                 if h_left_sp > 0.0 {
                     col_header_elems.push(div().w(px(h_left_sp)).h_full().flex_none().into_any_element());
                 }
-                for (c, meta) in columns.iter().enumerate().take(h_vis_end).skip(h_vis_start) {
-                    col_header_elems.push({
-                        let w = col_widths.get(c).copied().unwrap_or(140.0);
-                        let is_resizing_this = self.resizing_col.is_some_and(|(rc, _, _)| rc == c);
-                        let is_hl = self.highlighted_col == Some(c);
-
-                        div()
-                            .id(("col-hdr", c))
-                            .relative()
-                            .w(px(w))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .px_2()
-                            .border_r_1()
-                            .border_color(theme.border)
-                            .when(is_hl, |h| h.bg(theme.accent_muted.opacity(0.6)))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.bg_elevated))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.suppress_next_header_click {
-                                    this.suppress_next_header_click = false;
-                                    return;
-                                }
-                                this.sort_col = match this.sort_col {
-                                    Some((sc, true)) if sc == c => Some((c, false)),
-                                    Some((sc, false)) if sc == c => None,
-                                    _ => Some((c, true)),
-                                };
-                                this.rebuild_display_rows(cx);
-                                cx.notify();
-                            }))
-                            .child(self.build_column_header_inner(c, meta, &theme, cx))
-                            .child(
-                                div()
-                                    .id(("col-resize", c))
-                                    .group(SharedString::from(format!("col-resize-grp-{c}")))
-                                    .occlude()
-                                    .cursor_col_resize()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .right(-px(6.0))
-                                    .w(px(12.0))
-                                    .flex()
-                                    .justify_center()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            if ev.click_count >= 2 {
-                                                this.auto_fit_column(c, cx);
-                                                this.suppress_next_header_click = true;
-                                                return;
-                                            }
-                                            let cur_w = this.col_widths.get(c).copied().unwrap_or(140.0);
-                                            this.resizing_col =
-                                                Some((c, f32::from(ev.position.x), cur_w));
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(px(2.0))
-                                            .bg(if is_resizing_this {
-                                                theme.accent
-                                            } else {
-                                                gpui::Hsla::transparent_black()
-                                            })
-                                            .group_hover(
-                                                SharedString::from(format!("col-resize-grp-{c}")),
-                                                |s| s.bg(theme.accent),
-                                            ),
-                                    ),
-                            )
-                            .into_any_element()
-                    });
+                for rel_c in h_vis_start..h_vis_end {
+                    let c = pin_n + rel_c;
+                    if let Some(meta) = columns.get(c) {
+                        col_header_elems.push(make_hdr_cell(c, meta, false, cx));
+                    }
                 }
                 if h_right_sp > 0.0 {
                     col_header_elems.push(div().w(px(h_right_sp)).h_full().flex_none().into_any_element());
@@ -4356,7 +5487,16 @@ impl Render for DataGridView {
                         .bg(theme.bg_header)
                         .border_b_1()
                         .border_color(theme.border)
-                        .child(corner_cell)
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .h_full()
+                                .when(pin_n > 0, |f| {
+                                    f.border_r_1().border_color(theme.accent.opacity(0.4))
+                                })
+                                .child(corner_cell)
+                                .children(frozen_header_elems),
+                        )
                         .child(
                             div()
                                 .id("grid-header-h-scroll")
@@ -4367,7 +5507,7 @@ impl Render for DataGridView {
                                 .track_scroll(&self.header_scroll_handle)
                                 .child(
                                     h_flex()
-                                        .w(px(total_data_w))
+                                        .w(px(scroll_data_w.max(120.0)))
                                         .min_w_full()
                                         .h_full()
                                         .flex_none()
@@ -4407,14 +5547,18 @@ impl Render for DataGridView {
                             let view = grid_view.read(cx);
                             let theme = &view.theme;
                             let existing_rows = view.result.grid.row_count;
-                            let row_pinned = view.pin_serial_column;
+                            let row_pin_n = view.pinned_data_cols.min(view.result.columns.len());
+                            let row_pinned = view.pin_serial_column || row_pin_n > 0;
+                            let row_pin_w: f32 = view.col_widths.iter().take(row_pin_n).sum();
+                            let show_h_lines =
+                                view.grid_lines_mode == "both" || view.grid_lines_mode == "horizontal";
                             let row_hx = view.scroll_handle.0.borrow().base_handle.offset().x;
                             let row_vp_w = view
                                 .table_viewport_bounds
                                 .map(|b| f32::from(b.size.width))
                                 .unwrap_or(2800.0);
                             let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
-                                visible_col_window(&view.col_widths, -f32::from(row_hx).min(0.0), row_vp_w);
+                                visible_col_window(&view.col_widths[row_pin_n..], -f32::from(row_hx).min(0.0), row_vp_w);
 
                             let need_more = range.end + 36 >= view.display_rows.len()
                                 && view.result.has_more
@@ -4436,10 +5580,19 @@ impl Render for DataGridView {
                                 theme.inserted_row_bg
                             } else if is_row_selected {
                                 theme.selection_bg
-                            } else if vis_r % 2 == 1 {
+                            } else if view.zebra_striping && vis_r % 2 == 1 {
                                 theme.text_primary.opacity(0.028)
                             } else {
                                 gpui::transparent_black()
+                            };
+                            let frozen_bg = if is_deleted {
+                                theme.deleted_row_bg
+                            } else if is_inserted {
+                                theme.inserted_row_bg
+                            } else if is_row_selected {
+                                theme.selection_bg
+                            } else {
+                                theme.bg_sticky
                             };
 
                             let row_gutter = Self::build_row_select_cell(
@@ -4452,11 +5605,31 @@ impl Render for DataGridView {
                                 is_deleted,
                                 is_inserted,
                                 row_pinned,
-                                row_pinned,
+                                row_pinned && show_h_lines,
                                 theme,
                                 cx,
                             );
                             let mut row_gutter_opt = Some(row_gutter);
+                            let frozen_cells: Vec<gpui::AnyElement> = if row_pinned && row_pin_n > 0 {
+                                (0..row_pin_n)
+                                    .map(|c| {
+                                        let w = view.col_widths.get(c).copied().unwrap_or(140.0);
+                                        Self::build_grid_cell(
+                                            view,
+                                            &grid_view,
+                                            r,
+                                            vis_r,
+                                            c,
+                                            w,
+                                            frozen_bg,
+                                            theme,
+                                            cx,
+                                        )
+                                    })
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
 
                             let row_elem = h_flex()
                                 .relative()
@@ -4464,16 +5637,16 @@ impl Render for DataGridView {
                                 .min_w_full()
                                 .h(row_h)
                                 .bg(row_bg)
-                                .border_b_1()
-                                .border_color(theme.border)
+                                .when(show_h_lines, |row| row.border_b_1().border_color(theme.border))
                                 .when(row_pinned, |row| {
-                                    row.child(div().w(px(GUTTER_WIDTH)).h_full().flex_none())
+                                    row.child(div().w(px(GUTTER_WIDTH + row_pin_w)).h_full().flex_none())
                                 })
                                 .when(!row_pinned, |row| row.children(row_gutter_opt.take()))
                                 .when(r_left_sp > 0.0, |row| {
                                     row.child(div().w(px(r_left_sp)).h_full().flex_none())
                                 })
-                                .children((r_vis_start..r_vis_end).map(|c| {
+                                .children((r_vis_start..r_vis_end).map(|rel_c| {
+                                    let c = row_pin_n + rel_c;
                                     let w = view.col_widths.get(c).copied().unwrap_or(140.0);
                                     Self::build_grid_cell(view, &grid_view, r, vis_r, c, w, row_bg, theme, cx)
                                 }))
@@ -4482,12 +5655,21 @@ impl Render for DataGridView {
                                 })
                                 .when(row_pinned, |row| {
                                     row.children(row_gutter_opt.take().map(|g| {
-                                        div()
+                                        h_flex()
+                                            .occlude()
                                             .absolute()
                                             .top_0()
                                             .bottom_0()
                                             .left(-row_hx)
+                                            .when(row_pin_n > 0, |p| {
+                                                p.border_r_1()
+                                                    .border_color(theme.accent.opacity(0.4))
+                                                    .when(show_h_lines, |pp| {
+                                                        pp.border_b_1().border_color(theme.border)
+                                                    })
+                                            })
                                             .child(g)
+                                            .children(frozen_cells)
                                     }))
                                 });
 
@@ -4647,7 +5829,10 @@ impl Render for DataGridView {
             })
             // 3b. Transposed View: Database Fields/Columns on vertical Y axis, Records on horizontal X axis
             .when(col_count > 0 && self.view_mode == ResultViewMode::Table && self.transposed, |this| {
-                let total_rec_w = (vis_row_count as f32 * TRANSPOSED_RECORD_WIDTH).max(TRANSPOSED_RECORD_WIDTH);
+                let tr_field_w = self.transposed_field_width.clamp(120.0, 520.0);
+                let tr_rec_w = self.transposed_record_width.clamp(100.0, 640.0);
+                let tr_row_h = self.transposed_row_height.clamp(22.0, 96.0);
+                let total_rec_w = (vis_row_count as f32 * tr_rec_w).max(tr_rec_w);
                 let header_h = (self.header_height * 0.72).max(COMPACT_HEADER_HEIGHT);
                 let hx = self.scroll_handle.0.borrow().base_handle.offset().x;
                 let vp_w = self
@@ -4656,13 +5841,15 @@ impl Render for DataGridView {
                     .unwrap_or(2800.0);
                 let (h_vis_start, h_vis_end, h_left_sp, h_right_sp) = visible_uniform_col_window(
                     vis_row_count,
-                    TRANSPOSED_RECORD_WIDTH,
-                    TRANSPOSED_FIELD_WIDTH,
+                    tr_rec_w,
+                    tr_field_w,
                     -f32::from(hx).min(0.0),
                     vp_w,
                 );
                 let existing_rows = self.result.grid.row_count;
                 let grid_view_hdr = cx.entity().clone();
+                let is_resizing_rec = self.resizing_tr.is_some_and(|(is_f, _, _)| !is_f);
+                let is_resizing_field = self.resizing_tr.is_some_and(|(is_f, _, _)| is_f);
 
                 let mut rec_headers: Vec<gpui::AnyElement> =
                     Vec::with_capacity(h_vis_end.saturating_sub(h_vis_start) + 2);
@@ -4676,20 +5863,75 @@ impl Render for DataGridView {
                     let is_inserted = r >= existing_rows;
                     let is_deleted = !is_inserted && self.staged.deleted_rows.contains(&r);
                     let is_row_selected = self.selection.is_row_selected(r);
-                    rec_headers.push(Self::build_row_select_cell(
-                        "tr-rec-hdr",
-                        &grid_view_hdr,
-                        r,
-                        vis_r,
-                        TRANSPOSED_RECORD_WIDTH,
-                        is_row_selected,
-                        is_deleted,
-                        is_inserted,
-                        false,
-                        false,
-                        &theme,
-                        cx,
-                    ));
+                    rec_headers.push(
+                        div()
+                            .relative()
+                            .w(px(tr_rec_w))
+                            .h_full()
+                            .flex_none()
+                            .child(Self::build_row_select_cell(
+                                "tr-rec-hdr",
+                                &grid_view_hdr,
+                                r,
+                                vis_r,
+                                tr_rec_w,
+                                is_row_selected,
+                                is_deleted,
+                                is_inserted,
+                                false,
+                                false,
+                                &theme,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .id(("tr-rec-resize", r))
+                                    .group("tr-rec-resize-grp")
+                                    .occlude()
+                                    .cursor_col_resize()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(-px(5.0))
+                                    .w(px(10.0))
+                                    .flex()
+                                    .justify_center()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            if ev.click_count >= 2 {
+                                                this.set_transposed_metrics(
+                                                    this.transposed_field_width,
+                                                    180.0,
+                                                    this.transposed_row_height,
+                                                    true,
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            this.resizing_tr = Some((
+                                                false,
+                                                f32::from(ev.position.x),
+                                                this.transposed_record_width,
+                                            ));
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(px(2.0))
+                                            .bg(if is_resizing_rec {
+                                                theme.accent
+                                            } else {
+                                                gpui::Hsla::transparent_black()
+                                            })
+                                            .group_hover("tr-rec-resize-grp", |s| s.bg(theme.accent)),
+                                    ),
+                            )
+                            .into_any_element(),
+                    );
                 }
                 if h_right_sp > 0.0 {
                     rec_headers.push(div().w(px(h_right_sp)).h_full().flex_none().into_any_element());
@@ -4697,7 +5939,8 @@ impl Render for DataGridView {
 
                 let field_corner = div()
                     .id("grid-tr-corner")
-                    .w(px(TRANSPOSED_FIELD_WIDTH))
+                    .relative()
+                    .w(px(tr_field_w))
                     .h_full()
                     .flex_none()
                     .flex()
@@ -4733,6 +5976,53 @@ impl Render for DataGridView {
                             .text_size(rems(0.75))
                             .text_color(theme.accent)
                             .child(format!("{} × {}", col_count, vis_row_count)),
+                    )
+                    .child(
+                        div()
+                            .id("tr-field-resize")
+                            .group("tr-field-resize-grp")
+                            .occlude()
+                            .cursor_col_resize()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(-px(5.0))
+                            .w(px(10.0))
+                            .flex()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        this.set_transposed_metrics(
+                                            210.0,
+                                            this.transposed_record_width,
+                                            this.transposed_row_height,
+                                            true,
+                                            cx,
+                                        );
+                                        return;
+                                    }
+                                    this.resizing_tr = Some((
+                                        true,
+                                        f32::from(ev.position.x),
+                                        this.transposed_field_width,
+                                    ));
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(2.0))
+                                    .bg(if is_resizing_field {
+                                        theme.accent
+                                    } else {
+                                        gpui::Hsla::transparent_black()
+                                    })
+                                    .group_hover("tr-field-resize-grp", |s| s.bg(theme.accent)),
+                            ),
                     );
 
                 self.header_scroll_handle.set_offset(point(hx, px(0.0)));
@@ -4765,9 +6055,9 @@ impl Render for DataGridView {
                     .into_any_element();
 
                 let field_row_h = if self.show_column_types {
-                    px(self.row_height.max(36.0))
+                    px(tr_row_h.max(36.0))
                 } else {
-                    row_h
+                    px(tr_row_h)
                 };
                 let grid_view = cx.entity().clone();
                 let list = uniform_list(
@@ -4777,6 +6067,11 @@ impl Render for DataGridView {
                         let (rendered, need_more) = {
                             let view = grid_view.read(cx);
                             let theme = &view.theme;
+                            let v_field_w = view.transposed_field_width.clamp(120.0, 520.0);
+                            let v_rec_w = view.transposed_record_width.clamp(100.0, 640.0);
+                            let v_total_rec_w = (view.display_rows.len() as f32 * v_rec_w).max(v_rec_w);
+                            let show_h_lines =
+                                view.grid_lines_mode == "both" || view.grid_lines_mode == "horizontal";
                             let existing_rows = view.result.grid.row_count;
                             let row_hx = view.scroll_handle.0.borrow().base_handle.offset().x;
                             let row_vp_w = view
@@ -4786,8 +6081,8 @@ impl Render for DataGridView {
                             let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
                                 visible_uniform_col_window(
                                     view.display_rows.len(),
-                                    TRANSPOSED_RECORD_WIDTH,
-                                    TRANSPOSED_FIELD_WIDTH,
+                                    v_rec_w,
+                                    v_field_w,
                                     -f32::from(row_hx).min(0.0),
                                     row_vp_w,
                                 );
@@ -4805,17 +6100,18 @@ impl Render for DataGridView {
                             let is_hl = view.highlighted_col == Some(c);
                             let stripe_bg = if is_hl {
                                 theme.accent_muted.opacity(0.35)
-                            } else if c % 2 == 1 {
+                            } else if view.zebra_striping && c % 2 == 1 {
                                 theme.text_primary.opacity(0.025)
                             } else {
                                 gpui::transparent_black()
                             };
 
                             let ge_sort = grid_view.clone();
+                            let ge_rmenu = grid_view.clone();
                             let frozen_field = div()
                                 .id(("tr-field-hdr", c))
                                 .occlude()
-                                .w(px(TRANSPOSED_FIELD_WIDTH))
+                                .w(px(v_field_w))
                                 .h_full()
                                 .flex_none()
                                 .flex()
@@ -4823,7 +6119,7 @@ impl Render for DataGridView {
                                 .px_2()
                                 .bg(if is_hl { theme.bg_modal } else { theme.bg_sticky })
                                 .border_r_1()
-                                .border_b_1()
+                                .when(show_h_lines, |f| f.border_b_1())
                                 .border_color(theme.border)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.bg_elevated))
@@ -4838,17 +6134,29 @@ impl Render for DataGridView {
                                         cx.notify();
                                     });
                                 })
+                                .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    let pos = ev.position;
+                                    ge_rmenu.update(cx, |this, cx| {
+                                        this.context_menu = Some(GridContextMenu {
+                                            position: pos,
+                                            coord: CellCoord::new(0, c),
+                                            header_col: Some(c),
+                                        });
+                                        this.focus_handle.focus(window);
+                                        cx.notify();
+                                    });
+                                })
                                 .child(view.build_column_header_inner(c, meta, theme, cx));
 
                             let row_elem = h_flex()
                                 .relative()
-                                .w(px(TRANSPOSED_FIELD_WIDTH + total_rec_w))
+                                .w(px(v_field_w + v_total_rec_w))
                                 .min_w_full()
                                 .h(field_row_h)
                                 .bg(stripe_bg)
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .child(div().w(px(TRANSPOSED_FIELD_WIDTH)).h_full().flex_none())
+                                .when(show_h_lines, |row| row.border_b_1().border_color(theme.border))
+                                .child(div().w(px(v_field_w)).h_full().flex_none())
                                 .when(r_left_sp > 0.0, |row| {
                                     row.child(div().w(px(r_left_sp)).h_full().flex_none())
                                 })
@@ -4872,7 +6180,7 @@ impl Render for DataGridView {
                                         r,
                                         vis_r,
                                         c,
-                                        TRANSPOSED_RECORD_WIDTH,
+                                        v_rec_w,
                                         cell_row_bg,
                                         theme,
                                         cx,
@@ -5037,6 +6345,16 @@ impl Render for DataGridView {
                                 ),
                         ),
                 )
+            })
+            // Schema-aware WHERE / Filter suggestion popover
+            .when_some(
+                self.where_box_bounds
+                    .filter(|_| self.show_where_bar && self.where_suggestions_open && has_where_source),
+                |root, wb| root.child(self.render_where_suggestions_popover(wb, &theme, cx)),
+            )
+            // Interactive Transposed Metrics popover
+            .when(self.transposed && self.tr_size_popover_open && col_count > 0, |root| {
+                root.child(self.render_transposed_size_popover(&theme, cx))
             })
             // Floating Column / Field Finder overlay for wide tables
             .when(self.col_search_open && col_count > 0, |root| {
@@ -5318,5 +6636,66 @@ mod tests {
 
         let (sz, ez, lz, rz) = visible_col_window(&[], 0.0, 900.0);
         assert_eq!((sz, ez, lz, rz), (0, 0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn where_suggestions_cover_columns_operators_and_mongo() {
+        let cols = vec![
+            database_domain::ColumnMeta {
+                name: "id".to_string(),
+                data_type: "bigint".to_string(),
+                nullable: false,
+                is_primary_key: true,
+                is_foreign_key: false,
+                auto_increment: true,
+                default_expr: None,
+            },
+            database_domain::ColumnMeta {
+                name: "status".to_string(),
+                data_type: "varchar(32)".to_string(),
+                nullable: false,
+                is_primary_key: false,
+                is_foreign_key: false,
+                auto_increment: false,
+                default_expr: None,
+            },
+        ];
+        let hist = vec!["status = 'active'".to_string()];
+
+        // Partial identifier suggests recent + matching columns
+        let s1 = build_where_suggestions(&EngineKind::PostgreSql, &cols, &hist, "sta");
+        assert!(s1.iter().any(|x| x.kind == WhereSuggestionKind::Recent));
+        assert!(s1.iter().any(|x| x.label == "status"));
+
+        // Trailing space after column name suggests typed SQL operators (incl ILIKE on PG)
+        let s2 = build_where_suggestions(&EngineKind::PostgreSql, &cols, &hist, "status ");
+        assert!(s2.iter().any(|x| x.label == "status ILIKE '%%'"));
+
+        // MySQL omits ILIKE
+        let s3 = build_where_suggestions(&EngineKind::MySql, &cols, &hist, "status ");
+        assert!(!s3.iter().any(|x| x.label.contains("ILIKE")));
+
+        // MongoDB produces JSON field templates
+        let s4 = build_where_suggestions(&EngineKind::MongoDb, &cols, &[], "");
+        assert!(s4.iter().any(|x| x.insert_text.contains("\"status\"")));
+    }
+
+    #[test]
+    fn selection_aggregate_summary_calculates_numeric_and_distinct() {
+        let vals = [
+            Value::I64(10),
+            Value::I64(20),
+            Value::Null,
+            Value::Decimal("30.0".into()),
+        ];
+        let sum = SelectionAggregateSummary::from_values(vals.iter(), 4).unwrap();
+        assert_eq!(sum.total_cells, 4);
+        assert_eq!(sum.non_null_cells, 3);
+        assert_eq!(sum.numeric_count, 3);
+        assert!((sum.sum - 60.0).abs() < 1e-6);
+        assert!((sum.avg - 20.0).abs() < 1e-6);
+        assert!((sum.min - 10.0).abs() < 1e-6);
+        assert!((sum.max - 30.0).abs() < 1e-6);
+        assert!(sum.format_compact().contains("Σ 60"));
     }
 }

@@ -62,4 +62,25 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn ui_preferences_table_presets_and_clean_defaults_work() {
+        let mut prefs = UiPreferences::default();
+        assert_eq!(prefs.tab_shelf_position, "auto");
+        assert!(!prefs.shelf_include_console_tabs);
+        assert_eq!(prefs.single_tab_header_mode, "slim");
+        assert!(prefs.link_active_panels_only);
+        assert!(!prefs.auto_reveal_inspector_on_click);
+
+        prefs.apply_table_preset("dbeaver");
+        assert_eq!(prefs.grid_table_preset, "dbeaver");
+        assert_eq!(prefs.grid_bool_style, "checkbox");
+        assert_eq!(prefs.grid_null_display, "[NULL]");
+
+        prefs.apply_table_preset("datagrip");
+        assert_eq!(prefs.grid_table_preset, "datagrip");
+        assert_eq!(prefs.grid_lines_mode, "horizontal");
+        assert_eq!(prefs.grid_null_display, "null");
+        assert!(!prefs.show_null_badges);
+    }
 }

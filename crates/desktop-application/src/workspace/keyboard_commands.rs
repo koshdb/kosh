@@ -582,6 +582,7 @@ impl KoshWorkspace {
         self.save_query_modal = None;
         self.table_designer_modal = None;
         self.commit_diff_modal = None;
+        self.destructive_sql_modal = None;
         self.context_menu = None;
         self.show_console_info_popover = false;
         self.color_picker = None;

@@ -300,6 +300,7 @@ impl KoshWorkspace {
                 .child(
                     h_flex().flex_wrap().gap_1().children(
                         [
+                            ("auto", "Auto (Minimized)"),
                             ("left", "Left"),
                             ("top", "Top"),
                             ("bottom", "Bottom"),
@@ -317,6 +318,57 @@ impl KoshWorkspace {
                             (if active { b.primary() } else { b.outline() }).on_click(
                                 cx.listener(move |this, _, _, cx| {
                                     this.prefs.tab_shelf_position = pos_s.clone();
+                                    this.apply_preferences(cx);
+                                }),
+                            )
+                        }),
+                    ),
+                );
+            let shelf_console_row = self.toggle_setting_row(
+                "sw-shelf-console-tabs",
+                "Show Open SQL Tabs in Icon Shelf",
+                "Include all open console tabs in the shelf (off = minimized tabs only)",
+                self.prefs.shelf_include_console_tabs,
+                theme,
+                cx.listener(|this, checked, _, cx| {
+                    this.prefs.shelf_include_console_tabs = *checked;
+                    this.apply_preferences(cx);
+                }),
+            );
+            let single_header_row = v_flex()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child("Single-Tab Panel Header"),
+                )
+                .child(
+                    div()
+                        .text_size(rems(0.74))
+                        .text_color(theme.text_muted)
+                        .child("Hide bulky 32px top bar on single-tab panels while preserving top-edge drag & minimize"),
+                )
+                .child(
+                    h_flex().flex_wrap().gap_1().children(
+                        [
+                            ("slim", "Slim Grip (8px)"),
+                            ("compact", "Compact (22px)"),
+                            ("always", "Full Header"),
+                        ]
+                        .into_iter()
+                        .map(|(mode, lbl)| {
+                            let active = self.prefs.single_tab_header_mode == mode;
+                            let ms = mode.to_string();
+                            let b = Button::new(SharedString::from(format!("hdr-mode-{mode}")))
+                                .compact()
+                                .with_size(btn_sz)
+                                .label(lbl);
+                            (if active { b.primary() } else { b.outline() }).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.prefs.single_tab_header_mode = ms.clone();
                                     this.apply_preferences(cx);
                                 }),
                             )
@@ -444,6 +496,8 @@ impl KoshWorkspace {
                 .gap_2()
                 .child(layout_presets)
                 .child(shelf_positions)
+                .child(shelf_console_row)
+                .child(single_header_row)
                 .child(toolbar_styles)
                 .child(density_row)
                 .child(default_view_row)
@@ -634,12 +688,60 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let link_active_toggle = self.toggle_setting_row(
+                    "sw-link-active-only",
+                    "Active-Only Panel Linking",
+                    "Only sync Explorer, Inspector & DDL when that dock tab is open and visible",
+                    self.prefs.link_active_panels_only,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.link_active_panels_only = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let link_explorer_toggle = self.toggle_setting_row(
+                    "sw-link-explorer",
+                    "Sync Explorer on Tab Switch",
+                    "Reveal current table & connection in Explorer when Explorer is active",
+                    self.prefs.link_explorer_to_active_tab,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.link_explorer_to_active_tab = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let auto_insp_toggle = self.toggle_setting_row(
+                    "sw-auto-inspector",
+                    "Auto-Focus Inspector on Cell Click",
+                    "Bring Inspector tab forward automatically whenever any grid cell is selected",
+                    self.prefs.auto_reveal_inspector_on_click,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.auto_reveal_inspector_on_click = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let auto_grid_toggle = self.toggle_setting_row(
+                    "sw-auto-grid-run",
+                    "Auto-Reveal Data Grid on Query Run",
+                    "Focus open Data Grid panel after executing SQL or opening a table",
+                    self.prefs.auto_reveal_grid_on_run,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.auto_reveal_grid_on_run = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
                 let card_body = v_flex()
                     .w_full()
                     .gap_2()
                     .child(ring_row)
                     .child(focus_toggle)
-                    .child(explorer_toggle);
+                    .child(explorer_toggle)
+                    .child(link_active_toggle)
+                    .child(link_explorer_toggle)
+                    .child(auto_insp_toggle)
+                    .child(auto_grid_toggle);
                 Some(
                     v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
                         "Focus & Explorer",
@@ -683,6 +785,17 @@ impl KoshWorkspace {
                     theme,
                     cx,
                 );
+                let confirm_destructive_toggle = self.toggle_setting_row(
+                    "sw-confirm-destructive",
+                    "Confirm Destructive SQL Commands",
+                    "Ask before running DROP, TRUNCATE, FLUSH, or DELETE/UPDATE without WHERE",
+                    self.prefs.confirm_destructive_sql,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.confirm_destructive_sql = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
                 let auto_upd_toggle = self.toggle_setting_row(
                     "sw-auto-updates",
                     "Check for Updates Automatically",
@@ -722,6 +835,7 @@ impl KoshWorkspace {
                     .gap_2()
                     .child(timeout_row)
                     .child(hist_row)
+                    .child(confirm_destructive_toggle)
                     .child(auto_upd_toggle)
                     .child(beta_upd_toggle)
                     .child(check_now_btn);
@@ -789,6 +903,173 @@ impl KoshWorkspace {
 
             let behavior_open = self.is_tree_node_open("leaf:grid_behavior", force_open);
             let behavior_body = if behavior_open {
+                let table_preset_row = v_flex()
+                    .gap_1()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child("Table Style Preset"),
+                    )
+                    .child(
+                        h_flex().flex_wrap().gap_1().children(
+                            [
+                                ("kosh-modern", "Kosh Modern"),
+                                ("kosh-classic", "Kosh Classic"),
+                                ("dbeaver", "DBeaver"),
+                                ("datagrip", "DataGrip"),
+                            ]
+                            .into_iter()
+                            .map(|(pid, lbl)| {
+                                let active = self.prefs.grid_table_preset == pid;
+                                let pid_s = pid.to_string();
+                                let b = Button::new(SharedString::from(format!("tbl-preset-{pid}")))
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .label(lbl);
+                                (if active { b.primary() } else { b.outline() }).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.prefs.apply_table_preset(&pid_s);
+                                        this.apply_preferences(cx);
+                                    }),
+                                )
+                            }),
+                        ),
+                    );
+                let lines_mode_row = v_flex()
+                    .gap_1()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child("Grid Borders / Rules"),
+                    )
+                    .child(
+                        h_flex().flex_wrap().gap_1().children(
+                            [
+                                ("both", "Both"),
+                                ("horizontal", "Horizontal Only"),
+                                ("vertical", "Vertical Only"),
+                                ("none", "Clean / None"),
+                            ]
+                            .into_iter()
+                            .map(|(m, lbl)| {
+                                let active = self.prefs.grid_lines_mode == m;
+                                let ms = m.to_string();
+                                let b = Button::new(SharedString::from(format!("glines-{m}")))
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .label(lbl);
+                                (if active { b.primary() } else { b.outline() }).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.prefs.grid_lines_mode = ms.clone();
+                                        this.apply_preferences(cx);
+                                    }),
+                                )
+                            }),
+                        ),
+                    );
+                let bool_style_row = v_flex()
+                    .gap_1()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child("Boolean Value Rendering"),
+                    )
+                    .child(
+                        h_flex().flex_wrap().gap_1().children(
+                            [
+                                ("text", "Monospace Text"),
+                                ("checkbox", "Checkbox"),
+                                ("pill", "Status Pill"),
+                            ]
+                            .into_iter()
+                            .map(|(m, lbl)| {
+                                let active = self.prefs.grid_bool_style == m;
+                                let ms = m.to_string();
+                                let b = Button::new(SharedString::from(format!("gbool-{m}")))
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .label(lbl);
+                                (if active { b.primary() } else { b.outline() }).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.prefs.grid_bool_style = ms.clone();
+                                        this.apply_preferences(cx);
+                                    }),
+                                )
+                            }),
+                        ),
+                    );
+                let null_text_row = v_flex()
+                    .gap_1()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child("NULL Display Placeholder"),
+                    )
+                    .child(
+                        h_flex().flex_wrap().gap_1().children(
+                            ["NULL", "[NULL]", "null", "∅", "—"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, tok)| {
+                                    let active = self.prefs.grid_null_display == tok;
+                                    let ts = tok.to_string();
+                                    let b = Button::new(SharedString::from(format!("gnull-{i}")))
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .label(tok);
+                                    (if active { b.primary() } else { b.outline() }).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.prefs.grid_null_display = ts.clone();
+                                            this.apply_preferences(cx);
+                                        }),
+                                    )
+                                }),
+                        ),
+                    );
+                let pinned_cols_row = v_flex()
+                    .gap_1()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child("Frozen Leading Data Columns"),
+                    )
+                    .child(
+                        h_flex().flex_wrap().gap_1().children(
+                            (0_usize..=4).map(|n| {
+                                let active = self.prefs.pinned_data_cols == n;
+                                let lbl = if n == 0 {
+                                    "None".to_string()
+                                } else {
+                                    format!("First {n}")
+                                };
+                                let b = Button::new(SharedString::from(format!("gpin-cols-{n}")))
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .label(lbl);
+                                (if active { b.primary() } else { b.outline() }).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.prefs.pinned_data_cols = n;
+                                        this.apply_preferences(cx);
+                                    }),
+                                )
+                            }),
+                        ),
+                    );
                 let row_h_slider = self.slider_row(
                     "Grid Row Height",
                     "Vertical height of each row",
@@ -867,15 +1148,84 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let zebra_toggle = self.toggle_setting_row(
+                    "sw-zebra-striping",
+                    "Alternating Zebra Row Striping",
+                    "Subtle alternating background tint on odd rows",
+                    self.prefs.grid_zebra_striping,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.grid_zebra_striping = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let cell_outline_toggle = self.toggle_setting_row(
+                    "sw-active-cell-outline",
+                    "Active Cell Focus Border",
+                    "Draw accented 2px border on currently active Data Grid cell",
+                    self.prefs.grid_active_cell_outline,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.grid_active_cell_outline = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let agg_toggle = self.toggle_setting_row(
+                    "sw-sel-aggregates",
+                    "Status Bar Selection Aggregates",
+                    "Compute live Count, Sum, Average, Min..Max when selecting multiple cells",
+                    self.prefs.show_selection_aggregates,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.show_selection_aggregates = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let tr_fw_slider = self.slider_row(
+                    "Transposed Field Column Width",
+                    "Width of frozen Field/Column label pane in Rows <-> Cols view",
+                    format!("{:.0} px", self.prefs.transposed_field_width),
+                    &self.transposed_field_width_slider,
+                    theme,
+                    cx,
+                );
+                let tr_rw_slider = self.slider_row(
+                    "Transposed Record Column Width",
+                    "Width of each record column in transposed matrix view",
+                    format!("{:.0} px", self.prefs.transposed_record_width),
+                    &self.transposed_record_width_slider,
+                    theme,
+                    cx,
+                );
+                let tr_rh_slider = self.slider_row(
+                    "Transposed Row Height",
+                    "Vertical height of each field row in transposed matrix view",
+                    format!("{:.0} px", self.prefs.transposed_row_height),
+                    &self.transposed_row_height_slider,
+                    theme,
+                    cx,
+                );
                 let card_body = v_flex()
                     .w_full()
                     .gap_2()
+                    .child(table_preset_row)
+                    .child(lines_mode_row)
+                    .child(bool_style_row)
+                    .child(null_text_row)
+                    .child(pinned_cols_row)
                     .child(row_h_slider)
                     .child(prog_batch_row)
                     .child(page_sz_slider)
                     .child(col_types_toggle)
                     .child(pin_serial_toggle)
-                    .child(null_badge_toggle);
+                    .child(null_badge_toggle)
+                    .child(zebra_toggle)
+                    .child(cell_outline_toggle)
+                    .child(agg_toggle)
+                    .child(div().h(px(1.0)).w_full().my_1().bg(theme.border))
+                    .child(tr_fw_slider)
+                    .child(tr_rw_slider)
+                    .child(tr_rh_slider);
                 Some(
                     v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
                         "Data Grid Layout & Progressive Loading",
@@ -1690,9 +2040,9 @@ impl KoshWorkspace {
         };
 
         let show_ws_branch =
-            matches_kw("workspace layout chrome corner rounding gap opacity blur vibrancy focus ring explorer timeout history update beta");
+            matches_kw("workspace layout chrome corner rounding gap opacity blur vibrancy focus ring explorer timeout history update beta link active inspector destructive");
         let show_grid_branch =
-            matches_kw("data grid transpose row height progressive scroll page limit type color alignment pin serial null where");
+            matches_kw("data grid transpose transposed field record height progressive scroll page limit type color alignment pin freeze serial null where preset dbeaver datagrip kosh zebra checkbox aggregate");
         let show_fonts_branch =
             matches_kw("font typography zoom scale size ui mono family ibm plex inter lilex jetbrains fira space");
         let show_themes_branch =
@@ -1711,7 +2061,7 @@ impl KoshWorkspace {
             .gap_0();
 
         if is_searching || self.customize_tab == CustomizeTab::Appearance {
-            if !is_searching || matches_kw("theme layout shelf toolbar size default view where") {
+            if !is_searching || matches_kw("theme layout shelf single grip compact header console tabs toolbar size default view where") {
                 scroll_body = scroll_body.child(self.render_root_settings_node(is_searching, theme, window, cx));
             }
             if show_ws_branch {

@@ -237,6 +237,7 @@ impl KoshWorkspace {
             || self.save_query_modal.is_some()
             || self.table_designer_modal.is_some()
             || self.commit_diff_modal.is_some()
+            || self.destructive_sql_modal.is_some()
     }
 
     pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {

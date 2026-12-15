@@ -141,6 +141,8 @@ pub struct TabPanel {
     pub(crate) last_bounds: Option<gpui::Bounds<Pixels>>,
     /// Is TabPanel used in Tiles.
     in_tiles: bool,
+    /// True when the pointer is hovering the slim top drag bezel in single-tab edge-grip mode.
+    single_header_hovered: bool,
 }
 
 impl Panel for TabPanel {
@@ -241,6 +243,7 @@ impl TabPanel {
             collapsed: false,
             closable: true,
             in_tiles: false,
+            single_header_hovered: false,
         }
     }
 
@@ -827,6 +830,149 @@ impl TabPanel {
 
             let title_style = panel.title_style(cx);
             let bar_r = cx.theme().panel_radius.max(px(0.));
+            let header_mode = cx.theme().single_tab_header_mode.as_ref();
+
+            if !self.collapsed && header_mode != "always" {
+                let is_compact_bar = header_mode == "compact";
+                let revealed = is_compact_bar || self.single_header_hovered;
+                let bar_h = if revealed { px(22.) } else { px(8.) };
+                let drag_panel = panel.clone();
+                let drop_view = view.clone();
+                let dock_hover_bg = cx.theme().accent.opacity(0.08);
+                let dot_col = cx.theme().muted_foreground.opacity(0.75);
+                let idle_pill_col = cx.theme().border.opacity(0.95);
+                let bar_bg = if revealed {
+                    cx.theme().tab_bar.opacity(0.7)
+                } else {
+                    gpui::Hsla::transparent_black()
+                };
+                let bar_border = cx.theme().border.opacity(0.55);
+                let title_fg = cx.theme().muted_foreground;
+
+                let mut root = h_flex()
+                    .id("single-panel-smart-handle")
+                    .w_full()
+                    .h(bar_h)
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .gap_1()
+                    .rounded_tl(bar_r)
+                    .rounded_tr(bar_r)
+                    .bg(bar_bg)
+                    .when(revealed, |s| s.border_b_1().border_color(bar_border))
+                    .when_some(title_style, |this, t| {
+                        this.when(revealed, |el| el.bg(t.background).text_color(t.foreground))
+                    })
+                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                        if view.single_header_hovered != *hovered {
+                            view.single_header_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .when(state.droppable, |this| {
+                        this.drag_over::<DragPanel>(|el, _, _, cx| {
+                            el.bg(cx.theme().drop_target)
+                                .border_b_2()
+                                .border_color(cx.theme().drag_border)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DragPanel, window, cx| {
+                            cx.stop_propagation();
+                            this.will_split_placement = None;
+                            this.on_drop(drag, Some(0), true, window, cx);
+                        }))
+                        .drag_over::<DragTabGroup>(|el, _, _, cx| {
+                            el.bg(cx.theme().drop_target)
+                                .border_b_2()
+                                .border_color(cx.theme().drag_border)
+                        })
+                        .on_drop(cx.listener(move |this, drag: &DragTabGroup, window, cx| {
+                            cx.stop_propagation();
+                            this.will_split_placement = None;
+                            this.on_drop_group(drag, window, cx);
+                        }))
+                    });
+
+                let title_el = revealed.then(|| panel.title(window, cx));
+                let suffix_el = revealed.then(|| panel.title_suffix(window, cx)).flatten();
+                let toolbar_el = revealed.then(|| self.render_toolbar(state, window, cx));
+
+                if revealed && has_extend_dock_button {
+                    root = root.child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .children(left_dock_button)
+                            .children(bottom_dock_button),
+                    );
+                }
+
+                let dot = move || div().w(px(2.)).h(px(2.)).rounded_full().bg(dot_col);
+                let mut grip_center = h_flex()
+                    .id("tab")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .when(state.draggable, |d| {
+                        d.cursor_grab().on_drag(
+                            DragPanel {
+                                panel: drag_panel.clone(),
+                                tab_panel: drop_view.clone(),
+                            },
+                            |drag, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.new(|_| drag.clone())
+                            },
+                        )
+                    })
+                    .hover(move |s| s.bg(dock_hover_bg));
+
+                if let Some(title_node) = title_el {
+                    grip_center = grip_center.child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .flex_shrink_0()
+                            .child(h_flex().gap(px(1.5)).child(dot()).child(dot()))
+                            .child(
+                                div()
+                                    .text_size(rems(0.72))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(title_fg)
+                                    .truncate()
+                                    .child(title_node),
+                            ),
+                    );
+                } else {
+                    grip_center = grip_center.child(
+                        div()
+                            .w(px(36.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(idle_pill_col),
+                    );
+                }
+
+                root = root.child(grip_center);
+
+                if revealed {
+                    root = root.children(suffix_el).child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_0p5()
+                            .items_center()
+                            .children(toolbar_el)
+                            .children(right_dock_button),
+                    );
+                }
+
+                return root.into_any_element();
+            }
 
             return h_flex()
                 .justify_between()

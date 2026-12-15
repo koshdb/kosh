@@ -785,6 +785,22 @@ impl DockArea {
         None
     }
 
+    /// Return `true` if `name` is currently docked inside an open (non-collapsed) dock region or center workspace.
+    pub fn is_panel_open(&self, name: &str, cx: &App) -> bool {
+        self.all_tab_panels(cx)
+            .into_iter()
+            .any(|tp| tp.read(cx).panels.iter().any(|p| p.panel_name(cx) == name))
+    }
+
+    /// Return `true` only if `name` is docked inside an open dock AND is currently the selected active tab of its `TabPanel`.
+    pub fn is_panel_active_and_open(&self, name: &str, cx: &App) -> bool {
+        self.all_tab_panels(cx).into_iter().any(|tp| {
+            tp.read(cx)
+                .active_panel(cx)
+                .is_some_and(|p| p.panel_name(cx) == name)
+        })
+    }
+
     /// Remove the panel named `name` from whichever dock container owns it, returning its previous placement.
     pub fn remove_panel_by_name(
         &mut self,

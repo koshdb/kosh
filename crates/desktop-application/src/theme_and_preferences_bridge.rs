@@ -567,6 +567,7 @@ pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &m
         theme.panel_radius = px(prefs.border_radius);
         theme.show_focus_indicator = prefs.show_focus_indicator;
         theme.focus_border_width = px(prefs.focus_border_width);
+        theme.single_tab_header_mode = SharedString::from(prefs.single_tab_header_mode.clone());
         theme.scrollbar_show = ScrollbarShow::Always;
         theme.shadow = spec.is_dark;
 

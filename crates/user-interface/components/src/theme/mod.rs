@@ -75,6 +75,9 @@ pub struct Theme {
     pub show_focus_indicator: bool,
     /// Border thickness in pixels for the active panel focus indicator.
     pub focus_border_width: Pixels,
+    /// How a `TabPanel` containing only a single visible tab renders its header/drag bar:
+    /// `"edge-grip"` (default), `"compact"`, or `"always"`.
+    pub single_tab_header_mode: SharedString,
     /// Tile grid size, default is 4px.
     pub tile_grid_size: Pixels,
     /// The shadow of the tile panel.
@@ -223,6 +226,7 @@ impl From<&ThemeColor> for Theme {
             panel_radius: px(6.),
             show_focus_indicator: true,
             focus_border_width: px(1.5),
+            single_tab_header_mode: SharedString::from("edge-grip"),
             tile_grid_size: px(8.),
             tile_shadow: true,
             tile_radius: px(0.),

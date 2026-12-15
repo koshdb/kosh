@@ -1,5 +1,5 @@
 Name:           kosh
-Version:        0.4.1
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        Native GPU-accelerated multi-database IDE built with Rust and GPUI
 

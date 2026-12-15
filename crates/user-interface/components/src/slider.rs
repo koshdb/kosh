@@ -84,10 +84,11 @@ impl Default for SliderValue {
 impl SliderValue {
     /// Clamp the value to the given range.
     pub fn clamp(self, min: f32, max: f32) -> Self {
+        let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
         match self {
-            SliderValue::Single(value) => SliderValue::Single(value.clamp(min, max)),
+            SliderValue::Single(value) => SliderValue::Single(value.clamp(lo, hi)),
             SliderValue::Range(start, end) => {
-                SliderValue::Range(start.clamp(min, max), end.clamp(min, max))
+                SliderValue::Range(start.clamp(lo, hi), end.clamp(lo, hi))
             }
         }
     }
@@ -223,6 +224,9 @@ impl SliderState {
             );
         }
         self.min = min;
+        if self.max < min {
+            self.max = min;
+        }
         self.update_thumb_pos();
         self
     }
@@ -236,6 +240,9 @@ impl SliderState {
             );
         }
         self.max = max;
+        if self.min > max {
+            self.min = max;
+        }
         self.update_thumb_pos();
         self
     }
