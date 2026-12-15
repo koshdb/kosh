@@ -576,9 +576,7 @@ impl KoshWorkspace {
     }
 
     pub(super) fn open_release_notes_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
-            self.previous_focus = window.focused(cx);
-        }
+        self.capture_previous_focus(window, cx);
         let ver = self
             .available_release
             .as_ref()

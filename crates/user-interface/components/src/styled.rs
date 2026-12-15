@@ -442,11 +442,11 @@ impl<T: Styled> StyleSized<T> for T {
     #[inline]
     fn input_text_size(self, size: Size) -> Self {
         match size {
-            Size::XSmall => self.text_xs(),
-            Size::Small => self.text_sm(),
-            Size::Medium => self.text_sm(),
+            Size::XSmall => self.text_size(gpui::rems(0.78)),
+            Size::Small => self.text_size(gpui::rems(0.84)),
+            Size::Medium => self.text_size(gpui::rems(0.92)),
             Size::Large => self.text_base(),
-            Size::Size(size) => self.text_size(size * 0.875),
+            Size::Size(size) => self.text_size(size * 0.86),
         }
     }
 
@@ -536,8 +536,9 @@ impl<T: Styled> StyleSized<T> for T {
 
     fn button_text_size(self, size: Size) -> Self {
         match size {
-            Size::XSmall => self.text_xs(),
-            Size::Small => self.text_sm(),
+            Size::XSmall => self.text_size(gpui::rems(0.76)),
+            Size::Small => self.text_size(gpui::rems(0.84)),
+            Size::Medium => self.text_size(gpui::rems(0.92)),
             _ => self.text_base(),
         }
     }

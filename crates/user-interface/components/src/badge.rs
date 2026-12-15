@@ -1,6 +1,6 @@
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, AnyElement, App, Hsla, IntoElement, ParentElement,
-    RenderOnce, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder, px, relative, rems, AnyElement, App, Hsla, IntoElement,
+    ParentElement, RenderOnce, StyleRefinement, Styled, Window,
 };
 
 use crate::{h_flex, white, ActiveTheme, Icon, Sizable, Size, StyledExt};
@@ -147,7 +147,7 @@ impl RenderOnce for Badge {
                                     .py_0p5()
                                     .px_0p5()
                                     .min_w_3p5()
-                                    .text_size(px(10.))
+                                    .text_size(rems(0.70))
                                     .line_height(relative(1.))
                                     .child(count)
                             }

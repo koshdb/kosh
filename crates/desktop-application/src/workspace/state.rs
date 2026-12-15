@@ -55,15 +55,28 @@ pub(crate) struct QueryTab {
     pub(crate) saved_query_id: Option<Uuid>,
     pub(crate) saved_snapshot: String,
     pub(crate) lazy_sql: Option<String>,
+    pub(crate) last_used_seq: u64,
     pub(crate) dirty: bool,
     pub(crate) engine: EngineKind,
-    pub(crate) editor: Entity<InputState>,
-    pub(crate) grid: Entity<DataGridView>,
+    pub(crate) editor: Option<Entity<InputState>>,
+    pub(crate) grid: Option<Entity<DataGridView>>,
     pub(crate) explain_text: String,
     pub(crate) diagnostic: String,
     pub(crate) diagnostic_ok: bool,
     pub(crate) last_error: Option<String>,
     pub(crate) _subs: Vec<Subscription>,
+}
+
+impl QueryTab {
+    pub(crate) fn current_sql(&self, cx: &gpui::App) -> String {
+        if let Some(sql) = &self.lazy_sql {
+            sql.clone()
+        } else if let Some(ed) = &self.editor {
+            ed.read(cx).value().to_string()
+        } else {
+            self.saved_snapshot.clone()
+        }
+    }
 }
 
 pub(crate) struct SaveQueryModalState {

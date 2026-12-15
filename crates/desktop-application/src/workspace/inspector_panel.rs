@@ -262,8 +262,10 @@ impl KoshWorkspace {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             if let Some(cell) = &mut this.inspector_cell {
                                                 let coord = cell.coord;
-                                                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                                                    tab.grid.update(cx, |g, cx| {
+                                                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                    && let Some(grid) = &tab.grid
+                                                {
+                                                    grid.update(cx, |g, cx| {
                                                         g.set_cell_value_from_inspector(coord, "", true, cx);
                                                         cell.raw_value = g.effective_cell_value(coord.row, coord.col);
                                                     });
@@ -289,8 +291,10 @@ impl KoshWorkspace {
                                                     this.inspector_input.read(cx).value().to_string();
                                                 let is_null = txt.trim() == "[NULL]";
                                                 let coord = cell.coord;
-                                                if let Some(tab) = this.tabs.get(this.active_tab_idx) {
-                                                    tab.grid.update(cx, |g, cx| {
+                                                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                    && let Some(grid) = &tab.grid
+                                                {
+                                                    grid.update(cx, |g, cx| {
                                                         g.set_cell_value_from_inspector(
                                                             coord, &txt, is_null, cx,
                                                         );
@@ -335,15 +339,17 @@ impl KoshWorkspace {
                                 let selected_vals = self
                                     .tabs
                                     .get(self.active_tab_idx)
-                                    .map(|tab| tab.grid.read(cx).selected_column_values_for(&fk.column, fallback_row))
+                                    .and_then(|tab| tab.grid.as_ref().map(|g| g.read(cx).selected_column_values_for(&fk.column, fallback_row)))
                                     .unwrap_or_default();
                                 let jump_count = selected_vals.len();
                                 let is_active_fk_col = cur_cell
                                     .as_ref()
                                     .is_some_and(|c| c.column_name.eq_ignore_ascii_case(&fk.column));
                                 let distinct_opts = if is_active_fk_col {
-                                    if let Some((tab, cell)) = self.tabs.get(self.active_tab_idx).zip(cur_cell.as_ref()) {
-                                        tab.grid.read(cx).column_distinct_preview(cell.coord.col, 6)
+                                    if let Some((tab, cell)) = self.tabs.get(self.active_tab_idx).zip(cur_cell.as_ref())
+                                        && let Some(grid) = &tab.grid
+                                    {
+                                        grid.read(cx).column_distinct_preview(cell.coord.col, 6)
                                     } else {
                                         Vec::new()
                                     }
@@ -435,8 +441,9 @@ impl KoshWorkspace {
                                                         .on_click(cx.listener(move |this, _, window, cx| {
                                                             if let Some(coord) = active_coord
                                                                 && let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                                && let Some(grid) = &tab.grid
                                                             {
-                                                                tab.grid.update(cx, |g, cx| {
+                                                                grid.update(cx, |g, cx| {
                                                                     g.set_cell_value_from_inspector(coord, &ov, false, cx);
                                                                     if let Some(c) = &mut this.inspector_cell {
                                                                         c.raw_value = g.effective_cell_value(coord.row, coord.col);
@@ -463,7 +470,7 @@ impl KoshWorkspace {
                                 let match_vals = self
                                     .tabs
                                     .get(self.active_tab_idx)
-                                    .map(|tab| tab.grid.read(cx).selected_column_values_for(&fk.ref_column, fallback_row))
+                                    .and_then(|tab| tab.grid.as_ref().map(|g| g.read(cx).selected_column_values_for(&fk.ref_column, fallback_row)))
                                     .unwrap_or_default();
                                 let match_count = match_vals.len();
                                 let fk_col_name = fk.column.clone();

@@ -38,15 +38,105 @@ impl KoshWorkspace {
         }
     }
 
+    pub(super) fn capture_previous_focus(&mut self, window: &Window, cx: &App) {
+        let search_fh = self.search_input.read(cx).focus_handle(cx);
+        if !self.has_modal_open()
+            && self.context_menu.is_none()
+            && self.color_picker.is_none()
+            && let Some(cur) = window.focused(cx)
+            && cur != search_fh
+        {
+            self.previous_focus = Some(cur);
+        }
+    }
+
+    pub(super) fn is_focus_handle_mounted_and_active(&self, fh: &FocusHandle, cx: &App) -> bool {
+        if *fh == self.focus_handle {
+            return true;
+        }
+        let dock = self.dock_area.read(cx);
+        let editor_open = dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx);
+        let grid_open = dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx);
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            if editor_open
+                && tab
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.read(cx).focus_handle(cx) == *fh)
+            {
+                return true;
+            }
+            if grid_open
+                && tab
+                    .grid
+                    .as_ref()
+                    .is_some_and(|g| {
+                        let g_ref = g.read(cx);
+                        g_ref.focus_handle(cx) == *fh
+                            || g_ref.is_internal_input_focus(fh, cx)
+                    })
+            {
+                return true;
+            }
+        }
+        if *fh == self.explorer_filter.read(cx).focus_handle(cx)
+            && dock.is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx)
+        {
+            return true;
+        }
+        if *fh == self.inspector_input.read(cx).focus_handle(cx)
+            && dock.is_panel_active_and_open(WorkspaceSection::Inspector.panel_id_name(), cx)
+        {
+            return true;
+        }
+        if *fh == self.ddl_editor.read(cx).focus_handle(cx)
+            && dock.is_panel_active_and_open(WorkspaceSection::Ddl.panel_id_name(), cx)
+        {
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn ensure_valid_workspace_focus(
+        &mut self,
+        preferred: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(prev) = preferred
+            && self.is_focus_handle_mounted_and_active(&prev, cx)
+        {
+            prev.focus(window);
+            return;
+        }
+        let dock = self.dock_area.read(cx);
+        if dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
+            && let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some(ed) = &tab.editor
+        {
+            ed.update(cx, |e, cx| e.focus(window, cx));
+            return;
+        }
+        if dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
+            && let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some(grid) = &tab.grid
+        {
+            grid.focus_handle(cx).focus(window);
+            return;
+        }
+        self.focus_handle.focus(window);
+    }
+
     pub(super) fn open_search_with_mode(
         &mut self,
         mode: SearchMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
-            self.previous_focus = window.focused(cx);
-        }
+        self.capture_previous_focus(window, cx);
+        self.context_menu = None;
+        self.color_picker = None;
+        self.show_console_info_popover = false;
         let was_open = self.show_search_everywhere;
         self.show_search_everywhere = true;
         self.search_mode = mode;
@@ -470,6 +560,9 @@ impl KoshWorkspace {
                 self.show_shortcuts_modal = !self.show_shortcuts_modal;
                 if self.show_shortcuts_modal {
                     self.focus_handle.focus(window);
+                } else {
+                    let prev = self.previous_focus.take();
+                    self.ensure_valid_workspace_focus(prev, window, cx);
                 }
             }
             SearchAction::ToggleDock(pl) => {
@@ -487,6 +580,7 @@ impl KoshWorkspace {
             }
             SearchAction::CheckUpdates => {
                 self.show_updates_modal = true;
+                self.focus_handle.focus(window);
                 self.trigger_update_check(false, window, cx);
             }
             SearchAction::OpenReleaseNotesModal => {
@@ -495,6 +589,18 @@ impl KoshWorkspace {
             SearchAction::OpenDiagnosticsPanel => {
                 self.tools_subtab = ToolsSubTab::Diagnostics;
                 self.reveal_section(WorkspaceSection::Tools, window, cx);
+            }
+        }
+        if !self.has_modal_open() {
+            let prev = self.previous_focus.take();
+            let cur_focused = window.focused(cx);
+            let search_fh = self.search_input.read(cx).focus_handle(cx);
+            if cur_focused.as_ref() == Some(&search_fh)
+                || cur_focused
+                    .as_ref()
+                    .is_none_or(|fh| !self.is_focus_handle_mounted_and_active(fh, cx))
+            {
+                self.ensure_valid_workspace_focus(prev, window, cx);
             }
         }
         cx.notify();
@@ -589,14 +695,10 @@ impl KoshWorkspace {
         self.recording_shortcut_id = None;
         self.cached_search_results = Vec::new();
         self.prune_idle_catalogs();
+        self.prune_idle_tabs(cx);
         super::persistence_helpers::trim_allocator_caches();
-        if let Some(prev) = self.previous_focus.take() {
-            prev.focus(window);
-        } else if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            tab.editor.update(cx, |ed, cx| ed.focus(window, cx));
-        } else {
-            self.focus_handle.focus(window);
-        }
+        let prev = self.previous_focus.take();
+        self.ensure_valid_workspace_focus(prev, window, cx);
         cx.notify();
     }
 
@@ -623,7 +725,10 @@ impl KoshWorkspace {
             return true;
         }
         if let Some(tab) = self.tabs.get(self.active_tab_idx)
-            && tab.editor.read(cx).focus_handle(cx).is_focused(window)
+            && tab
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.read(cx).focus_handle(cx).is_focused(window))
         {
             return true;
         }
@@ -652,12 +757,16 @@ impl KoshWorkspace {
             return;
         }
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-            if tab.editor.read(cx).focus_handle(cx).is_focused(window) {
-                tab.editor.update(cx, |ed, cx| ed.open_search(window, cx));
+            if let Some(ed_ent) = &tab.editor
+                && ed_ent.read(cx).focus_handle(cx).is_focused(window)
+            {
+                ed_ent.update(cx, |ed, cx| ed.open_search(window, cx));
                 return;
             }
-            if tab.grid.read(cx).focus_handle(cx).contains_focused(window, cx) {
-                tab.grid.update(cx, |g, cx| g.focus_filter(window, cx));
+            if let Some(grid_ent) = &tab.grid
+                && grid_ent.read(cx).focus_handle(cx).contains_focused(window, cx)
+            {
+                grid_ent.update(cx, |g, cx| g.focus_filter(window, cx));
                 return;
             }
         }
@@ -672,13 +781,19 @@ impl KoshWorkspace {
                 self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
             }
             WorkspaceSection::QueryEditor => {
-                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                    tab.editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+                if let Some(tab) = self.tabs.get(self.active_tab_idx)
+                    && let Some(ed_ent) = &tab.editor
+                {
+                    ed_ent.update(cx, |ed, cx| ed.open_search(window, cx));
                 }
             }
             WorkspaceSection::DataGrid => {
-                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                    tab.grid.update(cx, |g, cx| g.focus_filter(window, cx));
+                self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+                if let Some(tab) = self.tabs.get(self.active_tab_idx)
+                    && let Some(grid_ent) = &tab.grid
+                {
+                    grid_ent.update(cx, |g, cx| g.focus_filter(window, cx));
                 }
             }
             WorkspaceSection::Plan => {
@@ -714,9 +829,7 @@ impl KoshWorkspace {
     }
 
     pub(super) fn open_connection_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
-            self.previous_focus = window.focused(cx);
-        }
+        self.capture_previous_focus(window, cx);
         let modal = ConnectionModalState::new(window, cx);
         let uri_inp = modal.uri_input.clone();
         self.connection_modal = Some(modal);
@@ -725,9 +838,7 @@ impl KoshWorkspace {
     }
 
     pub(super) fn open_table_designer_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_modal_open() && self.context_menu.is_none() && self.color_picker.is_none() {
-            self.previous_focus = window.focused(cx);
-        }
+        self.capture_previous_focus(window, cx);
         let eng = self
             .tabs
             .get(self.active_tab_idx)
@@ -958,8 +1069,9 @@ impl KoshWorkspace {
             }
             if let Some(tab) = self.tabs.get(self.active_tab_idx)
                 && !self.any_text_input_focused(window, cx)
+                && let Some(grid) = &tab.grid
             {
-                tab.grid.update(cx, |g, cx| g.cancel_inline_edit(window, cx));
+                grid.update(cx, |g, cx| g.cancel_inline_edit(window, cx));
                 cx.notify();
                 cx.stop_propagation();
                 return;
@@ -969,8 +1081,9 @@ impl KoshWorkspace {
         if shortcut_matches(cx, "grid_undo", &ev.keystroke)
             && !self.any_text_input_focused(window, cx)
             && let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some(grid) = &tab.grid
         {
-            tab.grid.update(cx, |g, cx| g.undo_staged(cx));
+            grid.update(cx, |g, cx| g.undo_staged(cx));
             cx.stop_propagation();
             return;
         }
@@ -1114,17 +1227,22 @@ impl KoshWorkspace {
         }
         if shortcut_matches(cx, "focus_sql_editor", &ev.keystroke) {
             self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
-            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                tab.editor.update(cx, |ed, cx| ed.focus(window, cx));
+            self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+            if let Some(tab) = self.tabs.get(self.active_tab_idx)
+                && let Some(ed) = &tab.editor
+            {
+                ed.update(cx, |ed, cx| ed.focus(window, cx));
             }
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_data_grid", &ev.keystroke) {
             self.reveal_section(WorkspaceSection::DataGrid, window, cx);
-            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                tab.grid
-                    .update(cx, |g, inner_cx| g.focus_handle(inner_cx).focus(window));
+            self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
+            if let Some(tab) = self.tabs.get(self.active_tab_idx)
+                && let Some(grid) = &tab.grid
+            {
+                grid.update(cx, |g, inner_cx| g.focus_handle(inner_cx).focus(window));
             }
             cx.stop_propagation();
             return;
@@ -1218,7 +1336,11 @@ impl KoshWorkspace {
             } else {
                 self.show_shortcuts_modal = !self.show_shortcuts_modal;
                 if self.show_shortcuts_modal {
+                    self.capture_previous_focus(window, cx);
                     self.focus_handle.focus(window);
+                } else {
+                    let prev = self.previous_focus.take();
+                    self.ensure_valid_workspace_focus(prev, window, cx);
                 }
                 cx.notify();
             }

@@ -12,7 +12,7 @@ pub(crate) use hover_popover::*;
 
 use gpui::{
     App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, SharedString, Stateful,
-    StyleRefinement, Styled as _, Window, div, px, rems,
+    StyleRefinement, Styled as _, Window, div, rems,
 };
 
 use crate::{
@@ -63,7 +63,7 @@ pub(super) fn render_markdown(
                     StyleRefinement::default()
                         .bg(cx.theme().transparent)
                         .p_0()
-                        .text_size(px(11.)),
+                        .text_size(rems(0.82)),
                 ),
         )
         .selectable(true)

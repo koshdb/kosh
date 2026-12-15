@@ -470,13 +470,21 @@ impl RenderOnce for Button {
                 this.shadow_xs()
             })
             .when(!style.no_padding(), |this| {
-                if self.label.is_none() && self.children.is_empty() {
-                    // Icon Button
+                if self.label.is_none() && self.children.is_empty() && !self.dropdown_caret {
+                    // Pure Icon Button
                     match self.size {
                         Size::Size(px) => this.size(px),
                         Size::XSmall => this.size_5(),
                         Size::Small => this.size_6(),
                         Size::Large | Size::Medium => this.size_8(),
+                    }
+                } else if self.label.is_none() && self.children.is_empty() && self.dropdown_caret {
+                    // Compact Icon + Caret Dropdown Trigger (prevent icon overlap)
+                    match self.size {
+                        Size::Size(size) => this.h(size).px(size * 0.22),
+                        Size::XSmall => this.h_5().px_1(),
+                        Size::Small => this.h_6().px_1p5(),
+                        _ => this.h_8().px_2(),
                     }
                 } else {
                     // Normal Button
