@@ -3,7 +3,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, rems,
 };
 use ui_components::{
-    ActiveTheme as _, IconName, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
@@ -55,6 +55,7 @@ impl KoshWorkspace {
         let mono = cx.theme().mono_font_family.clone();
         let r_b = r_xs(cx);
         let btn_sz = adaptive_control_size(&self.prefs);
+        let insp_q = self.inspector_filter_input.read(cx).value().trim().to_ascii_lowercase();
 
         let editor_or_scopes = if !self.inspector_json_mode {
             div()
@@ -85,26 +86,32 @@ impl KoshWorkspace {
                         el.overflow_scrollbar()
                     }
                 })
-                .children(insp_lines.iter().enumerate().map(|(ix, line)| {
-                    let we = ws_ent.clone();
-                    render_fold_line_row_opts(
-                        line,
-                        ix,
-                        theme,
-                        mono.clone(),
-                        cx.theme().mono_font_size,
-                        r_b,
-                        wrap,
-                        move |sid, _, cx| {
-                            we.update(cx, |this, cx| {
-                                if !this.inspector_collapsed_scopes.insert(sid.clone()) {
-                                    this.inspector_collapsed_scopes.remove(&sid);
-                                }
-                                cx.notify();
-                            });
-                        },
-                    )
-                }))
+                .children(
+                    insp_lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| line.matches_filter(&insp_q))
+                        .map(|(ix, line)| {
+                            let we = ws_ent.clone();
+                            render_fold_line_row_opts(
+                                line,
+                                ix,
+                                theme,
+                                mono.clone(),
+                                cx.theme().mono_font_size,
+                                r_b,
+                                wrap,
+                                move |sid, _, cx| {
+                                    we.update(cx, |this, cx| {
+                                        if !this.inspector_collapsed_scopes.insert(sid.clone()) {
+                                            this.inspector_collapsed_scopes.remove(&sid);
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                        }),
+                )
                 .into_any_element()
         };
 
@@ -118,8 +125,10 @@ impl KoshWorkspace {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .px_2()
                     .py_1()
+                    .gap_1()
                     .border_b_1()
                     .border_color(theme.border)
                     .justify_between()
@@ -127,15 +136,14 @@ impl KoshWorkspace {
                     .child(
                         h_flex()
                             .flex_1()
-                            .min_w_0()
-                            .mr_2()
+                            .min_w(px(140.0))
                             .gap_1()
                             .items_center()
                             .overflow_hidden()
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(px(80.0))
                                     .text_size(rems(0.88))
                                     .truncate()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -149,6 +157,22 @@ impl KoshWorkspace {
                                         ),
                                         None => "Cell Inspector".to_string(),
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .max_w(px(170.0))
+                                    .min_w(px(95.0))
+                                    .child(
+                                        Input::new(&self.inspector_filter_input)
+                                            .with_size(btn_sz)
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(12.0))
+                                                    .text_color(theme.text_muted),
+                                            )
+                                            .cleanable(true),
+                                    ),
                             ),
                     )
                     .child(
@@ -156,6 +180,23 @@ impl KoshWorkspace {
                             .gap_0p5()
                             .flex_shrink_0()
                             .items_center()
+                            .child(
+                                Button::new("insp-find-btn")
+                                    .ghost()
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .icon(IconName::Search)
+                                    .tooltip("Find in cell value / inspector")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.inspector_json_mode {
+                                            this.inspector_filter_input
+                                                .update(cx, |inp, cx| inp.focus(window, cx));
+                                        } else {
+                                            this.inspector_input
+                                                .update(cx, |ed, cx| ed.open_search(window, cx));
+                                        }
+                                    })),
+                            )
                             .child(
                                 Button::new("insp-mode-raw")
                                     .with_size(btn_sz)

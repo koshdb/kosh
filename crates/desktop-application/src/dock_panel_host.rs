@@ -2,6 +2,7 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, Styled, WeakEntity, Window, div,
 };
+use ui_components::IconName;
 use ui_components::dock::{Panel, PanelControl, PanelEvent};
 
 use crate::workspace::KoshWorkspace;
@@ -64,6 +65,36 @@ impl WorkspaceSection {
             Self::Ddl => "DDL & Routines",
             Self::Customize => "UI & Theme Studio",
             Self::Tools => "Tools & Rhai",
+        }
+    }
+
+    pub const fn all_sections() -> &'static [WorkspaceSection] {
+        &[
+            Self::Explorer,
+            Self::QueryEditor,
+            Self::DataGrid,
+            Self::Plan,
+            Self::SqlDiff,
+            Self::History,
+            Self::Inspector,
+            Self::Ddl,
+            Self::Customize,
+            Self::Tools,
+        ]
+    }
+
+    pub const fn icon(self) -> IconName {
+        match self {
+            Self::Explorer => IconName::FolderOpen,
+            Self::QueryEditor => IconName::SquareTerminal,
+            Self::DataGrid => IconName::Table2,
+            Self::Plan => IconName::Layers,
+            Self::SqlDiff => IconName::Replace,
+            Self::History => IconName::Clock,
+            Self::Inspector => IconName::Inspector,
+            Self::Ddl => IconName::BookOpen,
+            Self::Customize => IconName::Palette,
+            Self::Tools => IconName::Settings2,
         }
     }
 }

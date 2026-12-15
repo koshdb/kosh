@@ -220,8 +220,8 @@ impl InputState {
 
 impl SearchPanel {
     pub fn new(editor: Entity<InputState>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let search_input = cx.new(|cx| InputState::new(window, cx));
-        let replace_input = cx.new(|cx| InputState::new(window, cx));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in text..."));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with..."));
 
         cx.new(|cx| {
             let _subscriptions =
@@ -414,6 +414,12 @@ impl Render for SearchPanel {
         }
 
         let has_matches = self.matcher.len() > 0;
+        let panel_size = self.editor.read(cx).size;
+        let btn_sz = match panel_size {
+            crate::Size::Large => crate::Size::Medium,
+            crate::Size::Medium => crate::Size::Small,
+            _ => crate::Size::XSmall,
+        };
 
         v_flex()
             .id("search-panel")
@@ -427,39 +433,45 @@ impl Render for SearchPanel {
             .on_action(cx.listener(Self::on_action_root_tab))
             .font_family(cx.theme().font_family.clone())
             .items_center()
-            .py_2()
-            .px_3()
+            .py_1p5()
+            .px_2p5()
             .w_full()
             .gap_1()
             .bg(cx.theme().popover)
+            .text_color(cx.theme().foreground)
             .border_b_1()
             .rounded(cx.theme().radius.half())
             .border_color(cx.theme().border)
             .child(
                 h_flex()
                     .w_full()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .items_center()
                     .child(
                         div()
                             .flex_1()
+                            .min_w(gpui::px(120.0))
                             .gap_1()
                             .child(
                                 Input::new(&self.search_input)
+                                    .cleanable(true)
                                     .focus_bordered(false)
                                     .suffix(
                                         Button::new("case-insensitive")
                                             .selected(!self.case_insensitive)
-                                            .xsmall()
+                                            .with_size(btn_sz)
                                             .compact()
                                             .ghost()
                                             .icon(IconName::CaseSensitive)
+                                            .tooltip("Match Case")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.case_insensitive = !this.case_insensitive;
                                                 this.update_search_query(cx);
                                                 cx.notify();
                                             })),
                                     )
-                                    .small()
+                                    .with_size(panel_size)
                                     .w_full()
                                     .shadow_none(),
                             )
@@ -481,9 +493,11 @@ impl Render for SearchPanel {
                     )
                     .child(
                         Button::new("replace-mode")
-                            .xsmall()
+                            .with_size(btn_sz)
+                            .compact()
                             .ghost()
                             .icon(IconName::Replace)
+                            .tooltip("Toggle Replace")
                             .selected(self.replace_mode)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.replace_mode = !this.replace_mode;
@@ -497,9 +511,11 @@ impl Render for SearchPanel {
                     )
                     .child(
                         Button::new("prev")
-                            .xsmall()
+                            .with_size(btn_sz)
+                            .compact()
                             .ghost()
                             .icon(IconName::ChevronLeft)
+                            .tooltip("Previous Match")
                             .disabled(!has_matches)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prev(window, cx);
@@ -507,9 +523,11 @@ impl Render for SearchPanel {
                     )
                     .child(
                         Button::new("next")
-                            .xsmall()
+                            .with_size(btn_sz)
+                            .compact()
                             .ghost()
                             .icon(IconName::ChevronRight)
+                            .tooltip("Next Match")
                             .disabled(!has_matches)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.next(window, cx);
@@ -521,14 +539,15 @@ impl Render for SearchPanel {
                                 this.text_color(cx.theme().muted_foreground)
                             })
                             .text_left()
-                            .min_w_16(),
+                            .px_1(),
                     )
-                    .child(div().w_7())
                     .child(
                         Button::new("close")
-                            .xsmall()
+                            .with_size(btn_sz)
+                            .compact()
                             .ghost()
                             .icon(IconName::Close)
+                            .tooltip("Close Find Bar (Esc)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_action_escape(&Escape, window, cx);
                             })),
@@ -538,17 +557,22 @@ impl Render for SearchPanel {
                 this.child(
                     h_flex()
                         .w_full()
-                        .gap_2()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .items_center()
                         .child(
                             Input::new(&self.replace_input)
+                                .cleanable(true)
                                 .focus_bordered(false)
-                                .small()
-                                .w(self.input_width)
+                                .with_size(panel_size)
+                                .flex_1()
+                                .min_w(gpui::px(120.0))
                                 .shadow_none(),
                         )
                         .child(
                             Button::new("replace-one")
-                                .small()
+                                .with_size(btn_sz)
+                                .compact()
                                 .label(t!("Input.Replace"))
                                 .disabled(!has_matches)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -557,7 +581,8 @@ impl Render for SearchPanel {
                         )
                         .child(
                             Button::new("replace-all")
-                                .small()
+                                .with_size(btn_sz)
+                                .compact()
                                 .label(t!("Input.Replace All"))
                                 .disabled(!has_matches)
                                 .on_click(cx.listener(|this, _, window, cx| {

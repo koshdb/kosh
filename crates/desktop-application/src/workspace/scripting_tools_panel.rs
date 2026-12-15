@@ -7,7 +7,7 @@ use gpui::{
 use std::path::PathBuf;
 use std::time::Duration;
 use ui_components::{
-    ActiveTheme as _, IconName, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
@@ -46,6 +46,12 @@ impl KoshWorkspace {
         let ext_dir = self.extensions.extensions_dir().display().to_string();
         let btn_sz = adaptive_control_size(&self.prefs);
         let in_sz = adaptive_input_size(&self.prefs);
+        let tools_q = self
+            .tools_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
 
         v_flex()
             .size_full()
@@ -59,24 +65,79 @@ impl KoshWorkspace {
                     .flex_wrap()
                     .p_1p5()
                     .gap_1()
+                    .justify_between()
+                    .items_center()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(self.subtab_button("tt-micro", "DB Micro-Tools", self.tools_subtab == ToolsSubTab::MicroTools, cx.listener(|this, _, _, cx| {
-                        this.tools_subtab = ToolsSubTab::MicroTools;
-                        cx.notify();
-                    })))
-                    .child(self.subtab_button("tt-rhai", "Extensions & Rhai", self.tools_subtab == ToolsSubTab::RhaiExtensions, cx.listener(|this, _, _, cx| {
-                        this.tools_subtab = ToolsSubTab::RhaiExtensions;
-                        cx.notify();
-                    })))
-                    .child(self.subtab_button("tt-diag", "Diagnostics", self.tools_subtab == ToolsSubTab::Diagnostics, cx.listener(|this, _, _, cx| {
-                        this.tools_subtab = ToolsSubTab::Diagnostics;
-                        cx.notify();
-                    }))),
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .items_center()
+                            .child(self.subtab_button("tt-micro", "DB Micro-Tools", self.tools_subtab == ToolsSubTab::MicroTools, cx.listener(|this, _, _, cx| {
+                                this.tools_subtab = ToolsSubTab::MicroTools;
+                                cx.notify();
+                            })))
+                            .child(self.subtab_button("tt-rhai", "Extensions & Rhai", self.tools_subtab == ToolsSubTab::RhaiExtensions, cx.listener(|this, _, _, cx| {
+                                this.tools_subtab = ToolsSubTab::RhaiExtensions;
+                                cx.notify();
+                            })))
+                            .child(self.subtab_button("tt-diag", "Diagnostics", self.tools_subtab == ToolsSubTab::Diagnostics, cx.listener(|this, _, _, cx| {
+                                this.tools_subtab = ToolsSubTab::Diagnostics;
+                                cx.notify();
+                            }))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(px(180.0))
+                                    .min_w(px(110.0))
+                                    .child(
+                                        Input::new(&self.tools_filter_input)
+                                            .with_size(btn_sz)
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(12.0))
+                                                    .text_color(theme.text_muted),
+                                            )
+                                            .cleanable(true),
+                                    ),
+                            )
+                            .when(self.tools_subtab == ToolsSubTab::MicroTools, |h| {
+                                h.child(
+                                    Button::new("tools-find-in-payload")
+                                        .ghost()
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Search)
+                                        .tooltip("Find inside formatter payload")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.tool_input
+                                                .update(cx, |ed, cx| ed.open_search(window, cx));
+                                        })),
+                                )
+                            }),
+                    ),
             )
             .child(match self.tools_subtab {
                 ToolsSubTab::MicroTools => {
                     let formatted_text = self.tool_input.read(cx).value().to_string();
+                    let filtered_preview = if tools_q.is_empty() {
+                        formatted_text.clone()
+                    } else {
+                        let m: Vec<&str> = formatted_text
+                            .lines()
+                            .filter(|l| ui_components::command_palette::fuzzy_matches(&tools_q, l))
+                            .collect();
+                        if m.is_empty() {
+                            format!("// No lines matching '{}'", tools_q)
+                        } else {
+                            m.join("\n")
+                        }
+                    };
                     let status_note = if self.tool_output.is_empty() {
                         format!("Format Mode: {}", self.tool_format_badge)
                     } else {
@@ -88,7 +149,7 @@ impl KoshWorkspace {
                         format!(
                             "**{}**\n\n```\n{}\n```",
                             status_note,
-                            formatted_text
+                            filtered_preview
                         )
                     };
                     let input_pane = div()
@@ -376,7 +437,24 @@ impl KoshWorkspace {
                             )
                             .child(div().text_xs().text_color(theme.text_muted).child("Drop an extension.toml + init.rhai folder or paste https://github.com/owner/repo.")),
                     )
-                    .children(exts.into_iter().map(|ext| {
+                    .children(
+                        exts.into_iter()
+                            .filter(|ext| {
+                                tools_q.is_empty()
+                                    || ui_components::command_palette::fuzzy_matches(
+                                        &tools_q,
+                                        &ext.manifest.name,
+                                    )
+                                    || ui_components::command_palette::fuzzy_matches(
+                                        &tools_q,
+                                        &ext.manifest.description,
+                                    )
+                                    || ui_components::command_palette::fuzzy_matches(
+                                        &tools_q,
+                                        &ext.manifest.id,
+                                    )
+                            })
+                            .map(|ext| {
                         let id = ext.manifest.id.clone();
                         let id_rm = id.clone();
                         let enabled = ext.manifest.enabled;
@@ -856,6 +934,29 @@ impl KoshWorkspace {
         let crashes = self.diagnostics.list_crash_reports();
         let diag_dir = self.diagnostics.root_dir().display().to_string();
         let btn_sz = adaptive_control_size(&self.prefs);
+        let tools_q = self
+            .tools_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
+        let filtered_crashes: Vec<_> = crashes
+            .into_iter()
+            .filter(|rep| {
+                tools_q.is_empty()
+                    || ui_components::command_palette::fuzzy_matches(&tools_q, &rep.message)
+                    || ui_components::command_palette::fuzzy_matches(&tools_q, &rep.panic_location)
+            })
+            .collect();
+        let filtered_events: Vec<_> = events
+            .into_iter()
+            .filter(|ev| {
+                tools_q.is_empty()
+                    || ui_components::command_palette::fuzzy_matches(&tools_q, &ev.summary)
+                    || ui_components::command_palette::fuzzy_matches(&tools_q, &ev.category)
+                    || ui_components::command_palette::fuzzy_matches(&tools_q, ev.severity.badge())
+            })
+            .collect();
 
         v_flex()
             .id("diag-scroll")
@@ -936,7 +1037,8 @@ impl KoshWorkspace {
                     .text_color(theme.text_muted)
                     .child(format!("Logs: {diag_dir}")),
             )
-            .when(!crashes.is_empty(), |col| {
+            .when(!filtered_crashes.is_empty(), |col| {
+                let crash_cnt = filtered_crashes.len();
                 col.child(
                     div()
                         .px_2()
@@ -946,9 +1048,9 @@ impl KoshWorkspace {
                         .text_xs()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.danger)
-                        .child(format!("SAVED CRASH REPORTS ({})", crashes.len())),
+                        .child(format!("SAVED CRASH REPORTS ({crash_cnt})")),
                 )
-                .children(crashes.into_iter().take(6).enumerate().map(|(ix, rep)| {
+                .children(filtered_crashes.into_iter().take(6).enumerate().map(|(ix, rep)| {
                     let rep_open = rep.clone();
                     h_flex()
                         .id(("diag-crash-row", ix))
@@ -1003,7 +1105,7 @@ impl KoshWorkspace {
                     .text_color(theme.text_secondary)
                     .child("RECENT SESSION EVENTS & ERRORS"),
             )
-            .children(events.into_iter().take(40).enumerate().map(|(ev_ix, ev)| {
+            .children(filtered_events.into_iter().take(40).enumerate().map(|(ev_ix, ev)| {
                 let sev_col = match ev.severity {
                     DiagnosticSeverity::Panic | DiagnosticSeverity::Error => theme.danger,
                     DiagnosticSeverity::Warn => theme.warning,

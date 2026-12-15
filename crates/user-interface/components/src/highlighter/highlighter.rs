@@ -12,7 +12,7 @@ use std::{
 };
 use sum_tree::Bias;
 use tree_sitter::{
-    InputEdit, Node, Parser, Point, Query, QueryCursor, QueryMatch, StreamingIterator, Tree,
+    InputEdit, Node, Parser, Query, QueryCursor, QueryMatch, StreamingIterator, Tree,
 };
 
 #[derive(Debug)]
@@ -351,37 +351,64 @@ impl SyntaxHighlighter {
     ///
     /// Uses incremental parsing by `edit` to efficiently update the highlighter's state.
     pub fn update(&mut self, edit: Option<InputEdit>, text: &Rope) {
-        if self.text.eq(text) {
+        if self.text.eq(text) && self.tree.is_some() {
             return;
         }
 
-        let edit = edit.unwrap_or(InputEdit {
-            start_byte: 0,
-            old_end_byte: 0,
-            new_end_byte: text.len(),
-            start_position: Point::new(0, 0),
-            old_end_position: Point::new(0, 0),
-            new_end_position: Point::new(0, 0),
-        });
+        const INCREMENTAL_THRESHOLD_BYTES: usize = 64 * 1024;
+        let can_use_incremental = edit.is_some()
+            && self.tree.is_some()
+            && self.text.len() > INCREMENTAL_THRESHOLD_BYTES
+            && edit.as_ref().is_some_and(|e| {
+                e.start_byte <= e.old_end_byte && e.old_end_byte <= self.text.len()
+            });
 
-        let mut old_tree = self
-            .tree
-            .take()
-            .unwrap_or(self.parser.parse("", None).unwrap());
-        old_tree.edit(&edit);
-
-        let new_tree = self.parser.parse_with_options(
-            &mut move |offset, _| {
-                if offset >= text.len() {
-                    ""
-                } else {
-                    let (chunk, chunk_byte_ix) = text.chunk(offset);
-                    &chunk[offset - chunk_byte_ix..]
-                }
-            },
-            Some(&old_tree),
-            None,
-        );
+        let new_tree = if can_use_incremental {
+            let mut old_tree = self.tree.take().expect("checked is_some");
+            if let Some(edit) = edit {
+                old_tree.edit(&edit);
+            }
+            self.parser
+                .parse_with_options(
+                    &mut move |offset, _| {
+                        if offset >= text.len() {
+                            ""
+                        } else {
+                            let (chunk, chunk_byte_ix) = text.chunk(offset);
+                            &chunk[offset - chunk_byte_ix..]
+                        }
+                    },
+                    Some(&old_tree),
+                    None,
+                )
+                .or_else(|| {
+                    self.parser.parse_with_options(
+                        &mut move |offset, _| {
+                            if offset >= text.len() {
+                                ""
+                            } else {
+                                let (chunk, chunk_byte_ix) = text.chunk(offset);
+                                &chunk[offset - chunk_byte_ix..]
+                            }
+                        },
+                        None,
+                        None,
+                    )
+                })
+        } else {
+            self.parser.parse_with_options(
+                &mut move |offset, _| {
+                    if offset >= text.len() {
+                        ""
+                    } else {
+                        let (chunk, chunk_byte_ix) = text.chunk(offset);
+                        &chunk[offset - chunk_byte_ix..]
+                    }
+                },
+                None,
+                None,
+            )
+        };
 
         let Some(new_tree) = new_tree else {
             return;
@@ -795,6 +822,160 @@ fn classify_sql_literal(text: &Rope, start: usize, end: usize) -> SharedString {
     }
 }
 
+fn sql_fallback_token_tag(text: &Rope, start: usize, end: usize, in_error: bool) -> Option<SharedString> {
+    if start >= end || end > text.len() {
+        return None;
+    }
+    let slice = text.slice(start..end).to_string();
+    let trimmed = slice.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('\'') {
+        return Some(SharedString::new_static("string"));
+    }
+    if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
+        return Some(SharedString::new_static("boolean"));
+    }
+    if trimmed.eq_ignore_ascii_case("and")
+        || trimmed.eq_ignore_ascii_case("or")
+        || trimmed.eq_ignore_ascii_case("not")
+        || trimmed.eq_ignore_ascii_case("in")
+        || trimmed.eq_ignore_ascii_case("is")
+        || trimmed.eq_ignore_ascii_case("like")
+        || trimmed.eq_ignore_ascii_case("ilike")
+        || trimmed.eq_ignore_ascii_case("between")
+        || trimmed.eq_ignore_ascii_case("union")
+        || trimmed.eq_ignore_ascii_case("except")
+        || trimmed.eq_ignore_ascii_case("intersect")
+    {
+        return Some(SharedString::new_static("keyword.operator"));
+    }
+    if trimmed.eq_ignore_ascii_case("case")
+        || trimmed.eq_ignore_ascii_case("when")
+        || trimmed.eq_ignore_ascii_case("then")
+        || trimmed.eq_ignore_ascii_case("else")
+        || trimmed.eq_ignore_ascii_case("end")
+    {
+        return Some(SharedString::new_static("conditional"));
+    }
+    if trimmed.eq_ignore_ascii_case("null")
+        || trimmed.eq_ignore_ascii_case("int")
+        || trimmed.eq_ignore_ascii_case("integer")
+        || trimmed.eq_ignore_ascii_case("bigint")
+        || trimmed.eq_ignore_ascii_case("smallint")
+        || trimmed.eq_ignore_ascii_case("varchar")
+        || trimmed.eq_ignore_ascii_case("text")
+        || trimmed.eq_ignore_ascii_case("boolean")
+        || trimmed.eq_ignore_ascii_case("uuid")
+        || trimmed.eq_ignore_ascii_case("json")
+        || trimmed.eq_ignore_ascii_case("jsonb")
+        || trimmed.eq_ignore_ascii_case("timestamp")
+        || trimmed.eq_ignore_ascii_case("timestamptz")
+        || trimmed.eq_ignore_ascii_case("date")
+        || trimmed.eq_ignore_ascii_case("numeric")
+        || trimmed.eq_ignore_ascii_case("decimal")
+        || trimmed.eq_ignore_ascii_case("float")
+        || trimmed.eq_ignore_ascii_case("double")
+        || trimmed.eq_ignore_ascii_case("geometry")
+        || trimmed.eq_ignore_ascii_case("geography")
+    {
+        return Some(SharedString::new_static("type.builtin"));
+    }
+    if matches!(
+        trimmed.to_ascii_uppercase().as_str(),
+        "SELECT"
+            | "FROM"
+            | "WHERE"
+            | "JOIN"
+            | "INNER"
+            | "LEFT"
+            | "RIGHT"
+            | "FULL"
+            | "OUTER"
+            | "CROSS"
+            | "ON"
+            | "AS"
+            | "GROUP"
+            | "BY"
+            | "ORDER"
+            | "HAVING"
+            | "LIMIT"
+            | "OFFSET"
+            | "FETCH"
+            | "FIRST"
+            | "NEXT"
+            | "ROWS"
+            | "ONLY"
+            | "INSERT"
+            | "INTO"
+            | "VALUES"
+            | "UPDATE"
+            | "SET"
+            | "DELETE"
+            | "CREATE"
+            | "ALTER"
+            | "DROP"
+            | "TABLE"
+            | "VIEW"
+            | "INDEX"
+            | "DATABASE"
+            | "SCHEMA"
+            | "DISTINCT"
+            | "ALL"
+            | "EXISTS"
+            | "WITH"
+            | "RETURNING"
+            | "EXPLAIN"
+            | "ANALYZE"
+            | "BEGIN"
+            | "COMMIT"
+            | "ROLLBACK"
+            | "PRIMARY"
+            | "KEY"
+            | "FOREIGN"
+            | "REFERENCES"
+            | "DEFAULT"
+            | "ASC"
+            | "DESC"
+            | "NULLS"
+            | "LAST"
+            | "CAST"
+            | "USE"
+            | "SHOW"
+            | "PRAGMA"
+    ) {
+        return Some(SharedString::new_static("keyword"));
+    }
+    if in_error {
+        let mut chars = trimmed.chars().peekable();
+        if matches!(chars.peek(), Some('+' | '-')) {
+            chars.next();
+        }
+        let mut saw_digit = false;
+        let mut saw_dot = false;
+        let mut valid_num = true;
+        for ch in chars {
+            if ch.is_ascii_digit() {
+                saw_digit = true;
+            } else if ch == '.' && !saw_dot {
+                saw_dot = true;
+            } else {
+                valid_num = false;
+                break;
+            }
+        }
+        if valid_num && saw_digit {
+            return Some(if saw_dot {
+                SharedString::new_static("float")
+            } else {
+                SharedString::new_static("number")
+            });
+        }
+    }
+    None
+}
+
 fn collect_sql_ast_highlights(
     root: Node,
     text: &Rope,
@@ -830,15 +1011,18 @@ fn collect_sql_ast_highlights(
                     SharedString::new_static("parameter"),
                 ));
             } else if node.child_count() == 0 {
+                let mut parent = node.parent();
+                let in_error = node.is_error()
+                    || parent.as_ref().is_some_and(|p| p.is_error() || p.kind() == "ERROR");
+                let parent_kind = parent.as_ref().map(|p| p.kind());
                 let tag: Option<SharedString> = if kind.starts_with("keyword_") {
                     Some(sql_keyword_highlight_name(kind))
                 } else if kind == "identifier" {
                     let field = cursor.field_name();
-                    let parent = node.parent();
-                    let parent_kind = parent.as_ref().map(|p| p.kind());
                     match (parent_kind, field) {
                         (Some("object_reference"), Some("name")) => {
                             let is_call = parent
+                                .take()
                                 .and_then(|p| p.parent())
                                 .is_some_and(|gp| gp.kind() == "invocation");
                             Some(if is_call {
@@ -857,7 +1041,7 @@ fn collect_sql_ast_highlights(
                         (Some("named_argument"), Some("name")) => {
                             Some(SharedString::new_static("parameter"))
                         }
-                        _ => None,
+                        _ => sql_fallback_token_tag(text, start, end, in_error),
                     }
                 } else {
                     match kind {
@@ -868,7 +1052,7 @@ fn collect_sql_ast_highlights(
                         }
                         "(" | ")" => Some(SharedString::new_static("punctuation.bracket")),
                         ";" | "," | "." => Some(SharedString::new_static("punctuation.delimiter")),
-                        _ => None,
+                        _ => sql_fallback_token_tag(text, start, end, in_error),
                     }
                 };
                 if let Some(name) = tag {
@@ -1107,5 +1291,20 @@ mod tests {
         assert!(has("AND", "keyword.operator"));
         assert!(has("18", "number"));
         assert!(has("-- ok", "comment"));
+
+        // Incomplete SQL inside a Tree-sitter ERROR subtree must still keep keyword/literal colors.
+        let partial_sql = "SELECT id FROM users WHERE status = 'pending";
+        let partial_rope = Rope::from_str(partial_sql);
+        hl.update(None, &partial_rope);
+        let partial_items = hl.match_styles(0..partial_sql.len());
+        let partial_has = |needle: &str, expected_tag: &str| {
+            let offset = partial_sql.find(needle).unwrap();
+            partial_items.iter().any(|it| {
+                it.range.start <= offset && it.range.end >= offset + needle.len() && it.name.as_ref() == expected_tag
+            })
+        };
+        assert!(partial_has("SELECT", "keyword"));
+        assert!(partial_has("FROM", "keyword"));
+        assert!(partial_has("WHERE", "keyword"));
     }
 }

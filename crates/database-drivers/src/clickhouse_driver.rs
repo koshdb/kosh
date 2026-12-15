@@ -345,6 +345,18 @@ impl DatabaseSession for ClickHouseSession {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult> {
+        self.fetch_table_page_where(schema, table, None, offset, limit)
+            .await
+    }
+
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
         let active_db = self.database.read().clone();
         let db = schema.unwrap_or(&active_db).to_string();
         if let Some(s) = schema
@@ -352,9 +364,15 @@ impl DatabaseSession for ClickHouseSession {
         {
             self.set_active_database(s).await?;
         }
-        let target = self.engine.quote_table_ref(Some(&db), table);
-        let sql = format!("SELECT * FROM {target} LIMIT {limit} OFFSET {offset}");
-        let mut res = self.execute(&sql, limit).await?;
+        let sql = crate::session_manager::format_sql_table_page_query(
+            &self.engine,
+            Some(&db),
+            table,
+            where_clause,
+            offset,
+            limit,
+        );
+        let mut res = self.execute(&sql, limit.max(1)).await?;
         res.page_offset = offset;
         res.source_table = Some(TableRef::new(Some(db), table));
         Ok(res)

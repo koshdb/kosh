@@ -6,7 +6,7 @@ use gpui::{
 };
 use database_domain::format_sql_pretty;
 use ui_components::{
-    ActiveTheme as _, IconName, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
@@ -32,6 +32,22 @@ use super::state::*;
 
 use super::KoshWorkspace;
 
+fn filter_lines_locally(text: &str, raw_needle: &str) -> String {
+    let needle = raw_needle.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return text.to_string();
+    }
+    let matched: Vec<&str> = text
+        .lines()
+        .filter(|line| ui_components::command_palette::fuzzy_matches(&needle, line))
+        .collect();
+    if matched.is_empty() {
+        format!("-- No lines matching '{}'", raw_needle.trim())
+    } else {
+        matched.join("\n")
+    }
+}
+
 impl KoshWorkspace {
     pub fn render_dock_section(
         &mut self,
@@ -52,11 +68,12 @@ impl KoshWorkspace {
             }
             WorkspaceSection::Plan => {
                 let btn_sz = adaptive_control_size(&self.prefs);
+                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
                 let has_plan = self
                     .tabs
                     .get(self.active_tab_idx)
                     .is_some_and(|t| !t.explain_text.trim().is_empty());
-                let plan_txt = self
+                let raw_plan = self
                     .tabs
                     .get(self.active_tab_idx)
                     .map(|t| t.explain_text.clone())
@@ -65,6 +82,8 @@ impl KoshWorkspace {
                         "Click 'Explain' in the SQL Console toolbar or 'Run Explain' above to view the execution plan."
                             .to_string()
                     });
+                let plan_filter_q = self.plan_filter_input.read(cx).value().to_string();
+                let plan_txt = filter_lines_locally(&raw_plan, &plan_filter_q);
                 let plan_copy = plan_txt.clone();
                 let plan_md = format!("```text\n{}\n```", plan_txt);
                 v_flex()
@@ -76,23 +95,49 @@ impl KoshWorkspace {
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .px_2()
                             .py_1()
+                            .gap_1p5()
                             .border_b_1()
                             .border_color(theme.border)
                             .bg(gpui::transparent_black())
                             .justify_between()
                             .items_center()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_secondary)
-                                    .child(if has_plan {
-                                        "Execution Plan"
-                                    } else {
-                                        "Execution Plan (Not run)"
-                                    }),
+                                h_flex()
+                                    .flex_1()
+                                    .min_w(px(140.0))
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_secondary)
+                                            .child(if has_plan {
+                                                "Execution Plan"
+                                            } else {
+                                                "Execution Plan (Not run)"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .max_w(px(220.0))
+                                            .min_w(px(110.0))
+                                            .child(
+                                                Input::new(&self.plan_filter_input)
+                                                    .with_size(btn_sz)
+                                                    .prefix(
+                                                        Icon::new(IconName::Search)
+                                                            .size(px(12.0))
+                                                            .text_color(theme.text_muted),
+                                                    )
+                                                    .cleanable(true),
+                                            ),
+                                    ),
                             )
                             .child(
                                 h_flex()
@@ -100,8 +145,11 @@ impl KoshWorkspace {
                                     .items_center()
                                     .child(
                                         Button::new("plan-wrap-btn")
+                                            .compact()
                                             .with_size(btn_sz)
-                                            .label("Wrap")
+                                            .icon(IconName::File)
+                                            .when(show_btn_text, |b| b.label("Wrap"))
+                                            .tooltip("Toggle soft line wrapping")
                                             .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.wrap_fold_lines = !this.wrap_fold_lines;
@@ -111,8 +159,11 @@ impl KoshWorkspace {
                                     .child(
                                         Button::new("plan-run-btn")
                                             .ghost()
+                                            .compact()
                                             .with_size(btn_sz)
-                                            .label("Run Explain")
+                                            .icon(IconName::Play)
+                                            .when(show_btn_text, |b| b.label("Explain"))
+                                            .tooltip("Run EXPLAIN on active query")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.explain_active_query(window, cx);
                                             })),
@@ -121,8 +172,11 @@ impl KoshWorkspace {
                                         bar.child(
                                             Button::new("plan-copy-btn")
                                                 .ghost()
+                                                .compact()
                                                 .with_size(btn_sz)
-                                                .label("Copy Plan")
+                                                .icon(IconName::Copy)
+                                                .when(show_btn_text, |b| b.label("Copy"))
+                                                .tooltip("Copy execution plan")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.write_to_clipboard(
                                                         gpui::ClipboardItem::new_string(
@@ -161,6 +215,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::SqlDiff => {
                 let btn_sz = adaptive_control_size(&self.prefs);
+                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
                 let (stmts, diff_err, staged_count, target_tbl) =
                     match self.tabs.get(self.active_tab_idx) {
                         Some(t) => {
@@ -174,7 +229,7 @@ impl KoshWorkspace {
                         }
                         None => (Vec::new(), None, 0, None),
                     };
-                let txt = if !stmts.is_empty() {
+                let raw_txt = if !stmts.is_empty() {
                     stmts.join("\n")
                 } else if let Some(err) = diff_err.filter(|_| staged_count > 0) {
                     format!(
@@ -184,75 +239,114 @@ impl KoshWorkspace {
                     "-- No pending grid mutations.\n-- Double-click any cell (or press Enter / Edit) to modify cells and preview SQL here."
                         .to_string()
                 };
+                let diff_q = self.diff_filter_input.read(cx).value().to_string();
+                let txt = filter_lines_locally(&raw_txt, &diff_q);
                 let diff_md = format!("```sql\n{}\n```", txt);
                 let active_grid = self.tabs.get(self.active_tab_idx).map(|t| t.grid.clone());
+                let stmts_exec = stmts.clone();
+                let txt_copy = txt.clone();
+                let tbl_suffix = target_tbl
+                    .as_ref()
+                    .map(|n| format!(" · {n}"))
+                    .unwrap_or_default();
                 v_flex()
                     .size_full()
                     .rounded_bl(cx.theme().panel_radius)
                     .rounded_br(cx.theme().panel_radius)
                     .bg(gpui::transparent_black())
                     .overflow_hidden()
-                    .when(!stmts.is_empty() || staged_count > 0, |col| {
-                        let stmts_exec = stmts.clone();
-                        let txt_copy = txt.clone();
-                        let grid_discard = active_grid.clone();
-                        let tbl_suffix = target_tbl
-                            .as_ref()
-                            .map(|n| format!(" · {n}"))
-                            .unwrap_or_default();
-                        col.child(
-                            h_flex()
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .bg(gpui::transparent_black())
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(theme.warning)
-                                        .child(if !stmts.is_empty() {
-                                            format!(
-                                                "{} pending SQL statement(s){tbl_suffix}",
-                                                stmts.len()
-                                            )
-                                        } else {
-                                            format!("{staged_count} pending cell edit(s){tbl_suffix}")
-                                        }),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .items_center()
-                                        .when(!stmts.is_empty(), |bar| {
-                                            bar.child(
-                                                Button::new("diff-copy-btn")
-                                                    .ghost()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .px_2()
+                            .py_1()
+                            .gap_1p5()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .bg(gpui::transparent_black())
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w(px(140.0))
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(if staged_count > 0 {
+                                                theme.warning
+                                            } else {
+                                                theme.text_secondary
+                                            })
+                                            .child(if !stmts.is_empty() {
+                                                format!(
+                                                    "{} pending statement(s){tbl_suffix}",
+                                                    stmts.len()
+                                                )
+                                            } else if staged_count > 0 {
+                                                format!("{staged_count} staged edit(s){tbl_suffix}")
+                                            } else {
+                                                "Staged SQL Diff".to_string()
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .max_w(px(220.0))
+                                            .min_w(px(110.0))
+                                            .child(
+                                                Input::new(&self.diff_filter_input)
                                                     .with_size(btn_sz)
-                                                    .label("Copy SQL")
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            gpui::ClipboardItem::new_string(
-                                                                txt_copy.clone(),
-                                                            ),
-                                                        );
-                                                        this.status_notice =
-                                                            "Copied SQL Diff statements."
-                                                                .to_string();
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                        })
-                                        .when_some(grid_discard, |bar, g| {
+                                                    .prefix(
+                                                        Icon::new(IconName::Search)
+                                                            .size(px(12.0))
+                                                            .text_color(theme.text_muted),
+                                                    )
+                                                    .cleanable(true),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .items_center()
+                                    .when(!stmts.is_empty(), |bar| {
+                                        bar.child(
+                                            Button::new("diff-copy-btn")
+                                                .ghost()
+                                                .compact()
+                                                .with_size(btn_sz)
+                                                .icon(IconName::Copy)
+                                                .when(show_btn_text, |b| b.label("Copy"))
+                                                .tooltip("Copy generated SQL diff")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        gpui::ClipboardItem::new_string(
+                                                            txt_copy.clone(),
+                                                        ),
+                                                    );
+                                                    this.status_notice =
+                                                        "Copied SQL Diff statements."
+                                                            .to_string();
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
+                                    .when(staged_count > 0, |bar| {
+                                        bar.when_some(active_grid, |bar, g| {
                                             bar.child(
                                                 Button::new("diff-discard-btn")
                                                     .ghost()
+                                                    .compact()
                                                     .with_size(btn_sz)
-                                                    .label("Discard")
+                                                    .icon(IconName::Close)
+                                                    .when(show_btn_text, |b| b.label("Discard"))
+                                                    .tooltip("Discard staged edits")
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         g.update(cx, |grid, cx| {
                                                             grid.discard_staged(cx);
@@ -268,8 +362,15 @@ impl KoshWorkspace {
                                             bar.child(
                                                 Button::new("diff-commit-btn")
                                                     .primary()
+                                                    .compact()
                                                     .with_size(btn_sz)
-                                                    .label("Commit Transaction")
+                                                    .icon(IconName::Check)
+                                                    .label(if show_btn_text {
+                                                        "Commit"
+                                                    } else {
+                                                        ""
+                                                    })
+                                                    .tooltip("Commit pending transaction")
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.execute_commit_statements(
@@ -280,10 +381,10 @@ impl KoshWorkspace {
                                                         },
                                                     )),
                                             )
-                                        }),
-                                ),
-                        )
-                    })
+                                        })
+                                    }),
+                            ),
+                    )
                     .child({
                         let wrap = self.wrap_fold_lines;
                         v_flex()
@@ -308,7 +409,29 @@ impl KoshWorkspace {
             }
             WorkspaceSection::History => {
                 let btn_sz = adaptive_control_size(&self.prefs);
+                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
                 let limit = self.prefs.max_history_entries;
+                let hist_q = self.history_filter_input.read(cx).value().trim().to_ascii_lowercase();
+                let filtered_indices: std::sync::Arc<Vec<usize>> = std::sync::Arc::new(
+                    self.history
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, h)| {
+                            hist_q.is_empty()
+                                || ui_components::command_palette::fuzzy_matches(&hist_q, &h.sql)
+                                || ui_components::command_palette::fuzzy_matches(
+                                    &hist_q,
+                                    &h.sql_preview,
+                                )
+                                || ui_components::command_palette::fuzzy_matches(&hist_q, &h.engine)
+                                || h.error.as_deref().is_some_and(|e| {
+                                    ui_components::command_palette::fuzzy_matches(&hist_q, e)
+                                })
+                        })
+                        .map(|(ix, _)| ix)
+                        .collect(),
+                );
+                let filtered_list = filtered_indices.clone();
                 v_flex()
                     .size_full()
                     .rounded_bl(cx.theme().panel_radius)
@@ -318,30 +441,63 @@ impl KoshWorkspace {
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .px_2()
                             .py_1()
+                            .gap_1p5()
                             .border_b_1()
                             .border_color(theme.border)
                             .bg(gpui::transparent_black())
                             .justify_between()
                             .items_center()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_secondary)
-                                    .child(format!(
-                                        "Query History ({} / {} retained)",
-                                        self.history.len(),
-                                        limit
-                                    )),
+                                h_flex()
+                                    .flex_1()
+                                    .min_w(px(140.0))
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_secondary)
+                                            .child(if hist_q.is_empty() {
+                                                format!("History ({}/{})", self.history.len(), limit)
+                                            } else {
+                                                format!(
+                                                    "History ({}/{})",
+                                                    filtered_indices.len(),
+                                                    self.history.len()
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .max_w(px(230.0))
+                                            .min_w(px(110.0))
+                                            .child(
+                                                Input::new(&self.history_filter_input)
+                                                    .with_size(btn_sz)
+                                                    .prefix(
+                                                        Icon::new(IconName::Search)
+                                                            .size(px(12.0))
+                                                            .text_color(theme.text_muted),
+                                                    )
+                                                    .cleanable(true),
+                                            ),
+                                    ),
                             )
                             .when(!self.history.is_empty(), |bar| {
                                 bar.child(
-                                Button::new("hist-clear-btn")
-                                    .ghost()
-                                    .with_size(btn_sz)
-                                    .label("Clear")
+                                    Button::new("hist-clear-btn")
+                                        .ghost()
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Delete)
+                                        .when(show_btn_text, |b| b.label("Clear"))
+                                        .tooltip("Clear query history")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.history.clear();
                                             save_history(
@@ -357,7 +513,7 @@ impl KoshWorkspace {
                             }),
                     )
                     .child({
-                        let hist_len = self.history.len();
+                        let hist_len = filtered_indices.len();
                         div()
                             .relative()
                             .flex_1()
@@ -370,7 +526,11 @@ impl KoshWorkspace {
                                         .p_3()
                                         .text_xs()
                                         .text_color(theme.text_muted)
-                                        .child("No query history recorded yet."),
+                                        .child(if self.history.is_empty() {
+                                            "No query history recorded yet."
+                                        } else {
+                                            "No history entries match filter."
+                                        }),
                                 )
                             })
                             .when(hist_len > 0, |col| {
@@ -384,7 +544,10 @@ impl KoshWorkspace {
                                             let btn_sz = adaptive_control_size(&this.prefs);
                                             let r_b = r_xs(cx);
                                             let items: Vec<_> = range
-                                                .filter_map(|ix| this.history.get(ix).cloned().map(|h| (ix, h)))
+                                                .filter_map(|v_ix| {
+                                                    let real_ix = *filtered_list.get(v_ix)?;
+                                                    this.history.get(real_ix).cloned().map(|h| (real_ix, h))
+                                                })
                                                 .collect();
                                             items
                                                 .into_iter()
@@ -537,7 +700,9 @@ impl KoshWorkspace {
             WorkspaceSection::Inspector => self.render_inspector_panel(&theme, window, cx).into_any_element(),
             WorkspaceSection::Ddl => {
                 let btn_sz = adaptive_control_size(&self.prefs);
+                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
                 let ddl_val = self.ddl_editor.read(cx).value().to_string();
+                let ddl_q = self.ddl_filter_input.read(cx).value().trim().to_ascii_lowercase();
                 let mono = cx.theme().mono_font_family.clone();
                 let r_b = r_xs(cx);
                 let ddl_hint = {
@@ -561,21 +726,28 @@ impl KoshWorkspace {
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .px_2()
                             .py_1()
+                            .gap_1p5()
                             .border_b_1()
                             .border_color(theme.border)
                             .justify_between()
                             .items_center()
                             .child(
                                 h_flex()
+                                    .flex_1()
+                                    .min_w(px(140.0))
                                     .gap_1()
                                     .items_center()
                                     .flex_wrap()
                                     .child(
                                         Button::new("ddl-mode-edit")
+                                            .compact()
                                             .with_size(btn_sz)
-                                            .label("Editor")
+                                            .icon(IconName::File)
+                                            .when(show_btn_text, |b| b.label("Editor"))
+                                            .tooltip("DDL & Routine Editor")
                                             .map(|b| if !self.ddl_fold_mode { b.primary() } else { b.ghost() })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.ddl_fold_mode = false;
@@ -584,18 +756,38 @@ impl KoshWorkspace {
                                     )
                                     .child(
                                         Button::new("ddl-mode-fold")
+                                            .compact()
                                             .with_size(btn_sz)
-                                            .label("Scope View")
+                                            .icon(IconName::Layers)
+                                            .when(show_btn_text, |b| b.label("Scope View"))
+                                            .tooltip("Collapsible Syntax Scope View")
                                             .map(|b| if self.ddl_fold_mode { b.primary() } else { b.ghost() })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.ddl_fold_mode = true;
                                                 cx.notify();
                                             })),
                                     )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .max_w(px(210.0))
+                                            .min_w(px(105.0))
+                                            .child(
+                                                Input::new(&self.ddl_filter_input)
+                                                    .with_size(btn_sz)
+                                                    .prefix(
+                                                        Icon::new(IconName::Search)
+                                                            .size(px(12.0))
+                                                            .text_color(theme.text_muted),
+                                                    )
+                                                    .cleanable(true),
+                                            ),
+                                    )
                                     .when(self.ddl_fold_mode, |bar| {
                                         let all_s = all_scopes.clone();
                                         bar.child(
                                             Button::new("ddl-wrap-btn")
+                                                .compact()
                                                 .with_size(btn_sz)
                                                 .label("Wrap")
                                                 .map(|b| if self.wrap_fold_lines { b.primary() } else { b.ghost() })
@@ -607,8 +799,10 @@ impl KoshWorkspace {
                                         .child(
                                             Button::new("ddl-exp-all")
                                                 .ghost()
+                                                .compact()
                                                 .with_size(btn_sz)
-                                                .label("Expand All")
+                                                .icon(IconName::Plus)
+                                                .tooltip("Expand all scopes")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.ddl_collapsed_scopes.clear();
                                                     cx.notify();
@@ -617,8 +811,10 @@ impl KoshWorkspace {
                                         .child(
                                             Button::new("ddl-col-all")
                                                 .ghost()
+                                                .compact()
                                                 .with_size(btn_sz)
-                                                .label("Collapse All")
+                                                .icon(IconName::Minus)
+                                                .tooltip("Collapse all scopes")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.ddl_collapsed_scopes =
                                                         all_s.iter().cloned().collect();
@@ -632,10 +828,33 @@ impl KoshWorkspace {
                                     .gap_1()
                                     .items_center()
                                     .child(
+                                        Button::new("ddl-find-btn")
+                                            .ghost()
+                                            .compact()
+                                            .with_size(btn_sz)
+                                            .icon(IconName::Search)
+                                            .tooltip(format!(
+                                                "Find inside DDL ({})",
+                                                shortcut_label(cx, "find_in_tab")
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if this.ddl_fold_mode {
+                                                    this.ddl_filter_input
+                                                        .update(cx, |inp, cx| inp.focus(window, cx));
+                                                } else {
+                                                    this.ddl_editor
+                                                        .update(cx, |ed, cx| ed.open_search(window, cx));
+                                                }
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("ddl-format-btn")
                                             .ghost()
+                                            .compact()
                                             .with_size(btn_sz)
-                                            .label("Format")
+                                            .icon(IconName::Palette)
+                                            .when(show_btn_text, |b| b.label("Format"))
+                                            .tooltip("Format DDL / Schema view")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 let raw = this.ddl_editor.read(cx).value().to_string();
                                                 let out = auto_format_text(&raw, AutoFormatMode::Auto);
@@ -654,8 +873,11 @@ impl KoshWorkspace {
                                     .child(
                                         Button::new("ddl-to-console")
                                             .ghost()
+                                            .compact()
                                             .with_size(btn_sz)
-                                            .label("Copy to Console")
+                                            .icon(IconName::Copy)
+                                            .when(show_btn_text, |b| b.label("To Console"))
+                                            .tooltip("Insert DDL into SQL Console")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 let ddl = this.ddl_editor.read(cx).value().to_string();
                                                 this.insert_snippet_into_active(&ddl, window, cx);
@@ -694,26 +916,32 @@ impl KoshWorkspace {
                                         el.overflow_scrollbar()
                                     }
                                 })
-                                .children(fold_lines.iter().enumerate().map(|(ix, line)| {
-                                    let we = ws_ent.clone();
-                                    render_fold_line_row_opts(
-                                        line,
-                                        ix,
-                                        &theme,
-                                        mono.clone(),
-                                        cx.theme().mono_font_size,
-                                        r_b,
-                                        wrap,
-                                        move |sid, _, cx| {
-                                            we.update(cx, |this, cx| {
-                                                if !this.ddl_collapsed_scopes.insert(sid.clone()) {
-                                                    this.ddl_collapsed_scopes.remove(&sid);
-                                                }
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                })),
+                                .children(
+                                    fold_lines
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, line)| line.matches_filter(&ddl_q))
+                                        .map(|(ix, line)| {
+                                            let we = ws_ent.clone();
+                                            render_fold_line_row_opts(
+                                                line,
+                                                ix,
+                                                &theme,
+                                                mono.clone(),
+                                                cx.theme().mono_font_size,
+                                                r_b,
+                                                wrap,
+                                                move |sid, _, cx| {
+                                                    we.update(cx, |this, cx| {
+                                                        if !this.ddl_collapsed_scopes.insert(sid.clone()) {
+                                                            this.ddl_collapsed_scopes.remove(&sid);
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                },
+                                            )
+                                        }),
+                                ),
                         )
                     })
                     .into_any_element()
@@ -825,7 +1053,7 @@ impl KoshWorkspace {
                                     cx.stop_propagation();
                                 }
                             }))
-                            .children(self.tabs.iter().enumerate().map(|(ix, tab)| {
+                            .children(self.tabs.iter().enumerate().filter(|(_, tab)| !tab.minimized).map(|(ix, tab)| {
                                 let is_cur = ix == active_tab_idx;
                                 let is_tab_loading = self.loading_tabs.contains(&tab.id);
                                 let title = tab.title.clone();
@@ -947,7 +1175,10 @@ impl KoshWorkspace {
                                 }
                             })),
                     )
-                    .child(
+                    .child({
+                        let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                        let is_running = active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id));
+                        let is_dirty = active_tab.is_some_and(|t| t.dirty);
                         h_flex()
                             .gap_1()
                             .flex_shrink_0()
@@ -956,15 +1187,13 @@ impl KoshWorkspace {
                                 Button::new("run-query-btn")
                                     .primary()
                                     .with_size(btn_sz)
-                                    .icon(if active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id)) {
+                                    .icon(if is_running {
                                         IconName::LoaderCircle
                                     } else {
                                         IconName::Play
                                     })
-                                    .label(if active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id)) {
-                                        "Running..."
-                                    } else {
-                                        "Run"
+                                    .when(show_btn_text || is_running, |b| {
+                                        b.label(if is_running { "Running..." } else { "Run" })
                                     })
                                     .tooltip(format!(
                                         "Execute statement at cursor ({}) or full script ({})",
@@ -976,20 +1205,32 @@ impl KoshWorkspace {
                                     })),
                             )
                             .child(
+                                Button::new("console-find-btn")
+                                    .ghost()
+                                    .with_size(btn_sz)
+                                    .icon(IconName::Search)
+                                    .tooltip(format!(
+                                        "Find / Replace in SQL Editor ({})",
+                                        shortcut_label(cx, "find_in_tab")
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(tab) = this.tabs.get(this.active_tab_idx) {
+                                            tab.editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                                        }
+                                    })),
+                            )
+                            .child(
                                 Button::new("save-query-btn")
                                     .with_size(btn_sz)
-                                    .label(if active_tab.is_some_and(|t| t.dirty) {
-                                        "Save*"
-                                    } else {
-                                        "Save"
+                                    .icon(IconName::Check)
+                                    .when(show_btn_text, |b| {
+                                        b.label(if is_dirty { "Save*" } else { "Save" })
                                     })
-                                    .map(|b| {
-                                        if active_tab.is_some_and(|t| t.dirty) {
-                                            b.outline()
-                                        } else {
-                                            b.ghost()
-                                        }
-                                    })
+                                    .tooltip(format!(
+                                        "Save active query ({})",
+                                        shortcut_label(cx, "save_query")
+                                    ))
+                                    .map(|b| if is_dirty { b.outline() } else { b.ghost() })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_active_query(false, window, cx);
                                     })),
@@ -998,7 +1239,12 @@ impl KoshWorkspace {
                                 Button::new("format-sql-btn")
                                     .ghost()
                                     .with_size(btn_sz)
-                                    .label("Format")
+                                    .icon(IconName::Palette)
+                                    .when(show_btn_text, |b| b.label("Format"))
+                                    .tooltip(format!(
+                                        "Format SQL / JSON ({})",
+                                        shortcut_label(cx, "format_sql")
+                                    ))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.format_active_sql(window, cx);
                                     })),
@@ -1007,12 +1253,17 @@ impl KoshWorkspace {
                                 Button::new("explain-btn")
                                     .ghost()
                                     .with_size(btn_sz)
-                                    .label("Explain")
+                                    .icon(IconName::Layers)
+                                    .when(show_btn_text, |b| b.label("Explain"))
+                                    .tooltip(format!(
+                                        "Explain query plan ({})",
+                                        shortcut_label(cx, "explain_query")
+                                    ))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.explain_active_query(window, cx);
                                     })),
-                            ),
-                    ),
+                            )
+                    }),
             )
             // Subtle DataGrip/VSCode Breadcrumb + Connection & Database Switcher + (i) Shortcuts Popover
             .child(

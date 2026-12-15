@@ -23,11 +23,10 @@ use ui_components::{
     v_flex,
 };
 
-use crate::data_grid::GridMetricsConfig;
 use crate::theme_and_preferences_bridge::{
     DataTypeCategory, GRID_COLOR_PRESETS, ResolvedKoshTheme,
     adaptive_control_size, adaptive_input_size, apply_theme_and_prefs, column_type_visual,
-    hex_hsla, r_lg, r_pill, r_xs, resolve_grid_color, scaled_px, style_for_category,
+    hex_hsla, r_lg, r_pill, r_xs, resolve_grid_color, style_for_category,
     style_for_category_mut,
 };
 
@@ -73,29 +72,11 @@ impl KoshWorkspace {
     }
 
     pub(super) fn sync_grid_prefs(&mut self, cx: &mut Context<Self>) {
+        let metrics = Self::grid_metrics_from(&self.theme, &self.prefs);
         for tab in &self.tabs {
-            let theme = self.theme.clone();
-            let row_h = self.prefs.grid_row_height;
-            let hdr_h = f32::from(scaled_px(38.0, &self.prefs));
-            let ctrl_sz = adaptive_control_size(&self.prefs);
-            let show_null = self.prefs.show_null_badges;
-            let pin_serial = self.prefs.pin_serial_column;
-            let show_types = self.prefs.show_column_types;
-            let type_styles = self.prefs.grid_type_styles.clone();
+            let m = metrics.clone();
             tab.grid.update(cx, |g, cx| {
-                g.set_theme_and_metrics(
-                    GridMetricsConfig {
-                        theme,
-                        row_height: row_h,
-                        header_height: hdr_h,
-                        show_null_badges: show_null,
-                        pin_serial_column: pin_serial,
-                        show_column_types: show_types,
-                        control_size: ctrl_sz,
-                        type_styles,
-                    },
-                    cx,
-                );
+                g.set_theme_and_metrics(m, cx);
             });
         }
     }
@@ -138,891 +119,1298 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn render_customize_panel(
+    fn is_tree_node_open(&self, node_id: &'static str, force_open: bool) -> bool {
+        force_open || self.expanded_settings_branches.contains(node_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wrap_tree_node(
         &self,
+        node_id: &'static str,
+        depth: usize,
+        layer_badge: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        is_open: bool,
         theme: &ResolvedKoshTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let themes = self.extensions.themes();
-        let btn_sz = adaptive_control_size(&self.prefs);
-        let in_sz = adaptive_input_size(&self.prefs);
-        let font_filter = self.font_filter_input.read(cx).value().trim().to_ascii_lowercase();
-        let matching_fonts: Vec<String> = if font_filter.is_empty() {
-            self.available_fonts.iter().take(28).cloned().collect()
-        } else {
-            let mut scored_fonts: Vec<(i32, &String)> = self
-                .available_fonts
-                .iter()
-                .filter_map(|f| fuzzy_match_score(&font_filter, f).map(|s| (s, f)))
-                .collect();
-            scored_fonts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-            scored_fonts.into_iter().take(28).map(|(_, f)| f.clone()).collect()
-        };
+        body: Option<gpui::Div>,
+    ) -> gpui::AnyElement {
+        let indent = px((depth as f32) * 12.0);
+        let fh = window
+            .use_keyed_state(
+                SharedString::from(format!("fh-tree-{node_id}")),
+                cx,
+                |_, cx| cx.focus_handle().tab_stop(true),
+            )
+            .read(cx)
+            .clone();
+        let focused = fh.is_focused(window);
+        let fh_click = fh.clone();
 
-        v_flex()
-            .size_full()
-            .rounded_bl(cx.theme().panel_radius)
-            .rounded_br(cx.theme().panel_radius)
-            .bg(gpui::transparent_black())
-            .overflow_hidden()
+        let header = h_flex()
+            .id(SharedString::from(format!("tree-hdr-{node_id}")))
+            .track_focus(&fh)
+            .w_full()
+            .px_2p5()
+            .py_1p5()
+            .gap_1p5()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .bg(if depth == 0 {
+                theme.bg_header.opacity(0.55)
+            } else {
+                theme.bg_surface.opacity(0.35)
+            })
+            .border_b_1()
+            .border_color(theme.border.opacity(0.55))
+            .hover(|s| s.bg(theme.bg_elevated))
+            .focus_ring(focused, px(0.), window, cx)
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    if !this.expanded_settings_branches.insert(node_id.to_string()) {
+                        this.expanded_settings_branches.remove(node_id);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&fh_click);
+                if !this.expanded_settings_branches.insert(node_id.to_string()) {
+                    this.expanded_settings_branches.remove(node_id);
+                }
+                cx.notify();
+            }))
             .child(
                 h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .p_1p5()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(self.subtab_button("ct-app", "Appearance", self.customize_tab == CustomizeTab::Appearance, cx.listener(|this, _, _, cx| {
-                        this.customize_tab = CustomizeTab::Appearance;
-                        cx.notify();
-                    })))
-                    .child(self.subtab_button("ct-grid", "Grid", self.customize_tab == CustomizeTab::DataGrid, cx.listener(|this, _, _, cx| {
-                        this.customize_tab = CustomizeTab::DataGrid;
-                        cx.notify();
-                    })))
-                    .child(self.subtab_button("ct-font", "Fonts", self.customize_tab == CustomizeTab::Fonts, cx.listener(|this, _, _, cx| {
-                        this.ensure_all_fonts_registered(cx);
-                        this.customize_tab = CustomizeTab::Fonts;
-                        cx.notify();
-                    })))
-                    .child(self.subtab_button("ct-keys", "Shortcuts", self.customize_tab == CustomizeTab::Shortcuts, cx.listener(|this, _, _, cx| {
-                        this.customize_tab = CustomizeTab::Shortcuts;
-                        cx.notify();
-                    })))
-                    .child(self.subtab_button("ct-theme", "Themes", self.customize_tab == CustomizeTab::ThemeStudio, cx.listener(|this, _, _, cx| {
-                        this.customize_tab = CustomizeTab::ThemeStudio;
-                        cx.notify();
-                    }))),
-            )
-            .child(match self.customize_tab {
-                CustomizeTab::Appearance => v_flex()
-                    .id("cust-app-scroll")
                     .flex_1()
-                    .min_h_0()
                     .min_w_0()
-                    .overflow_scrollbar()
-                    .p_0()
-                    .pb_2()
-                    .gap_0()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        Icon::new(if is_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(px(12.5))
+                        .text_color(theme.text_secondary),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_1()
+                            .py_0p5()
+                            .rounded(r_xs(cx))
+                            .bg(if depth == 0 {
+                                theme.accent_muted
+                            } else {
+                                theme.bg_elevated
+                            })
+                            .text_size(rems(0.68))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(if depth == 0 {
+                                theme.accent
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(layer_badge),
+                    )
                     .child(
                         v_flex()
-                            .w_full()
-                            .min_w(scaled_px(250.0, &self.prefs))
-                            .gap_0()
-                            .child(self.setting_card(
-                                "Workspace Layout",
-                                "Arrange docked Explorer, Editor, Grid, and Inspector panels in one click.",
-                                theme,
-                                cx,
-                                |card| {
-                            card.child(
-                                h_flex().flex_wrap().gap_1().children(
-                                    [
-                                        ("datagrip-studio", "DataGrip Studio"),
-                                        ("vscode-minimal", "VS Code Minimal"),
-                                        ("side-by-side", "Side-by-Side"),
-                                        ("dba-split", "DBA Focus"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(id, label)| {
-                                        let active = self.prefs.layout_preset == id;
-                                        let pid = id.to_string();
-                                        let btn = Button::new(SharedString::from(format!("lay-pick-{id}")))
-                                            .compact()
-                                            .with_size(btn_sz)
-                                            .label(label);
-                                        (if active { btn.primary() } else { btn.outline() }).on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.switch_layout_preset(&pid, window, cx)
-                                            }),
-                                        )
-                                    }),
-                                ),
-                            )
-                        },
-                    ))
-                    .child(self.setting_card(
-                        "Typography & Scaling",
-                        "Adjust interface size, full-window zoom, and SQL/grid readability.",
-                        theme,
-                        cx,
-                        |card| {
-                            card.child(self.slider_row(
-                                "UI Font Size",
-                                "Controls sidebars, tabs, menus, and setting labels",
-                                format!("{:.1} px", self.prefs.ui_font_size),
-                                &self.ui_font_size_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.slider_row(
-                                "UI Scale (Zoom · ⌘/Ctrl + / -)",
-                                "Global DPI scaling across every pane and toolbar",
-                                format!("{:.0}%", self.prefs.ui_scale * 100.0),
-                                &self.ui_scale_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.slider_row(
-                                "Code & Grid Font",
-                                "Monospace size for SQL console and table cells",
-                                format!("{:.1} px", self.prefs.editor_font_size),
-                                &self.font_size_slider,
-                                theme,
-                                cx,
-                            ))
+                            .flex_1()
+                            .min_w_0()
                             .child(
-                                v_flex()
-                                    .gap_1()
-                                    .pt_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(theme.text_primary)
-                                            .child("Control & Button Size"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(0.74))
-                                            .text_color(theme.text_muted)
-                                            .child("Scales interactive buttons, inputs, checkboxes, and toolbar spacing."),
-                                    )
-                                    .child(
-                                        h_flex().flex_wrap().gap_1().children(
-                                            [
-                                                (0.85_f32, "Compact", "ctrl-compact"),
-                                                (1.0_f32, "Standard", "ctrl-standard"),
-                                                (1.22_f32, "Comfortable", "ctrl-comfortable"),
-                                            ]
-                                            .into_iter()
-                                            .map(|(density, label, id)| {
-                                                let active = (self.prefs.ui_density - density).abs() < 0.06;
-                                                let btn = Button::new(id)
-                                                    .compact()
-                                                    .with_size(btn_sz)
-                                                    .label(label);
-                                                (if active { btn.primary() } else { btn.outline() }).on_click(
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.prefs.ui_density = density;
-                                                        this.apply_preferences(cx);
-                                                    }),
-                                                )
-                                            }),
-                                        ),
-                                    ),
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_primary)
+                                    .truncate()
+                                    .child(title),
                             )
-                        },
-                    ))
-                    .child(self.setting_card(
-                        "Surfaces, Geometry & Backdrop",
-                        "Shape panel corners, spacing between docks, and background translucency.",
-                        theme,
-                        cx,
-                        |card| {
-                            card.child(self.slider_row(
-                                "Corner Rounding",
-                                "Radius for buttons, inputs, tabs, and docked cards (0 px = square)",
-                                format!("{:.0} px", self.prefs.border_radius),
-                                &self.radius_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.slider_row(
-                                "Panel Gap",
-                                "Spacing gutter separating docked panels",
-                                format!("{:.0} px", self.prefs.panel_gap),
-                                &self.panel_gap_slider,
-                                theme,
-                                cx,
-                            ))
                             .child(
-                                v_flex()
-                                    .gap_1()
-                                    .pt_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(theme.text_primary)
-                                            .child("Window Backdrop Mode"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(rems(0.74))
-                                            .text_color(theme.text_muted)
-                                            .child("Switch between solid opaque panels, blurred frost, or native OS vibrancy."),
-                                    )
-                                    .child(
-                                        h_flex().flex_wrap().gap_1().children(
-                                            [
-                                                ("opaque", "Opaque"),
-                                                ("transparent", "Transparent + Blur"),
-                                                ("vibrant", "macOS Vibrancy"),
-                                            ]
-                                            .into_iter()
-                                            .map(|(mode, label)| {
-                                                let active = self.prefs.window_backdrop == mode;
-                                                let mode_s = mode.to_string();
-                                                let btn = Button::new(SharedString::from(format!("bd-mode-{mode}")))
-                                                    .compact()
-                                                    .with_size(btn_sz)
-                                                    .label(label);
-                                                (if active { btn.primary() } else { btn.outline() }).on_click(
-                                                    cx.listener(move |this, _, window, cx| {
-                                                        this.prefs.window_backdrop = mode_s.clone();
-                                                        if mode_s == "opaque" {
-                                                            this.prefs.background_opacity = 1.0;
-                                                            this.prefs.window_blur_radius = 0.0;
-                                                            this.opacity_slider
-                                                                .update(cx, |s, cx| s.set_value(1.0, window, cx));
-                                                            this.blur_slider
-                                                                .update(cx, |s, cx| s.set_value(0.0, window, cx));
-                                                        } else {
-                                                            if this.prefs.background_opacity > 0.96 {
-                                                                this.prefs.background_opacity = 0.78;
-                                                                this.opacity_slider
-                                                                    .update(cx, |s, cx| s.set_value(0.78, window, cx));
-                                                            }
-                                                            if this.prefs.window_blur_radius < 1.0 {
-                                                                this.prefs.window_blur_radius = 28.0;
-                                                                this.blur_slider
-                                                                    .update(cx, |s, cx| s.set_value(28.0, window, cx));
-                                                            }
-                                                        }
-                                                        this.needs_backdrop_sync = true;
-                                                        this.apply_preferences(cx);
-                                                    }),
-                                                )
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .child(self.slider_row(
-                                "Window Opacity",
-                                "Panel surface opacity (100% = fully opaque; lower reveals wallpaper)",
-                                format!("{:.0}%", self.prefs.background_opacity * 100.0),
-                                &self.opacity_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.slider_row(
-                                "Backdrop Blur",
-                                "OS compositor blur intensity behind translucent windows",
-                                format!("{:.0} px", self.prefs.window_blur_radius),
-                                &self.blur_slider,
-                                theme,
-                                cx,
-                            ))
-                        },
-                    ))
-                    .child(self.setting_card(
-                        "Focus & Navigation Clarity",
-                        "Highlight the active panel cleanly on top of all splitters and tabs.",
-                        theme,
-                        cx,
-                        |card| {
-                            card.child(self.slider_row(
-                                "Focus Ring Width",
-                                "Top-layer active outline width (use arrow keys or drag)",
-                                format!("{:.1} px", self.prefs.focus_border_width),
-                                &self.focus_width_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-focus-ind",
-                                "Active Panel & Tab Focus Indicator",
-                                "Draw unobstructed outline around whichever dock panel has focus",
-                                self.prefs.show_focus_indicator,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.show_focus_indicator = *checked;
+                                div()
+                                    .text_size(rems(0.72))
+                                    .text_color(theme.text_muted)
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    ),
+            );
+
+        let mut container = v_flex()
+            .w_full()
+            .when(depth > 0, |col| {
+                col.pl(indent)
+                    .border_l_1()
+                    .border_color(theme.border.opacity(0.65))
+            })
+            .child(header);
+        if let Some(b) = body {
+            container = container.child(b);
+        }
+        container.into_any_element()
+    }
+
+    fn render_root_settings_node(
+        &self,
+        force_open: bool,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let is_open = self.is_tree_node_open("layer:root", force_open);
+        let body = if is_open {
+            let btn_sz = adaptive_control_size(&self.prefs);
+            let layout_presets = h_flex().flex_wrap().gap_1().children(
+                [
+                    ("datagrip-studio", "DataGrip Studio"),
+                    ("vscode-minimal", "VS Code Minimal"),
+                    ("side-by-side", "Side-by-Side"),
+                    ("dba-split", "DBA Focus"),
+                ]
+                .into_iter()
+                .map(|(id, label)| {
+                    let active = self.prefs.layout_preset == id;
+                    let pid = id.to_string();
+                    let btn = Button::new(SharedString::from(format!("lay-pick-{id}")))
+                        .compact()
+                        .with_size(btn_sz)
+                        .label(label);
+                    (if active { btn.primary() } else { btn.outline() }).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.switch_layout_preset(&pid, window, cx)
+                        }),
+                    )
+                }),
+            );
+            let shelf_positions = v_flex()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child("Tab Icon Shelf Position"),
+                )
+                .child(
+                    h_flex().flex_wrap().gap_1().children(
+                        [
+                            ("left", "Left"),
+                            ("top", "Top"),
+                            ("bottom", "Bottom"),
+                            ("right", "Right"),
+                            ("hidden", "Hidden"),
+                        ]
+                        .into_iter()
+                        .map(|(pos, lbl)| {
+                            let active = self.prefs.tab_shelf_position == pos;
+                            let pos_s = pos.to_string();
+                            let b = Button::new(SharedString::from(format!("shelf-pos-{pos}")))
+                                .compact()
+                                .with_size(btn_sz)
+                                .label(lbl);
+                            (if active { b.primary() } else { b.outline() }).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.prefs.tab_shelf_position = pos_s.clone();
                                     this.apply_preferences(cx);
                                 }),
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-explorer-detailed",
-                                "Complete Details Explorer Tree",
-                                "Show full Catalog -> Schema -> Tables -> Columns & Indexes hierarchy",
-                                self.prefs.explorer_detailed,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.explorer_detailed = *checked;
-                                    if this.prefs.explorer_detailed {
-                                        let ids: Vec<Uuid> = this.profiles.iter().map(|p| p.id).collect();
-                                        for cid in ids {
-                                            if this.expanded_nodes.contains(&format!("conn:{cid}")) {
-                                                this.expand_default_detailed_nodes(cid);
-                                            }
-                                        }
+                            )
+                        }),
+                    ),
+                );
+            let toolbar_styles = v_flex()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child("Toolbar Display Style"),
+                )
+                .child(
+                    h_flex().flex_wrap().gap_1().children(
+                        [
+                            ("icons", "Icons + Hover Tips"),
+                            ("compact", "Compact Labels"),
+                            ("full", "Full Labels"),
+                        ]
+                        .into_iter()
+                        .map(|(m, lbl)| {
+                            let active = self.prefs.toolbar_label_mode == m;
+                            let ms = m.to_string();
+                            let b = Button::new(SharedString::from(format!("tbl-mode-{m}")))
+                                .compact()
+                                .with_size(btn_sz)
+                                .label(lbl);
+                            (if active { b.primary() } else { b.outline() }).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.prefs.toolbar_label_mode = ms.clone();
+                                    this.apply_preferences(cx);
+                                }),
+                            )
+                        }),
+                    ),
+                );
+            let density_row = v_flex()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child("Control & Button Size"),
+                )
+                .child(
+                    h_flex().flex_wrap().gap_1().children(
+                        [
+                            (0.85_f32, "Compact", "ctrl-compact"),
+                            (1.0_f32, "Standard", "ctrl-standard"),
+                            (1.22_f32, "Comfortable", "ctrl-comfortable"),
+                        ]
+                        .into_iter()
+                        .map(|(density, label, id)| {
+                            let active = (self.prefs.ui_density - density).abs() < 0.06;
+                            let btn = Button::new(id)
+                                .compact()
+                                .with_size(btn_sz)
+                                .label(label);
+                            (if active { btn.primary() } else { btn.outline() }).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.prefs.ui_density = density;
+                                    this.apply_preferences(cx);
+                                }),
+                            )
+                        }),
+                    ),
+                );
+            let default_view_row = v_flex()
+                .gap_1()
+                .pt_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_primary)
+                        .child("Default Result View"),
+                )
+                .child(
+                    h_flex().flex_wrap().gap_1().children(
+                        [
+                            ("table", false, "Grid Table"),
+                            ("table", true, "Transposed"),
+                            ("json", false, "JSON"),
+                            ("text", false, "Text"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (vm, tr, lbl))| {
+                            let active = self.prefs.default_grid_view_mode == vm
+                                && self.prefs.default_grid_transposed == tr;
+                            let vms = vm.to_string();
+                            let b = Button::new(SharedString::from(format!("def-vm-{i}")))
+                                .compact()
+                                .with_size(btn_sz)
+                                .label(lbl);
+                            (if active { b.primary() } else { b.outline() }).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.prefs.default_grid_view_mode = vms.clone();
+                                    this.prefs.default_grid_transposed = tr;
+                                    this.apply_preferences(cx);
+                                }),
+                            )
+                        }),
+                    ),
+                );
+            let where_bar_row = self.toggle_setting_row(
+                "sw-where-bar",
+                "Show Top WHERE Clause Bar",
+                "Display DB table filter SQL WHERE bar cleanly above results",
+                self.prefs.show_where_bar,
+                theme,
+                cx.listener(|this, checked, _, cx| {
+                    this.prefs.show_where_bar = *checked;
+                    this.apply_preferences(cx);
+                }),
+            );
+            let card_body = v_flex()
+                .w_full()
+                .gap_2()
+                .child(layout_presets)
+                .child(shelf_positions)
+                .child(toolbar_styles)
+                .child(density_row)
+                .child(default_view_row)
+                .child(where_bar_row);
+            Some(
+                v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
+                    "Workspace Layout & Tab Shelf",
+                    "Arrange panels cleanly and choose where open/minimized tabs icon dock sits.",
+                    theme,
+                    cx,
+                    move |card| card.child(card_body),
+                )),
+            )
+        } else {
+            None
+        };
+        self.wrap_tree_node(
+            "layer:root",
+            0,
+            "L0 ROOT",
+            "Essential Quick Setup",
+            "Theme, workspace layout, tab shelf dock, toolbar labels, density & default grid mode",
+            is_open,
+            theme,
+            window,
+            cx,
+            body,
+        )
+    }
+
+    fn render_workspace_settings_branch(
+        &self,
+        force_open: bool,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let branch_open = self.is_tree_node_open("branch:workspace", force_open);
+        let branch_body = if branch_open {
+            let btn_sz = adaptive_control_size(&self.prefs);
+
+            let surfaces_open = self.is_tree_node_open("leaf:surfaces", force_open);
+            let surfaces_body = if surfaces_open {
+                let corner_row = self.slider_row(
+                    "Corner Rounding",
+                    "Radius for buttons, inputs, tabs, and docked cards (0 px = square)",
+                    format!("{:.0} px", self.prefs.border_radius),
+                    &self.radius_slider,
+                    theme,
+                    cx,
+                );
+                let gap_row = self.slider_row(
+                    "Panel Gap",
+                    "Spacing gutter separating docked panels",
+                    format!("{:.0} px", self.prefs.panel_gap),
+                    &self.panel_gap_slider,
+                    theme,
+                    cx,
+                );
+                let backdrop_btns = h_flex().flex_wrap().gap_1().pt_0p5().children(
+                    [
+                        ("opaque", "Opaque"),
+                        ("transparent", "Transparent + Blur"),
+                        ("vibrant", "macOS Vibrancy"),
+                    ]
+                    .into_iter()
+                    .map(|(mode, label)| {
+                        let active = self.prefs.window_backdrop == mode;
+                        let mode_s = mode.to_string();
+                        let btn = Button::new(SharedString::from(format!("bd-mode-{mode}")))
+                            .compact()
+                            .with_size(btn_sz)
+                            .label(label);
+                        (if active { btn.primary() } else { btn.outline() }).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.prefs.window_backdrop = mode_s.clone();
+                                if mode_s == "opaque" {
+                                    this.prefs.background_opacity = 1.0;
+                                    this.prefs.window_blur_radius = 0.0;
+                                    this.opacity_slider
+                                        .update(cx, |s, cx| s.set_value(1.0, window, cx));
+                                    this.blur_slider
+                                        .update(cx, |s, cx| s.set_value(0.0, window, cx));
+                                } else {
+                                    if this.prefs.background_opacity > 0.96 {
+                                        this.prefs.background_opacity = 0.78;
+                                        this.opacity_slider
+                                            .update(cx, |s, cx| s.set_value(0.78, window, cx));
                                     }
-                                    this.apply_preferences(cx);
-                                }),
-                            ))
-                        },
-                    ))
-                    .child(self.setting_card(
-                        "Query Limits & Updates",
-                        "Safety timeouts, local history size, and automatic release channel settings.",
+                                    if this.prefs.window_blur_radius < 1.0 {
+                                        this.prefs.window_blur_radius = 28.0;
+                                        this.blur_slider
+                                            .update(cx, |s, cx| s.set_value(28.0, window, cx));
+                                    }
+                                }
+                                this.needs_backdrop_sync = true;
+                                this.apply_preferences(cx);
+                            }),
+                        )
+                    }),
+                );
+                let opacity_row = self.slider_row(
+                    "Window Opacity",
+                    "Panel surface opacity (100% = opaque)",
+                    format!("{:.0}%", self.prefs.background_opacity * 100.0),
+                    &self.opacity_slider,
+                    theme,
+                    cx,
+                );
+                let blur_row = self.slider_row(
+                    "Backdrop Blur",
+                    "OS compositor blur intensity behind translucent windows",
+                    format!("{:.0} px", self.prefs.window_blur_radius),
+                    &self.blur_slider,
+                    theme,
+                    cx,
+                );
+                let card_body = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(corner_row)
+                    .child(gap_row)
+                    .child(backdrop_btns)
+                    .child(opacity_row)
+                    .child(blur_row);
+                Some(
+                    v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
+                        "Surfaces & Geometry",
+                        "Configure window opacity, blur radius, panel gap, and corners.",
                         theme,
                         cx,
-                        |card| {
-                            card.child(self.slider_row(
-                                "Query Timeout",
-                                "Cancel slow queries automatically after this duration",
-                                format!("{} s", self.prefs.query_timeout_secs),
-                                &self.timeout_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.slider_row(
-                                "History Retain Limit",
-                                "Maximum recent queries kept for instant search",
-                                format!("{} queries", self.prefs.max_history_entries),
-                                &self.history_limit_slider,
-                                theme,
-                                cx,
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-auto-updates",
-                                "Check for Updates Automatically",
-                                "Notify when a newer signed build is published on GitHub",
-                                self.prefs.auto_check_updates,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.auto_check_updates = *checked;
-                                    this.apply_preferences(cx);
-                                }),
-                            ))
-                            .child(self.toggle_setting_row(
-                                "sw-beta-updates",
-                                "Include Beta Channel Releases",
-                                "Receive early beta releases and preview features",
-                                self.prefs.include_beta_updates,
-                                theme,
-                                cx.listener(|this, checked, _, cx| {
-                                    this.prefs.include_beta_updates = *checked;
-                                    this.apply_preferences(cx);
-                                }),
-                            ))
-                            .child(
-                                h_flex().pt_1().justify_end().child(
-                                    Button::new("cust-check-updates")
-                                        .outline()
+                        move |card| card.child(card_body),
+                    )),
+                )
+            } else {
+                None
+            };
+            let surfaces_node = self.wrap_tree_node(
+                "leaf:surfaces",
+                1,
+                "L2 SURFACES",
+                "Corners, Gaps, Opacity & Backdrop",
+                "Corner rounding, panel spacing, translucent frost and OS vibrancy",
+                surfaces_open,
+                theme,
+                window,
+                cx,
+                surfaces_body,
+            );
+
+            let focus_open = self.is_tree_node_open("leaf:focus", force_open);
+            let focus_body = if focus_open {
+                let ring_row = self.slider_row(
+                    "Focus Ring Width",
+                    "Top-layer active outline width",
+                    format!("{:.1} px", self.prefs.focus_border_width),
+                    &self.focus_width_slider,
+                    theme,
+                    cx,
+                );
+                let focus_toggle = self.toggle_setting_row(
+                    "sw-focus-ind",
+                    "Active Panel & Tab Focus Indicator",
+                    "Draw unobstructed outline around focused panel",
+                    self.prefs.show_focus_indicator,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.show_focus_indicator = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let explorer_toggle = self.toggle_setting_row(
+                    "sw-explorer-detailed",
+                    "Complete Details Explorer Tree",
+                    "Show full Catalog -> Schema -> Tables -> Columns hierarchy",
+                    self.prefs.explorer_detailed,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.explorer_detailed = *checked;
+                        if this.prefs.explorer_detailed {
+                            let ids: Vec<Uuid> = this.profiles.iter().map(|p| p.id).collect();
+                            for cid in ids {
+                                if this.expanded_nodes.contains(&format!("conn:{cid}")) {
+                                    this.expand_default_detailed_nodes(cid);
+                                }
+                            }
+                        }
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let card_body = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(ring_row)
+                    .child(focus_toggle)
+                    .child(explorer_toggle);
+                Some(
+                    v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
+                        "Focus & Explorer",
+                        "Top-layer focus ring and schema object hierarchy.",
+                        theme,
+                        cx,
+                        move |card| card.child(card_body),
+                    )),
+                )
+            } else {
+                None
+            };
+            let focus_node = self.wrap_tree_node(
+                "leaf:focus",
+                1,
+                "L2 FOCUS",
+                "Focus Rings & Explorer Hierarchy",
+                "Keyboard focus border width and Explorer catalog tree detail level",
+                focus_open,
+                theme,
+                window,
+                cx,
+                focus_body,
+            );
+
+            let limits_open = self.is_tree_node_open("leaf:limits", force_open);
+            let limits_body = if limits_open {
+                let timeout_row = self.slider_row(
+                    "Query Timeout",
+                    "Cancel slow queries automatically after this duration",
+                    format!("{} s", self.prefs.query_timeout_secs),
+                    &self.timeout_slider,
+                    theme,
+                    cx,
+                );
+                let hist_row = self.slider_row(
+                    "History Retain Limit",
+                    "Maximum recent queries kept for instant search",
+                    format!("{} queries", self.prefs.max_history_entries),
+                    &self.history_limit_slider,
+                    theme,
+                    cx,
+                );
+                let auto_upd_toggle = self.toggle_setting_row(
+                    "sw-auto-updates",
+                    "Check for Updates Automatically",
+                    "Notify when a newer signed build is published on GitHub",
+                    self.prefs.auto_check_updates,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.auto_check_updates = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let beta_upd_toggle = self.toggle_setting_row(
+                    "sw-beta-updates",
+                    "Include Beta Channel Releases",
+                    "Receive early beta releases and preview features",
+                    self.prefs.include_beta_updates,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.include_beta_updates = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let check_now_btn = h_flex().pt_1().justify_end().child(
+                    Button::new("cust-check-updates")
+                        .outline()
+                        .compact()
+                        .with_size(btn_sz)
+                        .icon(IconName::Zap)
+                        .label("Check for Updates Now")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_updates_modal = true;
+                            this.trigger_update_check(false, window, cx);
+                        })),
+                );
+                let card_body = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(timeout_row)
+                    .child(hist_row)
+                    .child(auto_upd_toggle)
+                    .child(beta_upd_toggle)
+                    .child(check_now_btn);
+                Some(
+                    v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
+                        "Engine Safety & Auto Updates",
+                        "Protect remote DB servers and stay up to date.",
+                        theme,
+                        cx,
+                        move |card| card.child(card_body),
+                    )),
+                )
+            } else {
+                None
+            };
+            let limits_node = self.wrap_tree_node(
+                "leaf:limits",
+                1,
+                "L2 ENGINE & UPDATES",
+                "Query Timeouts, History & Updates",
+                "Safety query caps, retained history count & release update channel",
+                limits_open,
+                theme,
+                window,
+                cx,
+                limits_body,
+            );
+
+            Some(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_0()
+                    .child(surfaces_node)
+                    .child(focus_node)
+                    .child(limits_node),
+            )
+        } else {
+            None
+        };
+        self.wrap_tree_node(
+            "branch:workspace",
+            0,
+            "L1 WORKSPACE",
+            "Workspace, Surfaces, Focus & Updates",
+            "Chrome rounding, backdrop blur, focus outline, explorer tree depth & updates",
+            branch_open,
+            theme,
+            window,
+            cx,
+            branch_body,
+        )
+    }
+
+    fn render_grid_settings_branch(
+        &self,
+        force_open: bool,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let branch_open = self.is_tree_node_open("branch:grid", force_open);
+        let branch_body = if branch_open {
+            let btn_sz = adaptive_control_size(&self.prefs);
+
+            let behavior_open = self.is_tree_node_open("leaf:grid_behavior", force_open);
+            let behavior_body = if behavior_open {
+                let row_h_slider = self.slider_row(
+                    "Grid Row Height",
+                    "Vertical height of each row",
+                    format!("{:.0} px", self.prefs.grid_row_height),
+                    &self.row_height_slider,
+                    theme,
+                    cx,
+                );
+                let prog_batch_row = v_flex()
+                    .gap_1()
+                    .pt_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_primary)
+                            .child("Progressive Scroll Batch Size"),
+                    )
+                    .child(
+                        h_flex().flex_wrap().gap_1().children(
+                            [50_usize, 100, 200, 500, 1000]
+                                .into_iter()
+                                .map(|n| {
+                                    let active = self.prefs.progressive_page_size == n;
+                                    let b = Button::new(SharedString::from(format!("prog-sz-{n}")))
                                         .compact()
                                         .with_size(btn_sz)
-                                        .icon(IconName::Zap)
-                                        .label("Check for Updates Now")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.show_updates_modal = true;
-                                            this.trigger_update_check(false, window, cx);
-                                        })),
-                                ),
-                            )
-                        },
-                    )))
-                    .into_any_element(),
-
-                CustomizeTab::DataGrid => {
-                    let mut type_rows: Vec<gpui::AnyElement> = Vec::new();
-                    for cat in DataTypeCategory::all().iter().copied() {
-                        let st = style_for_category(&self.prefs.grid_type_styles, cat).clone();
-                        let (cat_icon, cat_col) = column_type_visual(
-                            cat.id(),
-                            false,
-                            theme,
-                            &self.prefs.grid_type_styles,
-                        );
-                        let is_color_tray_open = self.expanded_type_style_cat == Some(cat);
-                        let is_custom_hex = st.color.trim().starts_with('#');
-                        let resolved_col = resolve_grid_color(&st.color, theme);
-                        let initial_hex = hsla_to_hex(resolved_col);
-                        let active_color_name: String = if is_custom_hex {
-                            st.color.trim().to_ascii_uppercase()
-                        } else {
-                            GRID_COLOR_PRESETS
-                                .iter()
-                                .find(|&&(tok, _, _)| st.color.eq_ignore_ascii_case(tok))
-                                .map(|&(_, lbl, _)| lbl.to_string())
-                                .unwrap_or_else(|| "Auto".to_string())
-                        };
-                        let sw_fh = window
-                            .use_keyed_state(
-                                SharedString::from(format!("fh-gc-trig-{}", cat.id())),
-                                cx,
-                                |_, cx| cx.focus_handle().tab_stop(true),
-                            )
-                            .read(cx)
-                            .clone();
-                        let sw_focused = sw_fh.is_focused(window);
-                        let sw_fh_click = sw_fh.clone();
-
-                        let mut tray_presets: Vec<gpui::AnyElement> = Vec::new();
-                        if is_color_tray_open {
-                            for &(tok, lbl, swatch_hex) in GRID_COLOR_PRESETS {
-                                let active = st.color.eq_ignore_ascii_case(tok);
-                                let dot = if tok == "auto" {
-                                    theme.text_primary
-                                } else {
-                                    hex_hsla(swatch_hex)
-                                };
-                                let tok_s = tok.to_string();
-                                let pfh = window
-                                    .use_keyed_state(
-                                        SharedString::from(format!(
-                                            "fh-gc-{}-{tok}",
-                                            cat.id()
-                                        )),
-                                        cx,
-                                        |_, cx| cx.focus_handle().tab_stop(true),
+                                        .label(format!("{n} rows"));
+                                    (if active { b.primary() } else { b.outline() }).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.prefs.progressive_page_size = n;
+                                            this.apply_preferences(cx);
+                                        }),
                                     )
-                                    .read(cx)
-                                    .clone();
-                                let pf_focused = pfh.is_focused(window);
-                                let pfh_click = pfh.clone();
-                                let tok_kb = tok_s.clone();
+                                }),
+                        ),
+                    );
+                let page_sz_slider = self.slider_row(
+                    "SQL Console Query Cap",
+                    "Max rows fetched per ad-hoc SQL statement",
+                    format!("{} rows", self.prefs.page_size),
+                    &self.page_size_slider,
+                    theme,
+                    cx,
+                );
+                let col_types_toggle = self.toggle_setting_row(
+                    "sw-col-types",
+                    "Show Column Types in Header",
+                    "Display SQL/BSON data type badge directly beneath column names",
+                    self.prefs.show_column_types,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.show_column_types = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let pin_serial_toggle = self.toggle_setting_row(
+                    "sw-pin-serial",
+                    "Pin Sl. No. (#) Column",
+                    "Keep row numbers frozen while scrolling right",
+                    self.prefs.pin_serial_column,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.pin_serial_column = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let null_badge_toggle = self.toggle_setting_row(
+                    "sw-null-badges",
+                    "NULL Pill Badges",
+                    "Render SQL NULL cells as high-contrast badges",
+                    self.prefs.show_null_badges,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.show_null_badges = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let card_body = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(row_h_slider)
+                    .child(prog_batch_row)
+                    .child(page_sz_slider)
+                    .child(col_types_toggle)
+                    .child(pin_serial_toggle)
+                    .child(null_badge_toggle);
+                Some(
+                    v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
+                        "Data Grid Layout & Progressive Loading",
+                        "Control row spacing, progressive scroll chunks, pinned gutter, and NULL styling.",
+                        theme,
+                        cx,
+                        move |card| card.child(card_body),
+                    )),
+                )
+            } else {
+                None
+            };
+            let behavior_node = self.wrap_tree_node(
+                "leaf:grid_behavior",
+                1,
+                "L2 GRID LAYOUT",
+                "Display, Progressive Paging & Header Badges",
+                "Row height, lazy scroll batch size, query page cap, pinned #, NULL pills",
+                behavior_open,
+                theme,
+                window,
+                cx,
+                behavior_body,
+            );
 
-                                tray_presets.push(
-                                    h_flex()
-                                        .id(SharedString::from(format!(
-                                            "gc-{}-{tok}",
-                                            cat.id()
-                                        )))
-                                        .track_focus(&pfh)
-                                        .h(px(20.0))
-                                        .px_1p5()
-                                        .gap_1()
-                                        .items_center()
-                                        .rounded(r_xs(cx))
-                                        .cursor_pointer()
-                                        .bg(if active {
-                                            dot.opacity(0.18)
-                                        } else {
-                                            theme.bg_base.opacity(0.75)
-                                        })
-                                        .border_1()
-                                        .border_color(if active { dot } else { theme.border })
-                                        .hover(|s| s.border_color(dot.opacity(0.7)))
-                                        .focus_ring(pf_focused, px(0.), window, cx)
-                                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                                                cx.stop_propagation();
-                                                style_for_category_mut(
-                                                    &mut this.prefs.grid_type_styles,
-                                                    cat,
-                                                )
-                                                .color = tok_kb.clone();
-                                                this.apply_preferences(cx);
-                                            }
-                                        }))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            window.focus(&pfh_click);
+            let types_open = self.is_tree_node_open(
+                "leaf:grid_types",
+                force_open || self.expanded_type_style_cat.is_some(),
+            );
+            let types_body = if types_open {
+                let mut type_rows: Vec<gpui::AnyElement> = Vec::new();
+                for cat in DataTypeCategory::all().iter().copied() {
+                    let st = style_for_category(&self.prefs.grid_type_styles, cat).clone();
+                    let (cat_icon, cat_col) = column_type_visual(
+                        cat.id(),
+                        false,
+                        theme,
+                        &self.prefs.grid_type_styles,
+                    );
+                    let is_color_tray_open = self.expanded_type_style_cat == Some(cat);
+                    let is_custom_hex = st.color.trim().starts_with('#');
+                    let resolved_col = resolve_grid_color(&st.color, theme);
+                    let initial_hex = hsla_to_hex(resolved_col);
+                    let active_color_name: String = if is_custom_hex {
+                        st.color.trim().to_ascii_uppercase()
+                    } else {
+                        GRID_COLOR_PRESETS
+                            .iter()
+                            .find(|&&(tok, _, _)| st.color.eq_ignore_ascii_case(tok))
+                            .map(|&(_, lbl, _)| lbl.to_string())
+                            .unwrap_or_else(|| "Auto".to_string())
+                    };
+                    let sw_fh = window
+                        .use_keyed_state(
+                            SharedString::from(format!("fh-gc-trig-{}", cat.id())),
+                            cx,
+                            |_, cx| cx.focus_handle().tab_stop(true),
+                        )
+                        .read(cx)
+                        .clone();
+                    let sw_focused = sw_fh.is_focused(window);
+                    let sw_fh_click = sw_fh.clone();
+
+                    let mut tray_presets: Vec<gpui::AnyElement> = Vec::new();
+                    if is_color_tray_open {
+                        for &(tok, lbl, swatch_hex) in GRID_COLOR_PRESETS {
+                            let active = st.color.eq_ignore_ascii_case(tok);
+                            let dot = if tok == "auto" {
+                                theme.text_primary
+                            } else {
+                                hex_hsla(swatch_hex)
+                            };
+                            let tok_s = tok.to_string();
+                            let pfh = window
+                                .use_keyed_state(
+                                    SharedString::from(format!("fh-gc-{}-{tok}", cat.id())),
+                                    cx,
+                                    |_, cx| cx.focus_handle().tab_stop(true),
+                                )
+                                .read(cx)
+                                .clone();
+                            let pf_focused = pfh.is_focused(window);
+                            let pfh_click = pfh.clone();
+                            let tok_kb = tok_s.clone();
+
+                            tray_presets.push(
+                                h_flex()
+                                    .id(SharedString::from(format!("gc-{}-{tok}", cat.id())))
+                                    .track_focus(&pfh)
+                                    .h(px(20.0))
+                                    .px_1p5()
+                                    .gap_1()
+                                    .items_center()
+                                    .rounded(r_xs(cx))
+                                    .cursor_pointer()
+                                    .bg(if active {
+                                        dot.opacity(0.18)
+                                    } else {
+                                        theme.bg_base.opacity(0.75)
+                                    })
+                                    .border_1()
+                                    .border_color(if active { dot } else { theme.border })
+                                    .hover(|s| s.border_color(dot.opacity(0.7)))
+                                    .focus_ring(pf_focused, px(0.), window, cx)
+                                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                            cx.stop_propagation();
                                             style_for_category_mut(
                                                 &mut this.prefs.grid_type_styles,
                                                 cat,
                                             )
-                                            .color = tok_s.clone();
+                                            .color = tok_kb.clone();
                                             this.apply_preferences(cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .size(px(8.0))
-                                                .rounded(r_pill(cx))
-                                                .bg(dot),
+                                        }
+                                    }))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        window.focus(&pfh_click);
+                                        style_for_category_mut(
+                                            &mut this.prefs.grid_type_styles,
+                                            cat,
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(rems(0.78))
-                                                .text_color(if active {
-                                                    theme.text_primary
-                                                } else {
-                                                    theme.text_muted
-                                                })
-                                                .child(lbl),
-                                        )
-                                        .into_any_element(),
-                                );
-                            }
-                        }
-
-                        type_rows.push(
-                            v_flex()
-                                .id(SharedString::from(format!("gtype-{}", cat.id())))
-                                .w_full()
-                                .px_3()
-                                .py_1p5()
-                                .gap_1p5()
-                                .border_b_1()
-                                .border_color(theme.border.opacity(0.5))
-                                .child(
-                                    h_flex()
-                                        .flex_wrap()
-                                        .justify_between()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(
-                                            h_flex()
-                                                .flex_1()
-                                                .min_w(px(96.0))
-                                                .gap_1p5()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_color(cat_col)
-                                                        .child(Icon::new(cat_icon).size(px(13.5))),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .text_color(theme.text_primary)
-                                                        .child(cat.label()),
-                                                ),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .flex_shrink_0()
-                                                .flex_wrap()
-                                                .gap_1()
-                                                .items_center()
-                                                .child(
-                                                    h_flex().flex_shrink_0().gap_0p5().children(
-                                                        [
-                                                            (GridTextAlign::Left, "L", "Align Left"),
-                                                            (GridTextAlign::Center, "C", "Align Center"),
-                                                            (GridTextAlign::Right, "R", "Align Right"),
-                                                        ]
-                                                        .into_iter()
-                                                        .map(|(align, short_lbl, tip)| {
-                                                            let active = st.align == align;
-                                                            let btn = Button::new(SharedString::from(format!(
-                                                                "ga-{}-{}",
-                                                                cat.id(),
-                                                                align.label()
-                                                            )))
-                                                            .compact()
-                                                            .with_size(btn_sz)
-                                                            .label(short_lbl)
-                                                            .tooltip(tip);
-                                                            (if active { btn.primary() } else { btn.outline() })
-                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                    style_for_category_mut(
-                                                                        &mut this.prefs.grid_type_styles,
-                                                                        cat,
-                                                                    )
-                                                                    .align = align;
-                                                                    this.apply_preferences(cx);
-                                                                }))
-                                                        }),
-                                                    ),
-                                                )
-                                                .child(
-                                                    h_flex()
-                                                        .id(SharedString::from(format!("gc-trig-{}", cat.id())))
-                                                        .track_focus(&sw_fh)
-                                                        .h(px(22.0))
-                                                        .px_1p5()
-                                                        .gap_1()
-                                                        .items_center()
-                                                        .rounded(r_xs(cx))
-                                                        .cursor_pointer()
-                                                        .bg(if is_color_tray_open {
-                                                            resolved_col.opacity(0.18)
-                                                        } else {
-                                                            theme.bg_surface.opacity(0.75)
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if is_color_tray_open {
-                                                            resolved_col
-                                                        } else {
-                                                            theme.border
-                                                        })
-                                                        .hover(|s| s.border_color(theme.accent))
-                                                        .focus_ring(sw_focused, px(0.), window, cx)
-                                                        .tooltip(|window, cx| {
-                                                            Tooltip::new("Toggle color presets (Enter/Space)")
-                                                                .build(window, cx)
-                                                        })
-                                                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                                                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                                                                cx.stop_propagation();
-                                                                this.expanded_type_style_cat =
-                                                                    if this.expanded_type_style_cat == Some(cat) {
-                                                                        None
-                                                                    } else {
-                                                                        Some(cat)
-                                                                    };
-                                                                cx.notify();
-                                                            }
-                                                        }))
-                                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                                            window.focus(&sw_fh_click);
-                                                            this.expanded_type_style_cat =
-                                                                if this.expanded_type_style_cat == Some(cat) {
-                                                                    None
-                                                                } else {
-                                                                    Some(cat)
-                                                                };
-                                                            cx.notify();
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .size(px(8.0))
-                                                                .rounded(r_pill(cx))
-                                                                .bg(resolved_col),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(rems(0.78))
-                                                                .text_color(theme.text_primary)
-                                                                .child(active_color_name),
-                                                        )
-                                                        .child(
-                                                            Icon::new(if is_color_tray_open {
-                                                                IconName::ChevronUp
-                                                            } else {
-                                                                IconName::ChevronDown
-                                                            })
-                                                            .size(px(10.0))
-                                                            .text_color(theme.text_muted),
-                                                        ),
-                                                )
-                                                .child({
-                                                    let init_h = initial_hex.clone();
-                                                    Button::new(SharedString::from(format!("gc-pick-{}", cat.id())))
-                                                        .outline()
-                                                        .compact()
-                                                        .with_size(btn_sz)
-                                                        .icon(IconName::Palette)
-                                                        .tooltip("Open Visual Color Picker or Enter Hex")
-                                                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                                                            let p = ev.position();
-                                                            let pos = if f32::from(p.x) <= 1.0 && f32::from(p.y) <= 1.0 {
-                                                                let vp = window.viewport_size();
-                                                                gpui::point(vp.width * 0.5 - px(138.0), vp.height * 0.4)
-                                                            } else {
-                                                                p
-                                                            };
-                                                            this.open_color_picker(
-                                                                ColorPickerTarget::GridTypeColor(cat),
-                                                                cat.label(),
-                                                                &init_h,
-                                                                pos,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        }))
-                                                }),
-                                        ),
-                                )
-                                .when(is_color_tray_open, |col| {
-                                    col.child(
-                                        h_flex()
-                                            .flex_wrap()
-                                            .gap_1()
-                                            .pt_1()
-                                            .items_center()
-                                            .children(tray_presets),
+                                        .color = tok_s.clone();
+                                        this.apply_preferences(cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .size(px(8.0))
+                                            .rounded(r_pill(cx))
+                                            .bg(dot),
                                     )
-                                })
-                                .into_any_element(),
-                        );
+                                    .child(
+                                        div()
+                                            .text_size(rems(0.78))
+                                            .text_color(if active {
+                                                theme.text_primary
+                                            } else {
+                                                theme.text_muted
+                                            })
+                                            .child(lbl),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
                     }
 
-                    v_flex()
-                        .id("cust-grid-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_scrollbar()
-                        .p_0()
-                        .pb_2()
-                        .gap_0()
-                        .child(self.setting_card(
-                            "Data Grid Layout & Display",
-                            "Control table density, paging size, pinned serial gutter, and NULL styling.",
-                            theme,
-                            cx,
-                            |card| {
-                                card.child(self.slider_row(
-                                    "Grid Row Height",
-                                    "Vertical height of each spreadsheet row in the Data Grid",
-                                    format!("{:.0} px", self.prefs.grid_row_height),
-                                    &self.row_height_slider,
-                                    theme,
-                                    cx,
-                                ))
-                                .child(self.slider_row(
-                                    "Page Limit",
-                                    "Default rows loaded per table preview or pagination fetch",
-                                    format!("{} rows", self.prefs.page_size),
-                                    &self.page_size_slider,
-                                    theme,
-                                    cx,
-                                ))
-                                .child(self.toggle_setting_row(
-                                    "sw-col-types",
-                                    "Show Column Types in Header",
-                                    "Display SQL/BSON data type badge directly beneath column names",
-                                    self.prefs.show_column_types,
-                                    theme,
-                                    cx.listener(|this, checked, _, cx| {
-                                        this.prefs.show_column_types = *checked;
-                                        this.apply_preferences(cx);
-                                    }),
-                                ))
-                                .child(self.toggle_setting_row(
-                                    "sw-pin-serial",
-                                    "Pin Sl. No. (#) Column",
-                                    "Keep row numbers frozen with a solid opaque backing while scrolling right",
-                                    self.prefs.pin_serial_column,
-                                    theme,
-                                    cx.listener(|this, checked, _, cx| {
-                                        this.prefs.pin_serial_column = *checked;
-                                        this.apply_preferences(cx);
-                                    }),
-                                ))
-                                .child(self.toggle_setting_row(
-                                    "sw-null-badges",
-                                    "NULL Pill Badges",
-                                    "Render SQL NULL cells as subtle high-contrast pill tags",
-                                    self.prefs.show_null_badges,
-                                    theme,
-                                    cx.listener(|this, checked, _, cx| {
-                                        this.prefs.show_null_badges = *checked;
-                                        this.apply_preferences(cx);
-                                    }),
-                                ))
-                            },
-                        ))
+                    let color_tray_trigger = h_flex()
+                        .id(SharedString::from(format!("gc-trig-{}", cat.id())))
+                        .track_focus(&sw_fh)
+                        .h(px(22.0))
+                        .px_1p5()
+                        .gap_1()
+                        .items_center()
+                        .rounded(r_xs(cx))
+                        .cursor_pointer()
+                        .bg(if is_color_tray_open {
+                            resolved_col.opacity(0.18)
+                        } else {
+                            theme.bg_surface.opacity(0.75)
+                        })
+                        .border_1()
+                        .border_color(if is_color_tray_open {
+                            resolved_col
+                        } else {
+                            theme.border
+                        })
+                        .hover(|s| s.border_color(theme.accent))
+                        .focus_ring(sw_focused, px(0.), window, cx)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Toggle color presets (Enter/Space)")
+                                .build(window, cx)
+                        })
+                        .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.expanded_type_style_cat =
+                                    if this.expanded_type_style_cat == Some(cat) {
+                                        None
+                                    } else {
+                                        Some(cat)
+                                    };
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&sw_fh_click);
+                            this.expanded_type_style_cat =
+                                if this.expanded_type_style_cat == Some(cat) {
+                                    None
+                                } else {
+                                    Some(cat)
+                                };
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .size(px(8.0))
+                                .rounded(r_pill(cx))
+                                .bg(resolved_col),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(0.78))
+                                .text_color(theme.text_primary)
+                                .child(active_color_name),
+                        )
+                        .child(
+                            Icon::new(if is_color_tray_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(px(10.0))
+                            .text_color(theme.text_muted),
+                        );
+
+                    let align_btns = h_flex().flex_shrink_0().gap_0p5().children(
+                        [
+                            (GridTextAlign::Left, "L", "Align Left"),
+                            (GridTextAlign::Center, "C", "Align Center"),
+                            (GridTextAlign::Right, "R", "Align Right"),
+                        ]
+                        .into_iter()
+                        .map(|(align, short_lbl, tip)| {
+                            let active = st.align == align;
+                            let btn = Button::new(SharedString::from(format!(
+                                "ga-{}-{}",
+                                cat.id(),
+                                align.label()
+                            )))
+                            .compact()
+                            .with_size(btn_sz)
+                            .label(short_lbl)
+                            .tooltip(tip);
+                            (if active { btn.primary() } else { btn.outline() })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    style_for_category_mut(
+                                        &mut this.prefs.grid_type_styles,
+                                        cat,
+                                    )
+                                    .align = align;
+                                    this.apply_preferences(cx);
+                                }))
+                        }),
+                    );
+
+                    let init_h = initial_hex.clone();
+                    let picker_btn = Button::new(SharedString::from(format!("gc-pick-{}", cat.id())))
+                        .outline()
+                        .compact()
+                        .with_size(btn_sz)
+                        .icon(IconName::Palette)
+                        .tooltip("Open Visual Color Picker or Enter Hex")
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
+                            let p = ev.position();
+                            let pos = if f32::from(p.x) <= 1.0 && f32::from(p.y) <= 1.0 {
+                                let vp = window.viewport_size();
+                                gpui::point(vp.width * 0.5 - px(138.0), vp.height * 0.4)
+                            } else {
+                                p
+                            };
+                            this.open_color_picker(
+                                ColorPickerTarget::GridTypeColor(cat),
+                                cat.label(),
+                                &init_h,
+                                pos,
+                                window,
+                                cx,
+                            );
+                        }));
+
+                    let mut row_col = v_flex()
+                        .id(SharedString::from(format!("gtype-{}", cat.id())))
+                        .w_full()
+                        .px_3()
+                        .py_1p5()
+                        .gap_1p5()
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.5))
                         .child(
                             h_flex()
                                 .flex_wrap()
-                                .gap_1p5()
-                                .px_3()
-                                .pt_2p5()
-                                .pb_1p5()
                                 .justify_between()
                                 .items_center()
-                                .border_b_1()
-                                .border_color(theme.border.opacity(0.65))
+                                .gap_1p5()
                                 .child(
-                                    v_flex()
-                                        .min_w_0()
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w(px(96.0))
+                                        .gap_1p5()
+                                        .items_center()
                                         .child(
                                             div()
-                                                .text_size(rems(0.76))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(theme.text_secondary)
-                                                .child("COLUMN TYPE ALIGNMENT & COLORS"),
+                                                .flex_shrink_0()
+                                                .text_color(cat_col)
+                                                .child(Icon::new(cat_icon).size(px(13.5))),
                                         )
                                         .child(
                                             div()
-                                                .text_size(rems(0.74))
-                                                .text_color(theme.text_muted)
-                                                .child("Pick alignment and expand presets or open custom color picker."),
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(theme.text_primary)
+                                                .child(cat.label()),
                                         ),
                                 )
                                 .child(
-                                    Button::new("reset-grid-types")
-                                        .outline()
-                                        .compact()
-                                        .with_size(btn_sz)
-                                        .icon(IconName::Undo2)
-                                        .label("Reset Defaults")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.prefs.grid_type_styles = GridTypeStyles::default();
-                                            this.apply_preferences(cx);
-                                        })),
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .items_center()
+                                        .child(align_btns)
+                                        .child(color_tray_trigger)
+                                        .child(picker_btn),
                                 ),
-                        )
-                        .children(type_rows)
-                        .into_any_element()
+                        );
+                    if is_color_tray_open {
+                        row_col = row_col.child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_1()
+                                .pt_1()
+                                .items_center()
+                                .children(tray_presets),
+                        );
+                    }
+                    type_rows.push(row_col.into_any_element());
                 }
 
-                CustomizeTab::Fonts => v_flex()
-                    .id("cust-font-scroll")
-                    .flex_1()
-                    .min_h_0()
+                let header_bar = h_flex()
+                    .flex_wrap()
+                    .gap_1p5()
+                    .px_3()
+                    .pt_2()
+                    .pb_1p5()
+                    .justify_between()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.65))
+                    .child(
+                        div()
+                            .text_size(rems(0.74))
+                            .text_color(theme.text_muted)
+                            .child("Pick alignment and expand presets or open color picker."),
+                    )
+                    .child(
+                        Button::new("reset-grid-types")
+                            .outline()
+                            .compact()
+                            .with_size(btn_sz)
+                            .icon(IconName::Undo2)
+                            .label("Reset Defaults")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prefs.grid_type_styles = GridTypeStyles::default();
+                                this.apply_preferences(cx);
+                            })),
+                    );
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0()
+                        .child(header_bar)
+                        .children(type_rows),
+                )
+            } else {
+                None
+            };
+            let types_node = self.wrap_tree_node(
+                "leaf:grid_types",
+                1,
+                "L2 TYPE STYLES",
+                "Column Type Colors & Alignment",
+                "Per-type value color and horizontal alignment across every result grid",
+                types_open,
+                theme,
+                window,
+                cx,
+                types_body,
+            );
+
+            Some(
+                v_flex()
+                    .w_full()
                     .min_w_0()
-                    .overflow_scrollbar()
-                    .p_0()
-                    .pb_2()
                     .gap_0()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .px_3()
-                            .py_2p5()
-                            .gap_1()
-                            .border_b_1()
-                            .border_color(theme.border.opacity(0.65))
-                            .text_xs()
-                            .child(
-                                div()
-                                    .font_family(SharedString::from(self.prefs.ui_font_family.clone()))
-                                    .truncate()
-                                    .child(format!(
-                                        "Active UI: {}",
-                                        if self.prefs.ui_font_family == ".SystemUIFont" {
-                                            "System Native (.SystemUIFont)"
-                                        } else {
-                                            &self.prefs.ui_font_family
-                                        }
-                                    )),
+                    .child(behavior_node)
+                    .child(types_node),
+            )
+        } else {
+            None
+        };
+        self.wrap_tree_node(
+            "branch:grid",
+            0,
+            "L1 DATA GRID",
+            "Data Grid, Paging & Type Formatting",
+            "Row height, progressive scroll batches, WHERE bar, column types & per-type styling",
+            branch_open,
+            theme,
+            window,
+            cx,
+            branch_body,
+        )
+    }
+
+    fn render_fonts_settings_branch(
+        &self,
+        force_open: bool,
+        font_filter: &str,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let branch_open = self.is_tree_node_open("branch:fonts", force_open);
+        let branch_body = if branch_open {
+            let btn_sz = adaptive_control_size(&self.prefs);
+            let in_sz = adaptive_input_size(&self.prefs);
+
+            let sizes_open = self.is_tree_node_open("leaf:font_sizes", force_open);
+            let sizes_body = if sizes_open {
+                let ui_sz = self.slider_row(
+                    "UI Font Size",
+                    "Controls sidebars, tabs, menus, and setting labels",
+                    format!("{:.1} px", self.prefs.ui_font_size),
+                    &self.ui_font_size_slider,
+                    theme,
+                    cx,
+                );
+                let scale_row = self.slider_row(
+                    "UI Scale (Zoom · Mod + / -)",
+                    "Global DPI scaling across every pane and toolbar",
+                    format!("{:.0}%", self.prefs.ui_scale * 100.0),
+                    &self.ui_scale_slider,
+                    theme,
+                    cx,
+                );
+                let code_sz = self.slider_row(
+                    "Code & Grid Font",
+                    "Monospace size for SQL console and table cells",
+                    format!("{:.1} px", self.prefs.editor_font_size),
+                    &self.font_size_slider,
+                    theme,
+                    cx,
+                );
+                let card_body = v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(ui_sz)
+                    .child(scale_row)
+                    .child(code_sz);
+                Some(
+                    v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
+                        "Sizes & Scale",
+                        "Fine-tune UI chrome vs code readability.",
+                        theme,
+                        cx,
+                        move |card| card.child(card_body),
+                    )),
+                )
+            } else {
+                None
+            };
+            let sizes_node = self.wrap_tree_node(
+                "leaf:font_sizes",
+                1,
+                "L2 SIZING",
+                "Font Sizes & Global Zoom",
+                "Scale text independently for chrome labels vs SQL & table cells",
+                sizes_open,
+                theme,
+                window,
+                cx,
+                sizes_body,
+            );
+
+            let families_open = self.is_tree_node_open("leaf:font_families", force_open);
+            let families_body = if families_open {
+                let matching_fonts: Vec<String> = if font_filter.is_empty() {
+                    self.available_fonts.iter().take(28).cloned().collect()
+                } else {
+                    let mut scored_fonts: Vec<(i32, &String)> = self
+                        .available_fonts
+                        .iter()
+                        .filter_map(|f| fuzzy_match_score(font_filter, f).map(|s| (s, f)))
+                        .collect();
+                    scored_fonts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+                    scored_fonts.into_iter().take(28).map(|(_, f)| f.clone()).collect()
+                };
+
+                let mut font_rows: Vec<gpui::AnyElement> = Vec::with_capacity(matching_fonts.len());
+                for (ix, fname) in matching_fonts.into_iter().enumerate() {
+                    let f_ui = fname.clone();
+                    let f_mono = fname.clone();
+                    let is_mono_built_in = ui_assets::BUNDLED_MONO_FONTS.contains(&fname.as_str());
+                    let ui_active = self.prefs.ui_font_family == fname;
+                    let mono_active = self.prefs.mono_font_family == fname;
+                    let preview_name = if fname == ".SystemUIFont" {
+                        "System Native"
+                    } else {
+                        fname.as_str()
+                    };
+                    let preview_sample = if is_mono_built_in {
+                        format!("{preview_name} · SELECT 123, 'UTF-8'")
+                    } else {
+                        format!("{preview_name} · Crisp Native UI")
+                    };
+                    let ui_btn = {
+                        let b = Button::new(("set-ui-f", ix))
+                            .compact()
+                            .with_size(btn_sz)
+                            .label("UI");
+                        (if ui_active { b.primary() } else { b.outline() }).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.select_ui_font(&f_ui, cx);
+                            },
+                        ))
+                    };
+                    let mut actions = h_flex().flex_none().gap_1().child(ui_btn);
+                    if is_mono_built_in {
+                        let mo_btn = {
+                            let b = Button::new(("set-mo-f", ix))
+                                .compact()
+                                .with_size(btn_sz)
+                                .label("Mono");
+                            (if mono_active { b.primary() } else { b.outline() }).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.select_mono_font(&f_mono, cx);
+                                }),
                             )
-                            .child(
-                                div()
-                                    .font_family(SharedString::from(self.prefs.mono_font_family.clone()))
-                                    .text_color(theme.accent)
-                                    .truncate()
-                                    .child(format!(
-                                        "Code/Mono ({}): SELECT id, 'UTF-8 +/- alpha' FROM shifts;",
-                                        self.prefs.mono_font_family
-                                    )),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .px_3()
-                            .pt_2p5()
-                            .pb_2()
-                            .gap_1p5()
-                            .border_b_1()
-                            .border_color(theme.border.opacity(0.65))
-                            .child(
-                                div()
-                                    .text_size(rems(0.76))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(theme.text_secondary)
-                                    .child("BUILT-IN FONTS (PREVIEW & ASSIGN)"),
-                            )
-                            .child(Input::new(&self.font_filter_input).with_size(in_sz)),
-                    )
-                    .children(matching_fonts.into_iter().enumerate().map(|(ix, fname)| {
-                        let f_ui = fname.clone();
-                        let f_mono = fname.clone();
-                        let is_mono_built_in = ui_assets::BUNDLED_MONO_FONTS
-                            .contains(&fname.as_str());
-                        let ui_active = self.prefs.ui_font_family == fname;
-                        let mono_active = self.prefs.mono_font_family == fname;
-                        let preview_name = if fname == ".SystemUIFont" {
-                            "System Native"
-                        } else {
-                            fname.as_str()
                         };
-                        let preview_sample = if is_mono_built_in {
-                            format!("{preview_name} · SELECT 123, 'UTF-8'")
-                        } else {
-                            format!("{preview_name} · Crisp Native UI")
-                        };
+                        actions = actions.child(mo_btn);
+                    }
+                    font_rows.push(
                         h_flex()
                             .id(("kosh-font", ix))
                             .w_full()
@@ -1039,104 +1427,476 @@ impl KoshWorkspace {
                                     .flex_1()
                                     .min_w(px(110.0))
                                     .text_xs()
-                                    .font_family(SharedString::from(fname.clone()))
+                                    .font_family(SharedString::from(fname))
                                     .truncate()
                                     .child(preview_sample),
                             )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_1()
-                                    .child({
-                                        let b = Button::new(("set-ui-f", ix))
-                                            .compact()
-                                            .with_size(btn_sz)
-                                            .label("UI");
-                                        (if ui_active { b.primary() } else { b.outline() })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.select_ui_font(&f_ui, cx);
-                                            }))
-                                    })
-                                    .when(is_mono_built_in, |row| {
-                                        row.child({
-                                            let b = Button::new(("set-mo-f", ix))
-                                                .compact()
-                                                .with_size(btn_sz)
-                                                .label("Mono");
-                                            (if mono_active { b.primary() } else { b.outline() })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.select_mono_font(&f_mono, cx);
-                                                }))
-                                        })
-                                    }),
-                            )
-                    }))
-                    .into_any_element(),
+                            .child(actions)
+                            .into_any_element(),
+                    );
+                }
 
-                CustomizeTab::Shortcuts => self
-                    .render_shortcut_editor(theme, "studio-kb", cx)
-                    .into_any_element(),
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .px_3()
+                                .py_2()
+                                .gap_1()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.65))
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .font_family(SharedString::from(
+                                            self.prefs.ui_font_family.clone(),
+                                        ))
+                                        .truncate()
+                                        .child(format!(
+                                            "Active UI: {}",
+                                            if self.prefs.ui_font_family == ".SystemUIFont" {
+                                                "System Native (.SystemUIFont)"
+                                            } else {
+                                                &self.prefs.ui_font_family
+                                            }
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(SharedString::from(
+                                            self.prefs.mono_font_family.clone(),
+                                        ))
+                                        .text_color(theme.accent)
+                                        .truncate()
+                                        .child(format!(
+                                            "Code/Mono ({}): SELECT id, 'UTF-8 +/- alpha' FROM shifts;",
+                                            self.prefs.mono_font_family
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1p5()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.55))
+                                .child(Input::new(&self.font_filter_input).with_size(in_sz)),
+                        )
+                        .children(font_rows),
+                )
+            } else {
+                None
+            };
+            let families_node = self.wrap_tree_node(
+                "leaf:font_families",
+                1,
+                "L2 FAMILIES",
+                "Bundled UI & Code Fonts",
+                "Zero-dependency embedded UTF-8 fonts guaranteed identical on every OS",
+                families_open,
+                theme,
+                window,
+                cx,
+                families_body,
+            );
 
-                CustomizeTab::ThemeStudio => v_flex()
-                    .id("cust-theme-scroll")
-                    .flex_1()
-                    .min_h_0()
+            Some(
+                v_flex()
+                    .w_full()
                     .min_w_0()
-                    .overflow_scrollbar()
-                    .p_0()
-                    .pb_2()
                     .gap_0()
-                    .child(self.render_theme_gallery_group("DARK & OLED DISPLAYS", &themes, true, theme, window, cx))
-                    .child(self.render_theme_gallery_group("LIGHT & DAYLIGHT DISPLAYS", &themes, false, theme, window, cx))
+                    .child(sizes_node)
+                    .child(families_node),
+            )
+        } else {
+            None
+        };
+        self.wrap_tree_node(
+            "branch:fonts",
+            0,
+            "L1 FONTS",
+            "Typography, Zoom & Bundled Fonts",
+            "UI scale, font sizes, and crisp bundled cross-platform UI & monospace fonts",
+            branch_open,
+            theme,
+            window,
+            cx,
+            branch_body,
+        )
+    }
+
+    fn render_themes_settings_branch(
+        &self,
+        force_open: bool,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let branch_open = self.is_tree_node_open("branch:themes", force_open);
+        let branch_body = if branch_open {
+            let in_sz = adaptive_input_size(&self.prefs);
+
+            let gallery_open = self.is_tree_node_open("leaf:theme_gallery", force_open);
+            let gallery_body = if gallery_open {
+                let themes = self.extensions.themes();
+                let dark_group = self.render_theme_gallery_group(
+                    "DARK & OLED DISPLAYS",
+                    &themes,
+                    true,
+                    theme,
+                    window,
+                    cx,
+                );
+                let light_group = self.render_theme_gallery_group(
+                    "LIGHT & DAYLIGHT DISPLAYS",
+                    &themes,
+                    false,
+                    theme,
+                    window,
+                    cx,
+                );
+                Some(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0()
+                        .child(dark_group)
+                        .child(light_group),
+                )
+            } else {
+                None
+            };
+            let gallery_node = self.wrap_tree_node(
+                "leaf:theme_gallery",
+                1,
+                "L2 PRESETS",
+                "Display-Calibrated Theme Presets",
+                "OLED pure black, low-glare studio, and daylight high-contrast presets",
+                gallery_open,
+                theme,
+                window,
+                cx,
+                gallery_body,
+            );
+
+            let creator_open = self.is_tree_node_open("leaf:theme_creator", force_open);
+            let creator_body = if creator_open {
+                Some(
+                    v_flex()
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(Input::new(&self.theme_creator.name_input).with_size(in_sz)),
+                                )
+                                .child(
+                                    Switch::new("tc-dark-sw")
+                                        .with_size(in_sz)
+                                        .checked(self.theme_creator.is_dark)
+                                        .label("Dark")
+                                        .on_click(cx.listener(|this, v, _, cx| {
+                                            this.theme_creator.is_dark = *v;
+                                            this.preview_theme_creator_live(cx);
+                                        })),
+                                ),
+                        )
+                        .child(Input::new(&self.theme_creator.id_input).with_size(in_sz))
+                        .child(self.color_swatch_row("bg_base", "Background", &self.theme_creator.bg_base_input, theme, window, cx))
+                        .child(self.color_swatch_row("bg_sidebar", "Sidebar / Dock", &self.theme_creator.bg_sidebar_input, theme, window, cx))
+                        .child(self.color_swatch_row("bg_surface", "Surface", &self.theme_creator.bg_surface_input, theme, window, cx))
+                        .child(self.color_swatch_row("border", "Border", &self.theme_creator.border_input, theme, window, cx))
+                        .child(self.color_swatch_row("accent", "Accent", &self.theme_creator.accent_input, theme, window, cx))
+                        .child(self.color_swatch_row("text_primary", "Text Primary", &self.theme_creator.text_primary_input, theme, window, cx))
+                        .child(self.color_swatch_row("selection_bg", "Selection", &self.theme_creator.selection_bg_input, theme, window, cx))
+                        .child(self.color_swatch_row("success", "Success", &self.theme_creator.success_input, theme, window, cx))
+                        .child(self.color_swatch_row("warning", "Warning", &self.theme_creator.warning_input, theme, window, cx))
+                        .child(self.color_swatch_row("danger", "Danger", &self.theme_creator.danger_input, theme, window, cx))
+                        .child(
+                            Button::new("save-custom-theme-btn")
+                                .primary()
+                                .with_size(in_sz)
+                                .label("Save Custom Theme Pack")
+                                .on_click(cx.listener(|this, _, _, cx| this.save_theme_creator_pack(cx))),
+                        ),
+                )
+            } else {
+                None
+            };
+            let creator_node = self.wrap_tree_node(
+                "leaf:theme_creator",
+                1,
+                "L2 PALETTE STUDIO",
+                "Custom Theme Authoring (Live Preview)",
+                "Edit every semantic token with visual color picker or hex & save to extensions",
+                creator_open,
+                theme,
+                window,
+                cx,
+                creator_body,
+            );
+
+            Some(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_0()
+                    .child(gallery_node)
+                    .child(creator_node),
+            )
+        } else {
+            None
+        };
+        self.wrap_tree_node(
+            "branch:themes",
+            0,
+            "L1 THEMES",
+            "Themes & Live Palette Studio",
+            "Switch curated OLED, Dark & Daylight palettes or author custom JSON themes",
+            branch_open,
+            theme,
+            window,
+            cx,
+            branch_body,
+        )
+    }
+
+    pub(super) fn render_customize_panel(
+        &self,
+        theme: &ResolvedKoshTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let btn_sz = adaptive_control_size(&self.prefs);
+        let search_raw = self.customize_filter_input.read(cx).value().trim().to_ascii_lowercase();
+        let is_searching = !search_raw.is_empty();
+        let matches_kw = |haystack: &str| -> bool {
+            !is_searching
+                || ui_components::command_palette::fuzzy_matches(&search_raw, haystack)
+        };
+        let font_filter = if is_searching {
+            search_raw.clone()
+        } else {
+            self.font_filter_input.read(cx).value().trim().to_ascii_lowercase()
+        };
+
+        let show_ws_branch =
+            matches_kw("workspace layout chrome corner rounding gap opacity blur vibrancy focus ring explorer timeout history update beta");
+        let show_grid_branch =
+            matches_kw("data grid transpose row height progressive scroll page limit type color alignment pin serial null where");
+        let show_fonts_branch =
+            matches_kw("font typography zoom scale size ui mono family ibm plex inter lilex jetbrains fira space");
+        let show_themes_branch =
+            matches_kw("theme palette oled dark light contrast color picker custom");
+        let show_keys_branch =
+            matches_kw("shortcut keyboard keymap keybinding transpose find grid filter");
+
+        let mut scroll_body = v_flex()
+            .id("cust-tree-scroll")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_scrollbar()
+            .p_0()
+            .pb_2()
+            .gap_0();
+
+        if is_searching || self.customize_tab == CustomizeTab::Appearance {
+            if !is_searching || matches_kw("theme layout shelf toolbar size default view where") {
+                scroll_body = scroll_body.child(self.render_root_settings_node(is_searching, theme, window, cx));
+            }
+            if show_ws_branch {
+                scroll_body = scroll_body.child(self.render_workspace_settings_branch(is_searching, theme, window, cx));
+            }
+            if show_grid_branch {
+                scroll_body = scroll_body.child(self.render_grid_settings_branch(is_searching, theme, window, cx));
+            }
+            if show_fonts_branch {
+                scroll_body = scroll_body.child(self.render_fonts_settings_branch(is_searching, &font_filter, theme, window, cx));
+            }
+            if show_themes_branch {
+                scroll_body = scroll_body.child(self.render_themes_settings_branch(is_searching, theme, window, cx));
+            }
+            if show_keys_branch {
+                let keys_open = self.is_tree_node_open("branch:shortcuts", is_searching);
+                let keys_body = keys_open.then(|| {
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_0()
+                        .child(self.render_shortcut_editor(theme, "studio-tree-kb", cx))
+                });
+                scroll_body = scroll_body.child(self.wrap_tree_node(
+                    "branch:shortcuts",
+                    0,
+                    "L1 KEYMAP",
+                    "Keyboard Shortcuts & Bindings",
+                    "Customize any workspace, console, navigation, or data grid shortcut",
+                    keys_open,
+                    theme,
+                    window,
+                    cx,
+                    keys_body,
+                ));
+            }
+        } else {
+            scroll_body = match self.customize_tab {
+                CustomizeTab::DataGrid => scroll_body.child(self.render_grid_settings_branch(true, theme, window, cx)),
+                CustomizeTab::Fonts => scroll_body.child(self.render_fonts_settings_branch(true, &font_filter, theme, window, cx)),
+                CustomizeTab::ThemeStudio => scroll_body.child(self.render_themes_settings_branch(true, theme, window, cx)),
+                CustomizeTab::Shortcuts => scroll_body.child(self.render_shortcut_editor(theme, "studio-kb", cx)),
+                CustomizeTab::Appearance => scroll_body,
+            };
+        }
+
+        v_flex()
+            .size_full()
+            .rounded_bl(cx.theme().panel_radius)
+            .rounded_br(cx.theme().panel_radius)
+            .bg(gpui::transparent_black())
+            .overflow_hidden()
+            .child(
+                v_flex()
+                    .w_full()
+                    .p_1p5()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
                     .child(
-                        v_flex()
+                        h_flex()
                             .w_full()
-                            .px_3()
-                            .py_2p5()
-                            .gap_2()
+                            .flex_wrap()
+                            .gap_1()
+                            .items_center()
                             .child(
                                 div()
-                                    .text_size(rems(0.76))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(theme.text_secondary)
-                                    .child("THEME CREATOR STUDIO (LIVE PREVIEW)"),
+                                    .flex_1()
+                                    .min_w(px(140.0))
+                                    .child(
+                                        Input::new(&self.customize_filter_input)
+                                            .with_size(btn_sz)
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(12.0))
+                                                    .text_color(theme.text_muted),
+                                            )
+                                            .cleanable(true),
+                                    ),
                             )
                             .child(
                                 h_flex()
-                                    .gap_1p5()
-                                    .child(div().flex_1().child(Input::new(&self.theme_creator.name_input).with_size(in_sz)))
+                                    .gap_0p5()
+                                    .flex_none()
+                                    .items_center()
                                     .child(
-                                        Switch::new("tc-dark-sw")
-                                            .with_size(in_sz)
-                                            .checked(self.theme_creator.is_dark)
-                                            .label("Dark")
-                                            .on_click(cx.listener(|this, v, _, cx| {
-                                                this.theme_creator.is_dark = *v;
-                                                this.preview_theme_creator_live(cx);
+                                        Button::new("cust-depth-root")
+                                            .compact()
+                                            .with_size(btn_sz)
+                                            .label("Root")
+                                            .tooltip("Show only top-layer essential settings")
+                                            .map(|b| if self.customize_depth == 0 { b.primary() } else { b.ghost() })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.customize_depth = 0;
+                                                this.customize_tab = CustomizeTab::Appearance;
+                                                this.expanded_settings_branches.clear();
+                                                this.expanded_settings_branches.insert("layer:root".to_string());
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("cust-expand-all")
+                                            .ghost()
+                                            .compact()
+                                            .with_size(btn_sz)
+                                            .icon(IconName::Plus)
+                                            .tooltip("Expand all settings layers")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.customize_depth = 2;
+                                                for id in [
+                                                    "layer:root",
+                                                    "branch:workspace",
+                                                    "leaf:surfaces",
+                                                    "leaf:focus",
+                                                    "leaf:limits",
+                                                    "branch:grid",
+                                                    "leaf:grid_behavior",
+                                                    "leaf:grid_types",
+                                                    "branch:fonts",
+                                                    "leaf:font_sizes",
+                                                    "leaf:font_families",
+                                                    "branch:themes",
+                                                    "leaf:theme_gallery",
+                                                    "leaf:theme_creator",
+                                                    "branch:shortcuts",
+                                                ] {
+                                                    this.expanded_settings_branches.insert(id.to_string());
+                                                }
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("cust-collapse-all")
+                                            .ghost()
+                                            .compact()
+                                            .with_size(btn_sz)
+                                            .icon(IconName::Minus)
+                                            .tooltip("Collapse sub-branches to layer overview")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.customize_depth = 1;
+                                                this.expanded_settings_branches.clear();
+                                                this.expanded_settings_branches.insert("layer:root".to_string());
+                                                cx.notify();
                                             })),
                                     ),
-                            )
-                            .child(Input::new(&self.theme_creator.id_input).with_size(in_sz))
-                            .child(self.color_swatch_row("bg_base", "Background", &self.theme_creator.bg_base_input, theme, window, cx))
-                            .child(self.color_swatch_row("bg_sidebar", "Sidebar / Dock", &self.theme_creator.bg_sidebar_input, theme, window, cx))
-                            .child(self.color_swatch_row("bg_surface", "Surface", &self.theme_creator.bg_surface_input, theme, window, cx))
-                            .child(self.color_swatch_row("border", "Border", &self.theme_creator.border_input, theme, window, cx))
-                            .child(self.color_swatch_row("accent", "Accent", &self.theme_creator.accent_input, theme, window, cx))
-                            .child(self.color_swatch_row("text_primary", "Text Primary", &self.theme_creator.text_primary_input, theme, window, cx))
-                            .child(self.color_swatch_row("selection_bg", "Selection", &self.theme_creator.selection_bg_input, theme, window, cx))
-                            .child(self.color_swatch_row("success", "Success", &self.theme_creator.success_input, theme, window, cx))
-                            .child(self.color_swatch_row("warning", "Warning", &self.theme_creator.warning_input, theme, window, cx))
-                            .child(self.color_swatch_row("danger", "Danger", &self.theme_creator.danger_input, theme, window, cx))
-                            .child(
-                                Button::new("save-custom-theme-btn")
-                                    .primary()
-                                    .with_size(in_sz)
-                                    .label("Save Custom Theme Pack")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_theme_creator_pack(cx))),
                             ),
                     )
-                    .into_any_element(),
-            })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap_1()
+                            .child(self.subtab_button("ct-app", "All Tree", self.customize_tab == CustomizeTab::Appearance, cx.listener(|this, _, _, cx| {
+                                this.customize_tab = CustomizeTab::Appearance;
+                                cx.notify();
+                            })))
+                            .child(self.subtab_button("ct-grid", "Grid", self.customize_tab == CustomizeTab::DataGrid, cx.listener(|this, _, _, cx| {
+                                this.customize_tab = CustomizeTab::DataGrid;
+                                this.expanded_settings_branches.insert("branch:grid".to_string());
+                                this.expanded_settings_branches.insert("leaf:grid_behavior".to_string());
+                                this.expanded_settings_branches.insert("leaf:grid_types".to_string());
+                                cx.notify();
+                            })))
+                            .child(self.subtab_button("ct-font", "Fonts", self.customize_tab == CustomizeTab::Fonts, cx.listener(|this, _, _, cx| {
+                                this.ensure_all_fonts_registered(cx);
+                                this.customize_tab = CustomizeTab::Fonts;
+                                this.expanded_settings_branches.insert("branch:fonts".to_string());
+                                this.expanded_settings_branches.insert("leaf:font_sizes".to_string());
+                                this.expanded_settings_branches.insert("leaf:font_families".to_string());
+                                cx.notify();
+                            })))
+                            .child(self.subtab_button("ct-theme", "Themes", self.customize_tab == CustomizeTab::ThemeStudio, cx.listener(|this, _, _, cx| {
+                                this.customize_tab = CustomizeTab::ThemeStudio;
+                                this.expanded_settings_branches.insert("branch:themes".to_string());
+                                this.expanded_settings_branches.insert("leaf:theme_gallery".to_string());
+                                cx.notify();
+                            })))
+                            .child(self.subtab_button("ct-keys", "Shortcuts", self.customize_tab == CustomizeTab::Shortcuts, cx.listener(|this, _, _, cx| {
+                                this.customize_tab = CustomizeTab::Shortcuts;
+                                this.expanded_settings_branches.insert("branch:shortcuts".to_string());
+                                cx.notify();
+                            }))),
+                    ),
+            )
+            .child(scroll_body)
     }
 
     pub(super) fn color_swatch_row(
@@ -1645,7 +2405,7 @@ impl KoshWorkspace {
         theme: &ResolvedKoshTheme,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::Div {
         let active_canonical = KoshThemeSpec::canonical_id(&self.prefs.active_theme_id);
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for t in themes.iter().filter(|t| t.is_dark == want_dark).cloned() {
@@ -1760,6 +2520,12 @@ impl KoshWorkspace {
             ShortcutCategory::Navigation,
             ShortcutCategory::DataGrid,
         ];
+        let kb_filter = self
+            .customize_filter_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
 
         let btn_sz = adaptive_control_size(&self.prefs);
         v_flex()
@@ -1801,13 +2567,25 @@ impl KoshWorkspace {
                             })),
                     ),
             )
-            .children(categories.into_iter().map(|cat| {
+            .children(categories.into_iter().filter_map(|cat| {
                 let items: Vec<_> = SHORTCUT_DESCRIPTORS
                     .iter()
                     .filter(|d| d.category == cat)
+                    .filter(|d| {
+                        kb_filter.is_empty()
+                            || ui_components::command_palette::fuzzy_matches(&kb_filter, d.label)
+                            || ui_components::command_palette::fuzzy_matches(&kb_filter, d.id)
+                            || ui_components::command_palette::fuzzy_matches(
+                                &kb_filter,
+                                &self.keymap.display_for(d.id),
+                            )
+                    })
                     .collect();
+                if items.is_empty() {
+                    return None;
+                }
 
-                v_flex()
+                Some(v_flex()
                     .w_full()
                     .gap_0()
                     .border_b_1()
@@ -1907,7 +2685,7 @@ impl KoshWorkspace {
                                         })),
                                     ),
                             )
-                    }))
+                    })))
             }))
     }
 

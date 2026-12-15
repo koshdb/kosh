@@ -271,13 +271,27 @@ impl DatabaseSession for RedisValkeySession {
 
     async fn fetch_table_page(
         &self,
+        schema: Option<&str>,
+        table: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
+        self.fetch_table_page_where(schema, table, None, offset, limit)
+            .await
+    }
+
+    async fn fetch_table_page_where(
+        &self,
         _schema: Option<&str>,
         table: &str,
+        where_clause: Option<&str>,
         _offset: usize,
         limit: usize,
     ) -> Result<QueryResult> {
-        // `table` represents either a key namespace prefix (e.g. `user:*`) or a single key
-        let pattern = if table.ends_with('*') {
+        // `table` represents either a key namespace prefix (e.g. `user:*`) or a custom filter MATCH pattern.
+        let pattern = if let Some(custom) = where_clause.map(str::trim).filter(|s| !s.is_empty()) {
+            custom.to_string()
+        } else if table.ends_with('*') {
             table.to_string()
         } else {
             format!("{table}*")

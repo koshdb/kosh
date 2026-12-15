@@ -517,21 +517,36 @@ impl InputState {
         cx: &mut Context<Self>,
     ) {
         if let InputMode::CodeEditor {
-                language,
-                highlighter,
-                ..
-            } = &mut self.mode {
+            language,
+            highlighter,
+            ..
+        } = &mut self.mode
+        {
             *language = new_language.into();
             *highlighter.borrow_mut() = None;
+            self._pending_update = true;
         }
+        self.mode
+            .update_highlighter(&(0..0), &self.text, "", false, cx);
         cx.notify();
     }
 
     fn reset_highlighter(&mut self, cx: &mut Context<Self>) {
         if let InputMode::CodeEditor { highlighter, .. } = &mut self.mode {
             *highlighter.borrow_mut() = None;
+            self._pending_update = true;
         }
+        self.mode
+            .update_highlighter(&(0..0), &self.text, "", false, cx);
         cx.notify();
+    }
+
+    pub fn is_searchable(&self) -> bool {
+        self.searchable
+    }
+
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_action_search(&Search, window, cx);
     }
 
     #[inline]

@@ -505,6 +505,18 @@ impl DatabaseSession for MongoSession {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult> {
+        self.fetch_table_page_where(schema, table, None, offset, limit)
+            .await
+    }
+
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
         let started = Instant::now();
         let active_db = self.active_db.read().clone();
         let db_name = schema.unwrap_or(&active_db).to_string();
@@ -513,15 +525,34 @@ impl DatabaseSession for MongoSession {
         {
             *self.active_db.write() = sc.trim().to_string();
         }
+        let filter: Document = match where_clause.map(str::trim).filter(|s| !s.is_empty()) {
+            None => doc! {},
+            Some(raw) => {
+                let norm = normalize_extended_json_helpers(raw);
+                let val: serde_json::Value = serde_json::from_str(&norm)
+                    .context("MongoDB filter must be valid JSON (e.g. {\"status\": \"paid\"})")?;
+                mongodb::bson::to_document(&val)?
+            }
+        };
+        let eff_limit = limit.max(1);
         let coll = self.client.database(&db_name).collection::<Document>(table);
-        let total = coll.estimated_document_count().await.ok();
+        let total = if filter.is_empty() {
+            coll.estimated_document_count().await.ok()
+        } else {
+            None
+        };
         let mut cursor = coll
-            .find(doc! {})
+            .find(filter)
             .skip(offset as u64)
-            .limit(limit as i64)
+            .limit((eff_limit as i64).saturating_add(1))
             .await?;
         let mut docs = Vec::new();
+        let mut fetched_more = false;
         while let Some(doc) = cursor.try_next().await? {
+            if docs.len() >= eff_limit {
+                fetched_more = true;
+                break;
+            }
             docs.push(doc);
         }
         let mut res = documents_to_result(
@@ -531,9 +562,8 @@ impl DatabaseSession for MongoSession {
         );
         res.page_offset = offset;
         res.total_estimated_rows = total;
-        res.has_more = total
-            .map(|t| (offset + res.grid.row_count) < t as usize)
-            .unwrap_or(res.grid.row_count == limit);
+        res.has_more = fetched_more
+            || total.is_some_and(|t| (offset + res.grid.row_count) < t as usize);
         Ok(res)
     }
 

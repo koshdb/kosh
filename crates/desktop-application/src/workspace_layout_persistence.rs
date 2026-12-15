@@ -61,6 +61,8 @@ pub struct WorkspaceLayoutSnapshot {
     pub version: usize,
     pub window_bounds: Option<PersistedWindowBounds>,
     pub dock_area: Option<DockAreaState>,
+    #[serde(default)]
+    pub minimized_panels: Vec<(String, String)>,
 }
 
 pub fn workspace_layout_path(config_dir: &Path) -> PathBuf {
@@ -216,6 +218,7 @@ mod tests {
                 right_dock: None,
                 bottom_dock: None,
             }),
+            minimized_panels: Vec::new(),
         };
 
         save_workspace_layout(&dir, &snap).expect("save layout");

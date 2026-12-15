@@ -244,6 +244,12 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         },
     },
     ShortcutDescriptor {
+        id: "find_in_tab",
+        label: "Find / Filter in Active Tab",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+f",
+    },
+    ShortcutDescriptor {
         id: "grid_edit_cell",
         label: "Edit Active Cell",
         category: ShortcutCategory::DataGrid,
@@ -338,6 +344,24 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         label: "Jump Foreign Key Relation",
         category: ShortcutCategory::DataGrid,
         default_binding: "Mod+g",
+    },
+    ShortcutDescriptor {
+        id: "grid_transpose",
+        label: "Transpose Grid Rows & Columns",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Shift+t",
+    },
+    ShortcutDescriptor {
+        id: "grid_column_search",
+        label: "Search / Jump Grid Columns",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Shift+l",
+    },
+    ShortcutDescriptor {
+        id: "grid_focus_where",
+        label: "Focus Top WHERE Clause Bar",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Shift+w",
     },
 ];
 
