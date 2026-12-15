@@ -10,6 +10,33 @@ use crate::theme_and_preferences_bridge::ResolvedKoshTheme;
 pub(super) const GUTTER_WIDTH: f32 = 54.0;
 pub(super) const HEADER_HEIGHT: f32 = 42.0;
 pub(super) const COMPACT_HEADER_HEIGHT: f32 = 28.0;
+pub(super) const TRANSPOSED_FIELD_WIDTH: f32 = 210.0;
+pub(super) const TRANSPOSED_RECORD_WIDTH: f32 = 176.0;
+pub(super) const MAX_PROGRESSIVE_ROWS: usize = 5000;
+
+/// Compute the visible column window `[start..end)` + spacers for uniform fixed-width record columns
+/// in transposed view in O(1) time.
+pub(crate) fn visible_uniform_col_window(
+    total: usize,
+    col_w: f32,
+    gutter_w: f32,
+    scroll_x: f32,
+    viewport_w: f32,
+) -> (usize, usize, f32, f32) {
+    if total == 0 || col_w <= 1.0 {
+        return (0, 0, 0.0, 0.0);
+    }
+    let overscan = 240.0_f32;
+    let sx = scroll_x.max(0.0);
+    let win_start = (sx - overscan - gutter_w).max(0.0);
+    let win_end = (sx + viewport_w.max(400.0) + overscan - gutter_w).max(0.0);
+
+    let vis_start = ((win_start / col_w).floor() as usize).min(total - 1);
+    let vis_end = (((win_end / col_w).ceil() as usize) + 1).min(total);
+    let left_spacer = vis_start as f32 * col_w;
+    let right_spacer = total.saturating_sub(vis_end) as f32 * col_w;
+    (vis_start, vis_end, left_spacer, right_spacer)
+}
 
 /// Compute the horizontally visible column range `[start..end)` plus exact left/right
 /// pixel spacer widths so total row & header width stays identical without building
@@ -85,9 +112,20 @@ pub enum DataGridEvent {
     },
     RefreshRequested,
     PageRequested(i32),
+    WhereSubmitted(String),
+    LoadMoreRequested,
+    TransposedChanged(bool),
     PinSerialChanged(bool),
     ShowColumnTypesChanged(bool),
     OpenTypeStyleConfig,
+}
+
+pub fn parse_result_view_mode(raw: &str) -> ResultViewMode {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "json" => ResultViewMode::Json,
+        "text" => ResultViewMode::Text,
+        _ => ResultViewMode::Table,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +235,11 @@ pub struct GridMetricsConfig {
     pub show_column_types: bool,
     pub control_size: Size,
     pub type_styles: GridTypeStyles,
+    pub default_view_mode: String,
+    pub default_transposed: bool,
+    pub show_where_bar: bool,
+    pub progressive_page_size: usize,
+    pub toolbar_label_mode: String,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

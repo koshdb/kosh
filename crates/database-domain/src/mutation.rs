@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::engine::EngineKind;
 use crate::result::{ColumnMeta, GridData, TableRef};
@@ -18,13 +19,22 @@ impl CellCoord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellRange {
     pub start: CellCoord,
     pub end: CellCoord,
+    pub allowed_rows: Option<Arc<BTreeSet<usize>>>,
 }
 
 impl CellRange {
+    pub fn new(start: CellCoord, end: CellCoord) -> Self {
+        Self {
+            start,
+            end,
+            allowed_rows: None,
+        }
+    }
+
     pub fn normalized(&self) -> (usize, usize, usize, usize) {
         let r0 = self.start.row.min(self.end.row);
         let r1 = self.start.row.max(self.end.row);
@@ -35,12 +45,23 @@ impl CellRange {
 
     pub fn contains(&self, coord: CellCoord) -> bool {
         let (r0, r1, c0, c1) = self.normalized();
-        coord.row >= r0 && coord.row <= r1 && coord.col >= c0 && coord.col <= c1
+        coord.row >= r0
+            && coord.row <= r1
+            && coord.col >= c0
+            && coord.col <= c1
+            && self
+                .allowed_rows
+                .as_ref()
+                .is_none_or(|rows| rows.contains(&coord.row))
     }
 
     pub fn cell_count(&self) -> usize {
         let (r0, r1, c0, c1) = self.normalized();
-        (r1 - r0 + 1) * (c1 - c0 + 1)
+        let row_cnt = match &self.allowed_rows {
+            Some(rows) => rows.range(r0..=r1).count(),
+            None => r1 - r0 + 1,
+        };
+        row_cnt * (c1 - c0 + 1)
     }
 }
 
@@ -70,13 +91,18 @@ impl GridSelection {
         self.clear();
         self.anchor = Some(coord);
         self.active = Some(coord);
-        self.ranges.push(CellRange {
-            start: coord,
-            end: coord,
-        });
+        self.ranges.push(CellRange::new(coord, coord));
     }
 
     pub fn extend_cell_range(&mut self, to: CellCoord) {
+        self.extend_cell_range_filtered(to, None);
+    }
+
+    pub fn extend_cell_range_filtered(
+        &mut self,
+        to: CellCoord,
+        allowed_rows: Option<Arc<BTreeSet<usize>>>,
+    ) {
         let anchor = self.anchor.unwrap_or(to);
         self.anchor = Some(anchor);
         self.active = Some(to);
@@ -85,11 +111,13 @@ impl GridSelection {
             *last = CellRange {
                 start: anchor,
                 end: to,
+                allowed_rows,
             };
         } else {
             self.ranges.push(CellRange {
                 start: anchor,
                 end: to,
+                allowed_rows,
             });
         }
     }
@@ -129,6 +157,34 @@ impl GridSelection {
         self.active = Some(CellCoord::new(to_row, col));
     }
 
+    pub fn extend_row_range_filtered(&mut self, to_row: usize, visible_rows: &[usize]) {
+        let anchor = self.row_anchor.unwrap_or(to_row);
+        self.row_anchor = Some(anchor);
+        self.selected_rows.clear();
+        if let (Some(a_ix), Some(b_ix)) = (
+            visible_rows.iter().position(|&r| r == anchor),
+            visible_rows.iter().position(|&r| r == to_row),
+        ) {
+            let (lo, hi) = if a_ix <= b_ix { (a_ix, b_ix) } else { (b_ix, a_ix) };
+            for &r in &visible_rows[lo..=hi] {
+                self.selected_rows.insert(r);
+            }
+        } else {
+            let (r0, r1) = if anchor <= to_row {
+                (anchor, to_row)
+            } else {
+                (to_row, anchor)
+            };
+            for r in r0..=r1 {
+                if visible_rows.contains(&r) {
+                    self.selected_rows.insert(r);
+                }
+            }
+        }
+        let col = self.active.map(|c| c.col).unwrap_or(0);
+        self.active = Some(CellCoord::new(to_row, col));
+    }
+
     pub fn toggle_row(&mut self, row: usize) {
         self.row_anchor = Some(row);
         if self.selected_rows.contains(&row) {
@@ -149,7 +205,29 @@ impl GridSelection {
         let end = CellCoord::new(row_count - 1, col_count - 1);
         self.anchor = Some(start);
         self.active = Some(end);
-        self.ranges.push(CellRange { start, end });
+        self.ranges.push(CellRange::new(start, end));
+    }
+
+    pub fn select_all_visible(&mut self, visible_rows: &[usize], col_count: usize) {
+        self.clear();
+        if visible_rows.is_empty() || col_count == 0 {
+            return;
+        }
+        let min_r = *visible_rows.iter().min().unwrap_or(&0);
+        let max_r = *visible_rows.iter().max().unwrap_or(&0);
+        let start = CellCoord::new(min_r, 0);
+        let end = CellCoord::new(max_r, col_count - 1);
+        let set: BTreeSet<usize> = visible_rows.iter().copied().collect();
+        self.anchor = Some(CellCoord::new(visible_rows[0], 0));
+        self.active = Some(CellCoord::new(
+            visible_rows[visible_rows.len() - 1],
+            col_count - 1,
+        ));
+        self.ranges.push(CellRange {
+            start,
+            end,
+            allowed_rows: Some(Arc::new(set)),
+        });
     }
 
     pub fn is_row_selected(&self, row: usize) -> bool {
@@ -178,9 +256,17 @@ impl GridSelection {
         }
         for range in &self.ranges {
             let (r0, r1, c0, c1) = range.normalized();
-            for r in r0..=r1 {
-                for c in c0..=c1 {
-                    set.insert(CellCoord::new(r, c));
+            if let Some(allowed) = &range.allowed_rows {
+                for &r in allowed.range(r0..=r1) {
+                    for c in c0..=c1 {
+                        set.insert(CellCoord::new(r, c));
+                    }
+                }
+            } else {
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        set.insert(CellCoord::new(r, c));
+                    }
                 }
             }
         }
@@ -495,5 +581,43 @@ impl StagedChanges {
         }
 
         Ok(statements)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtered_selection_selects_only_visible_rows_and_persists_after_unfilter() {
+        let mut sel = GridSelection::default();
+        let visible = vec![1usize, 4usize, 7usize];
+        let allowed: Arc<BTreeSet<usize>> = Arc::new(visible.iter().copied().collect());
+
+        sel.select_single_cell(CellCoord::new(1, 0));
+        sel.extend_cell_range_filtered(CellCoord::new(7, 1), Some(allowed));
+
+        assert!(sel.is_cell_selected(CellCoord::new(1, 0)));
+        assert!(sel.is_cell_selected(CellCoord::new(4, 1)));
+        assert!(sel.is_cell_selected(CellCoord::new(7, 1)));
+        // Hidden rows in between must NOT be selected, even after filter clears.
+        assert!(!sel.is_cell_selected(CellCoord::new(2, 0)));
+        assert!(!sel.is_cell_selected(CellCoord::new(5, 1)));
+
+        let picked = sel.all_selected_cells(3);
+        let picked_rows: BTreeSet<usize> = picked.into_iter().map(|c| c.row).collect();
+        assert_eq!(picked_rows, BTreeSet::from([1usize, 4usize, 7usize]));
+
+        sel.select_single_row(1);
+        sel.extend_row_range_filtered(7, &visible);
+        assert_eq!(sel.selected_rows, BTreeSet::from([1usize, 4usize, 7usize]));
+
+        sel.select_all_visible(&visible, 3);
+        let all_picked: BTreeSet<usize> = sel
+            .all_selected_cells(3)
+            .into_iter()
+            .map(|c| c.row)
+            .collect();
+        assert_eq!(all_picked, BTreeSet::from([1usize, 4usize, 7usize]));
     }
 }

@@ -8,6 +8,7 @@ use gpui::{
     deferred, div, point, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use database_domain::{
     CellCoord, EngineKind, ForeignKeyInfo, GridSelection, QueryResult, StagedChanges, Value,
 };
@@ -65,8 +66,26 @@ pub struct DataGridView {
 
     // Filtering & sorting via display row index map so CellCoord edits stay exact
     filter_input: Entity<InputState>,
+    filter_enabled: bool,
+    where_input: Entity<InputState>,
+    applied_where: String,
+    show_where_bar: bool,
+    transposed: bool,
+    context_label: Option<String>,
+    loading_more: bool,
+    progressive_page_size: usize,
+    toolbar_label_mode: String,
+    table_identity: Option<String>,
+    view_mode_explicitly_set: bool,
     sort_col: Option<(usize, bool)>,
     display_rows: Vec<usize>,
+
+    // Quick Column / Field finder popover for wide tables
+    col_search_open: bool,
+    col_search_input: Entity<InputState>,
+    col_search_scroll: UniformListScrollHandle,
+    col_search_selected_ix: usize,
+    highlighted_col: Option<usize>,
 
     // In-cell direct editing + space-aware contextual popover
     edit_input: Entity<InputState>,
@@ -110,8 +129,14 @@ impl DataGridView {
         let edit_input = cx.new(|cx| InputState::new(window, cx).placeholder("Value..."));
         let filter_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Filter rows...")
+                .placeholder("Filter visible rows...")
                 .clean_on_escape()
+        });
+        let where_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("WHERE clause (Enter to query table)...")
+        });
+        let col_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Find column or field...")
         });
         let sub_enter = cx.subscribe_in(&edit_input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -123,10 +148,43 @@ impl DataGridView {
 
         let sub_filter = cx.subscribe_in(&filter_input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
+                if !this.filter_input.read(cx).value().trim().is_empty() && !this.filter_enabled {
+                    this.filter_enabled = true;
+                }
                 this.rebuild_display_rows(cx);
                 cx.notify();
             }
         });
+
+        let sub_where = cx.subscribe_in(&where_input, window, |this, inp, ev: &InputEvent, _, cx| {
+            match ev {
+                InputEvent::PressEnter { .. } => {
+                    let clause = inp.read(cx).value().trim().to_string();
+                    this.submit_where_clause(clause, cx);
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }
+        });
+
+        let sub_col_search = cx.subscribe_in(&col_search_input, window, |this, _, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Change => {
+                    this.col_search_selected_ix = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.confirm_column_search(window, cx);
+                }
+                _ => {}
+            }
+        });
+
+        let initial_view_mode = parse_result_view_mode(&metrics.default_view_mode);
+        let initial_transposed = metrics.default_transposed;
+        let initial_where_bar = metrics.show_where_bar;
+        let initial_page_size = metrics.progressive_page_size.clamp(25, 2000);
+        let initial_label_mode = metrics.toolbar_label_mode;
 
         Self {
             focus_handle: cx.focus_handle(),
@@ -152,8 +210,24 @@ impl DataGridView {
             resizing_col: None,
             suppress_next_header_click: false,
             filter_input,
+            filter_enabled: true,
+            where_input,
+            applied_where: String::new(),
+            show_where_bar: initial_where_bar,
+            transposed: initial_transposed,
+            context_label: None,
+            loading_more: false,
+            progressive_page_size: initial_page_size,
+            toolbar_label_mode: initial_label_mode,
+            table_identity: None,
+            view_mode_explicitly_set: false,
             sort_col: None,
             display_rows: Vec::new(),
+            col_search_open: false,
+            col_search_input,
+            col_search_scroll: UniformListScrollHandle::new(),
+            col_search_selected_ix: 0,
+            highlighted_col: None,
             edit_input,
             editing_anchor: None,
             editing_cells: Vec::new(),
@@ -164,14 +238,14 @@ impl DataGridView {
             calendar_state: None,
             time_state: None,
             context_menu: None,
-            view_mode: ResultViewMode::Table,
+            view_mode: initial_view_mode,
             loading_status: None,
             viewer_scroll: UniformListScrollHandle::new(),
             collapsed_scopes: HashSet::new(),
             cached_viewer_lines: Vec::new(),
             cached_viewer_scopes: Vec::new(),
             theme: metrics.theme,
-            _subs: vec![sub_enter, sub_filter],
+            _subs: vec![sub_enter, sub_filter, sub_where, sub_col_search],
         }
     }
 
@@ -226,6 +300,178 @@ impl DataGridView {
         self.show_column_types = metrics.show_column_types;
         self.control_size = metrics.control_size;
         self.type_styles = metrics.type_styles;
+        self.show_where_bar = metrics.show_where_bar;
+        self.progressive_page_size = metrics.progressive_page_size.clamp(25, 2000);
+        self.toolbar_label_mode = metrics.toolbar_label_mode;
+        if !self.view_mode_explicitly_set {
+            let next_mode = parse_result_view_mode(&metrics.default_view_mode);
+            if self.view_mode != next_mode {
+                self.view_mode = next_mode;
+                self.rebuild_viewer_lines();
+            }
+            self.transposed = metrics.default_transposed;
+        }
+        cx.notify();
+    }
+
+    pub fn set_context_label(&mut self, label: Option<String>, cx: &mut Context<Self>) {
+        if self.context_label != label {
+            self.context_label = label;
+            cx.notify();
+        }
+    }
+
+    pub fn set_where_clause(&mut self, clause: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.applied_where = clause.trim().to_string();
+        let next_text = self.applied_where.clone();
+        self.where_input.update(cx, |inp, cx| {
+            if inp.value() != next_text {
+                inp.set_value(next_text, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn submit_where_clause(&mut self, clause: String, cx: &mut Context<Self>) {
+        self.applied_where = clause.trim().to_string();
+        let out = self.applied_where.clone();
+        cx.emit(DataGridEvent::WhereSubmitted(out));
+        cx.notify();
+    }
+
+    pub fn clear_where_clause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.applied_where.clear();
+        self.where_input
+            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        cx.emit(DataGridEvent::WhereSubmitted(String::new()));
+        cx.notify();
+    }
+
+    pub fn focus_where(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_where_bar {
+            self.show_where_bar = true;
+        }
+        self.where_input.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn set_transposed(&mut self, transposed: bool, cx: &mut Context<Self>) {
+        if self.transposed != transposed {
+            self.transposed = transposed;
+            self.view_mode_explicitly_set = true;
+            self.scroll_handle
+                .0
+                .borrow_mut()
+                .base_handle
+                .set_offset(point(px(0.0), px(0.0)));
+            self.header_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+            cx.emit(DataGridEvent::TransposedChanged(transposed));
+            cx.notify();
+        }
+    }
+
+    pub fn set_loading_more(&mut self, loading: bool, cx: &mut Context<Self>) {
+        if self.loading_more != loading {
+            self.loading_more = loading;
+            cx.notify();
+        }
+    }
+
+    pub fn trigger_load_more_if_needed(&mut self, cx: &mut Context<Self>) {
+        let cur_total = self.result.grid.row_count + self.staged.inserted_rows.len();
+        if self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS {
+            self.loading_more = true;
+            cx.emit(DataGridEvent::LoadMoreRequested);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_column_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.result.columns.is_empty() {
+            return;
+        }
+        self.col_search_open = !self.col_search_open;
+        if self.col_search_open {
+            self.col_search_selected_ix = 0;
+            self.col_search_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+        } else {
+            self.focus_handle.focus(window);
+        }
+        cx.notify();
+    }
+
+    fn filtered_columns(&self, cx: &App) -> Vec<usize> {
+        let needle = self.col_search_input.read(cx).value().trim().to_ascii_lowercase();
+        (0..self.result.columns.len())
+            .filter(|&ix| {
+                if needle.is_empty() {
+                    return true;
+                }
+                let meta = &self.result.columns[ix];
+                ui_components::command_palette::fuzzy_matches(&needle, &meta.name)
+                    || ui_components::command_palette::fuzzy_matches(&needle, &meta.data_type)
+            })
+            .collect()
+    }
+
+    fn confirm_column_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let matches = self.filtered_columns(cx);
+        if let Some(&col_ix) = matches
+            .get(self.col_search_selected_ix)
+            .or_else(|| matches.first())
+        {
+            self.jump_to_column(col_ix, window, cx);
+        }
+    }
+
+    pub fn jump_to_column(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if col_ix >= self.result.columns.len() {
+            return;
+        }
+        self.highlighted_col = Some(col_ix);
+        self.col_search_open = false;
+        if let Some(&first_vis_row) = self.display_rows.first() {
+            let active_row = self
+                .selection
+                .active
+                .map(|c| c.row)
+                .filter(|r| self.display_rows.contains(r))
+                .unwrap_or(first_vis_row);
+            let vis_row = self
+                .display_rows
+                .iter()
+                .position(|&r| r == active_row)
+                .unwrap_or(0);
+            let coord = CellCoord::new(active_row, col_ix);
+            self.selection.select_single_cell(coord);
+            self.ensure_cell_visible(vis_row, vis_row, col_ix);
+            self.emit_inspect(coord, cx);
+        }
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    pub fn append_result_page(&mut self, next_page: QueryResult, cx: &mut Context<Self>) {
+        self.loading_more = false;
+        let same_shape = next_page.columns.len() == self.result.columns.len()
+            && (self.result.grid.col_count == 0
+                || next_page.grid.col_count == self.result.grid.col_count);
+        if same_shape {
+            if self.result.grid.col_count == 0 {
+                self.result.grid.col_count = next_page.grid.col_count;
+            }
+            self.result.grid.cells.extend(next_page.grid.cells);
+            self.result.grid.row_count += next_page.grid.row_count;
+            self.result.has_more = next_page.has_more;
+            self.result.page_offset = next_page.page_offset;
+            if let Some(total) = next_page.total_estimated_rows {
+                self.result.total_estimated_rows = Some(total);
+            }
+            self.rebuild_display_rows(cx);
+        }
         cx.notify();
     }
 
@@ -236,11 +482,30 @@ impl DataGridView {
         foreign_keys: Vec<ForeignKeyInfo>,
         cx: &mut Context<Self>,
     ) {
+        let next_identity = result
+            .source_table
+            .as_ref()
+            .map(|t| format!("{:?}:{:?}:{}", engine, t.schema, t.name));
+        let same_table = next_identity.is_some() && next_identity == self.table_identity;
+
         self.engine = engine;
+        self.table_identity = next_identity;
+        self.loading_more = false;
         self.foreign_keys = foreign_keys;
-        self.col_widths = (0..result.columns.len())
-            .map(|c| Self::estimate_column_width(&result, c))
-            .collect();
+
+        let cols_changed = self.col_widths.len() != result.columns.len()
+            || !same_table
+            || result
+                .columns
+                .iter()
+                .zip(self.result.columns.iter())
+                .any(|(a, b)| a.name != b.name);
+        if cols_changed {
+            self.col_widths = (0..result.columns.len())
+                .map(|c| Self::estimate_column_width(&result, c))
+                .collect();
+            self.highlighted_col = None;
+        }
         self.result = result;
         self.selection.clear();
         self.staged.clear();
@@ -250,12 +515,14 @@ impl DataGridView {
         self.editing_cell_bounds = None;
         self.context_menu = None;
         self.pending_multi_sel = None;
-        self.scroll_handle
-            .0
-            .borrow_mut()
-            .base_handle
-            .set_offset(point(px(0.0), px(0.0)));
-        self.sort_col = None;
+        if !same_table {
+            self.scroll_handle
+                .0
+                .borrow_mut()
+                .base_handle
+                .set_offset(point(px(0.0), px(0.0)));
+            self.sort_col = None;
+        }
         if self.view_mode == ResultViewMode::Table {
             self.cached_viewer_lines = Vec::new();
             self.cached_viewer_scopes = Vec::new();
@@ -310,6 +577,23 @@ impl DataGridView {
         self.filter_input.update(cx, |inp, cx| inp.focus(window, cx));
     }
 
+    pub fn active_filter_row_set(&self) -> Option<Arc<BTreeSet<usize>>> {
+        let total = self.result.grid.row_count + self.staged.inserted_rows.len();
+        if self.filter_enabled && self.display_rows.len() < total {
+            Some(Arc::new(self.display_rows.iter().copied().collect()))
+        } else {
+            None
+        }
+    }
+
+    pub fn set_filter_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.filter_enabled != enabled {
+            self.filter_enabled = enabled;
+            self.rebuild_display_rows(cx);
+            cx.notify();
+        }
+    }
+
     pub fn result(&self) -> &QueryResult {
         &self.result
     }
@@ -355,7 +639,11 @@ impl DataGridView {
 
     fn rebuild_display_rows(&mut self, cx: &App) {
         let total = self.result.grid.row_count + self.staged.inserted_rows.len();
-        let needle = self.filter_input.read(cx).value().trim().to_ascii_lowercase();
+        let needle = if self.filter_enabled {
+            self.filter_input.read(cx).value().trim().to_ascii_lowercase()
+        } else {
+            String::new()
+        };
         let cols = self.result.columns.len();
 
         let mut rows: Vec<usize> = (0..total)
@@ -396,6 +684,7 @@ impl DataGridView {
     pub fn set_view_mode(&mut self, mode: ResultViewMode, cx: &mut Context<Self>) {
         if self.view_mode != mode {
             self.view_mode = mode;
+            self.view_mode_explicitly_set = true;
             if mode == ResultViewMode::Table {
                 self.cached_viewer_lines = Vec::new();
                 self.cached_viewer_scopes = Vec::new();
@@ -1385,31 +1674,47 @@ impl DataGridView {
 
     fn ensure_cell_visible(&self, vis_row: usize, prev_vis_row: usize, col: usize) {
         let base_handle = self.scroll_handle.0.borrow().base_handle.clone();
+        let (v_item, prev_v_item) = if self.transposed {
+            (col, col)
+        } else {
+            (vis_row, prev_vis_row)
+        };
         let vp_h = f32::from(base_handle.bounds().size.height);
         let cur_top = -f32::from(base_handle.offset().y);
-        let row_top = vis_row as f32 * self.row_height;
-        let row_bot = row_top + self.row_height;
+        let item_top = v_item as f32 * self.row_height;
+        let item_bot = item_top + self.row_height;
 
         if vp_h > 1.0 {
-            if row_bot > cur_top + vp_h {
+            if item_bot > cur_top + vp_h {
                 self.scroll_handle
-                    .scroll_to_item(vis_row, ScrollStrategy::Bottom);
-            } else if row_top < cur_top {
+                    .scroll_to_item(v_item, ScrollStrategy::Bottom);
+            } else if item_top < cur_top {
                 self.scroll_handle
-                    .scroll_to_item(vis_row, ScrollStrategy::Top);
+                    .scroll_to_item(v_item, ScrollStrategy::Top);
             }
         } else {
-            let strat = if vis_row > prev_vis_row {
+            let strat = if v_item > prev_v_item {
                 ScrollStrategy::Bottom
             } else {
                 ScrollStrategy::Top
             };
-            self.scroll_handle.scroll_to_item(vis_row, strat);
+            self.scroll_handle.scroll_to_item(v_item, strat);
         }
 
-        let left_x: f32 = GUTTER_WIDTH + self.col_widths.iter().take(col).sum::<f32>();
-        let col_w = self.col_widths.get(col).copied().unwrap_or(140.0);
-        let right_x = left_x + col_w;
+        let (left_x, cell_w, min_x_guard) = if self.transposed {
+            (
+                TRANSPOSED_FIELD_WIDTH + vis_row as f32 * TRANSPOSED_RECORD_WIDTH,
+                TRANSPOSED_RECORD_WIDTH,
+                TRANSPOSED_FIELD_WIDTH,
+            )
+        } else {
+            (
+                GUTTER_WIDTH + self.col_widths.iter().take(col).sum::<f32>(),
+                self.col_widths.get(col).copied().unwrap_or(140.0),
+                if self.pin_serial_column { GUTTER_WIDTH } else { 0.0 },
+            )
+        };
+        let right_x = left_x + cell_w;
         let vp_w = f32::from(base_handle.bounds().size.width);
         if vp_w <= 1.0 {
             return;
@@ -1418,7 +1723,6 @@ impl DataGridView {
         let cur_scroll = -f32::from(offset.x);
         let min_scroll_x = -f32::from(base_handle.max_offset().width).max(0.0);
 
-        let min_x_guard = if self.pin_serial_column { GUTTER_WIDTH } else { 0.0 };
         if right_x > cur_scroll + vp_w - 20.0 {
             let target = -(right_x - vp_w + 24.0);
             offset.x = px(target.clamp(min_scroll_x, 0.0));
@@ -1435,9 +1739,11 @@ impl DataGridView {
     fn apply_navigation_key(
         selection: &mut GridSelection,
         display_rows: &[usize],
+        total_rows: usize,
         col_count: usize,
         key: &str,
         flags: NavKeyFlags,
+        transposed: bool,
     ) -> Option<(usize, usize, CellCoord)> {
         let vis_count = display_rows.len();
         if col_count == 0 || vis_count == 0 {
@@ -1463,19 +1769,36 @@ impl DataGridView {
 
         match key {
             "up" | "arrowup" if flags.plain_nav => {
-                next_vis_row = cur_vis_row.saturating_sub(1);
-                preserve_row_mode = row_only_selected;
+                if transposed {
+                    next_col = cur.col.saturating_sub(1);
+                } else {
+                    next_vis_row = cur_vis_row.saturating_sub(1);
+                    preserve_row_mode = row_only_selected;
+                }
             }
             "down" | "arrowdown" if flags.plain_nav => {
-                next_vis_row = (cur_vis_row + 1).min(vis_count - 1);
-                preserve_row_mode = row_only_selected;
+                if transposed {
+                    next_col = (cur.col + 1).min(col_count - 1);
+                } else {
+                    next_vis_row = (cur_vis_row + 1).min(vis_count - 1);
+                    preserve_row_mode = row_only_selected;
+                }
             }
             "left" | "arrowleft" if flags.plain_nav => {
-                next_col = cur.col.saturating_sub(1);
-                preserve_row_mode = row_only_selected && cur.col == 0;
+                if transposed {
+                    next_vis_row = cur_vis_row.saturating_sub(1);
+                    preserve_row_mode = row_only_selected && cur.col == 0;
+                } else {
+                    next_col = cur.col.saturating_sub(1);
+                    preserve_row_mode = row_only_selected && cur.col == 0;
+                }
             }
             "right" | "arrowright" if flags.plain_nav => {
-                next_col = (cur.col + 1).min(col_count - 1);
+                if transposed {
+                    next_vis_row = (cur_vis_row + 1).min(vis_count - 1);
+                } else {
+                    next_col = (cur.col + 1).min(col_count - 1);
+                }
             }
             "tab" if flags.plain_nav => {
                 if flags.shift {
@@ -1493,12 +1816,20 @@ impl DataGridView {
                 }
             }
             "pageup" if flags.plain_nav => {
-                next_vis_row = cur_vis_row.saturating_sub(20);
-                preserve_row_mode = row_only_selected;
+                if transposed {
+                    next_col = cur.col.saturating_sub(20);
+                } else {
+                    next_vis_row = cur_vis_row.saturating_sub(20);
+                    preserve_row_mode = row_only_selected;
+                }
             }
             "pagedown" if flags.plain_nav => {
-                next_vis_row = (cur_vis_row + 20).min(vis_count - 1);
-                preserve_row_mode = row_only_selected;
+                if transposed {
+                    next_col = (cur.col + 20).min(col_count - 1);
+                } else {
+                    next_vis_row = (cur_vis_row + 20).min(vis_count - 1);
+                    preserve_row_mode = row_only_selected;
+                }
             }
             "home" if !flags.alt => {
                 if flags.mod_or_ctrl {
@@ -1518,14 +1849,19 @@ impl DataGridView {
 
         let next_row = display_rows[next_vis_row];
         let next_coord = CellCoord::new(next_row, next_col);
+        let allowed_rows = if flags.shift && display_rows.len() < total_rows {
+            Some(Arc::new(display_rows.iter().copied().collect()))
+        } else {
+            None
+        };
         if preserve_row_mode {
             if flags.shift {
-                selection.extend_row_range(next_row);
+                selection.extend_row_range_filtered(next_row, display_rows);
             } else {
                 selection.select_single_row(next_row);
             }
         } else if flags.shift {
-            selection.extend_cell_range(next_coord);
+            selection.extend_cell_range_filtered(next_coord, allowed_rows);
         } else {
             selection.select_single_cell(next_coord);
         }
@@ -1535,6 +1871,41 @@ impl DataGridView {
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let mods = ev.keystroke.modifiers;
+
+        if self.col_search_open {
+            if shortcut_matches(cx, "cancel_or_close", &ev.keystroke) || key == "escape" {
+                self.col_search_open = false;
+                self.focus_handle.focus(window);
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            let matches = self.filtered_columns(cx);
+            if !matches.is_empty() {
+                if matches!(key, "down" | "arrowdown") {
+                    self.col_search_selected_ix =
+                        (self.col_search_selected_ix + 1).min(matches.len() - 1);
+                    self.col_search_scroll
+                        .scroll_to_item(self.col_search_selected_ix, ScrollStrategy::Bottom);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if matches!(key, "up" | "arrowup") {
+                    self.col_search_selected_ix = self.col_search_selected_ix.saturating_sub(1);
+                    self.col_search_scroll
+                        .scroll_to_item(self.col_search_selected_ix, ScrollStrategy::Top);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if key == "enter" {
+                    self.confirm_column_search(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
 
         if self.context_menu.is_some()
             && (shortcut_matches(cx, "cancel_or_close", &ev.keystroke) || key == "escape")
@@ -1593,12 +1964,41 @@ impl DataGridView {
             return;
         }
 
+        if shortcut_matches(cx, "grid_transpose", &ev.keystroke) {
+            self.set_transposed(!self.transposed, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "grid_column_search", &ev.keystroke) {
+            self.toggle_column_search(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "grid_focus_where", &ev.keystroke) {
+            self.focus_where(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "grid_focus_filter", &ev.keystroke)
+            || shortcut_matches(cx, "find_in_tab", &ev.keystroke)
+        {
+            self.focus_filter(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        let input_focused = self.filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.where_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.col_search_input.read(cx).focus_handle(cx).is_focused(window);
+        if input_focused {
+            return;
+        }
+
         let col_count = self.result.columns.len();
         let vis_count = self.display_rows.len();
-        if (key == "/" || ((mods.platform || mods.control) && key == "f"))
-            && !self.filter_input.read(cx).focus_handle(cx).is_focused(window)
-        {
-            self.filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+        let total_rows = self.result.grid.row_count + self.staged.inserted_rows.len();
+        if key == "/" && !mods.platform && !mods.control && !mods.alt {
+            self.focus_filter(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1625,6 +2025,7 @@ impl DataGridView {
             && let Some((next_vis_row, cur_vis_row, next_coord)) = Self::apply_navigation_key(
                 &mut self.selection,
                 &self.display_rows,
+                total_rows,
                 col_count,
                 key,
                 NavKeyFlags {
@@ -1632,6 +2033,7 @@ impl DataGridView {
                     plain_nav: true,
                     ..Default::default()
                 },
+                self.transposed,
             )
         {
             self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
@@ -1641,11 +2043,6 @@ impl DataGridView {
             return;
         }
 
-        if shortcut_matches(cx, "grid_focus_filter", &ev.keystroke) {
-            self.focus_filter(window, cx);
-            cx.stop_propagation();
-            return;
-        }
         if shortcut_matches(cx, "grid_refresh", &ev.keystroke) {
             cx.emit(DataGridEvent::RefreshRequested);
             cx.stop_propagation();
@@ -1682,8 +2079,6 @@ impl DataGridView {
             return;
         }
 
-        let col_count = self.result.columns.len();
-        let vis_count = self.display_rows.len();
         if col_count == 0 || vis_count == 0 {
             return;
         }
@@ -1704,8 +2099,11 @@ impl DataGridView {
             return;
         }
         if shortcut_matches(cx, "grid_select_all", &ev.keystroke) {
-            self.selection
-                .select_all(self.result.grid.row_count + self.staged.inserted_rows.len(), col_count);
+            if self.active_filter_row_set().is_some() {
+                self.selection.select_all_visible(&self.display_rows, col_count);
+            } else {
+                self.selection.select_all(total_rows, col_count);
+            }
             cx.notify();
             cx.stop_propagation();
             return;
@@ -1749,6 +2147,7 @@ impl DataGridView {
         if let Some((next_vis_row, cur_vis_row, next_coord)) = Self::apply_navigation_key(
             &mut self.selection,
             &self.display_rows,
+            total_rows,
             col_count,
             key,
             NavKeyFlags {
@@ -1757,6 +2156,7 @@ impl DataGridView {
                 mod_or_ctrl: mods.platform || mods.control,
                 alt: mods.alt,
             },
+            self.transposed,
         ) {
             self.ensure_cell_visible(next_vis_row, cur_vis_row, next_coord.col);
             self.emit_inspect(next_coord, cx);
@@ -2390,6 +2790,696 @@ impl DataGridView {
         )
         .with_priority(4)
     }
+
+    fn build_column_header_inner(
+        &self,
+        c: usize,
+        meta: &database_domain::ColumnMeta,
+        theme: &ResolvedKoshTheme,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        let is_fk = meta.is_foreign_key || self.fk_for_column(c).is_some();
+        let sort_asc = match self.sort_col {
+            Some((sc, asc)) if sc == c => Some(asc),
+            _ => None,
+        };
+        let is_highlighted = self.highlighted_col == Some(c);
+
+        v_flex()
+            .flex_1()
+            .overflow_hidden()
+            .justify_center()
+            .when(self.show_column_types, |v| v.gap_0p5())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .overflow_hidden()
+                    .items_center()
+                    .when(meta.is_primary_key, |h| {
+                        h.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(r_xs(cx))
+                                .bg(theme.accent_muted)
+                                .text_color(theme.selection_border)
+                                .text_size(rems(0.76))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child("PK"),
+                        )
+                    })
+                    .when(is_fk, |h| {
+                        h.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(r_xs(cx))
+                                .bg(theme.bg_elevated)
+                                .text_color(theme.success)
+                                .text_size(rems(0.76))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child("FK"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(rems(0.88))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if is_highlighted {
+                                theme.accent
+                            } else {
+                                theme.text_primary
+                            })
+                            .truncate()
+                            .child(meta.name.clone()),
+                    )
+                    .when_some(sort_asc, |h, asc| {
+                        h.child(
+                            Icon::new(if asc {
+                                IconName::SortAscending
+                            } else {
+                                IconName::SortDescending
+                            })
+                            .size(px(12.0))
+                            .text_color(theme.accent),
+                        )
+                    }),
+            )
+            .when(self.show_column_types, |v| {
+                v.child({
+                    let hdr_cat = classify_data_type(&meta.data_type, None);
+                    let hdr_style = style_for_category(&self.type_styles, hdr_cat);
+                    let hdr_col = resolve_grid_header_type_color(&hdr_style.color, theme);
+                    div()
+                        .text_size(rems(0.80))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(hdr_col)
+                        .truncate()
+                        .child(meta.data_type.clone())
+                })
+            })
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_row_select_cell(
+        id_prefix: &'static str,
+        grid_view: &Entity<DataGridView>,
+        r: usize,
+        vis_r: usize,
+        width: f32,
+        is_row_selected: bool,
+        is_deleted: bool,
+        is_inserted: bool,
+        is_pinned: bool,
+        border_bottom: bool,
+        theme: &ResolvedKoshTheme,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        let grid_gutter_left = grid_view.clone();
+        let grid_gutter_move = grid_view.clone();
+        let grid_gutter_right = grid_view.clone();
+        div()
+            .id((id_prefix, r))
+            .relative()
+            .occlude()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_r_1()
+            .when(border_bottom, |g| g.border_b_1())
+            .border_color(theme.border)
+            .bg(if is_pinned {
+                theme.bg_sticky
+            } else {
+                theme.bg_header
+            })
+            .when(is_row_selected, |g| {
+                g.child(div().absolute().size_full().bg(theme.accent_muted))
+            })
+            .text_xs()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(if is_deleted {
+                theme.danger
+            } else if is_inserted {
+                theme.success
+            } else {
+                theme.text_muted
+            })
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                grid_gutter_left.update(cx, |this, cx| {
+                    this.commit_active_edit_if_editing(window, cx);
+                    this.context_menu = None;
+                    if ev.modifiers.shift {
+                        let visible = this.display_rows.clone();
+                        this.selection.extend_row_range_filtered(r, &visible);
+                    } else if ev.modifiers.platform || ev.modifiers.control {
+                        this.selection.toggle_row(r);
+                    } else {
+                        this.selection.select_single_row(r);
+                        this.is_dragging_rows = true;
+                    }
+                    this.focus_handle.focus(window);
+                    this.ensure_cell_visible(vis_r, vis_r, 0);
+                    this.emit_inspect(CellCoord::new(r, 0), cx);
+                    cx.notify();
+                });
+            })
+            .on_mouse_move(move |_, _, cx| {
+                grid_gutter_move.update(cx, |this, cx| {
+                    if this.is_dragging_rows {
+                        let visible = this.display_rows.clone();
+                        this.selection.extend_row_range_filtered(r, &visible);
+                        this.ensure_cell_visible(vis_r, vis_r, 0);
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                grid_gutter_right.update(cx, |this, cx| {
+                    if !this.selection.is_row_selected(r) {
+                        this.selection.select_single_row(r);
+                    }
+                    this.context_menu = Some(GridContextMenu {
+                        position: ev.position,
+                        coord: CellCoord::new(r, 0),
+                    });
+                    this.focus_handle.focus(window);
+                    cx.notify();
+                });
+            })
+            .child(
+                div().relative().child(if is_inserted {
+                    SharedString::from("+")
+                } else if is_deleted {
+                    SharedString::from("×")
+                } else {
+                    SharedString::from((r + 1).to_string())
+                }),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_grid_cell(
+        view: &DataGridView,
+        grid_view: &Entity<DataGridView>,
+        r: usize,
+        vis_r: usize,
+        c: usize,
+        width: f32,
+        row_bg: gpui::Hsla,
+        theme: &ResolvedKoshTheme,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        let col_count = view.result.columns.len();
+        let coord = CellCoord::new(r, c);
+        let is_selected = view.selection.is_cell_selected(coord);
+        let is_active = view.selection.is_active(coord);
+        let is_editing_here = view.editing_anchor == Some(coord);
+        let is_modified = view.staged.cell_edits.contains_key(&coord);
+        let is_highlighted_col = view.highlighted_col == Some(c);
+
+        let val = view.effective_cell_value(r, c);
+        let fk_opt = view.fk_for_column(c).cloned();
+        let col_type_str = view
+            .result
+            .columns
+            .get(c)
+            .map(|m| m.data_type.as_str())
+            .unwrap_or("");
+        let val_cat = classify_data_type(col_type_str, Some(&val));
+        let val_style = style_for_category(&view.type_styles, val_cat).clone();
+        let value_fg = resolve_grid_color(&val_style.color, theme);
+
+        let cell_bg = if is_editing_here {
+            theme.bg_elevated
+        } else if is_modified {
+            theme.modified_cell_bg
+        } else if is_selected {
+            theme.selection_bg
+        } else if is_highlighted_col {
+            theme.accent_muted.opacity(0.45)
+        } else {
+            row_bg
+        };
+
+        if is_editing_here {
+            let gv_bounds = grid_view.clone();
+            return div()
+                .id(("grid-cell-edit", ((r as u64) << 32) | (c as u64)))
+                .relative()
+                .w(px(width))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .px_1()
+                .bg(cell_bg)
+                .border_2()
+                .border_color(theme.accent)
+                .child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            gv_bounds.update(cx, |this, cx| {
+                                this.active_cell_bounds = Some(bounds);
+                                if this.editing_cell_bounds != Some(bounds) {
+                                    this.editing_cell_bounds = Some(bounds);
+                                    cx.notify();
+                                }
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    div().flex_1().child(
+                        Input::new(&view.edit_input)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .with_size(view.control_size),
+                    ),
+                )
+                .into_any_element();
+        }
+
+        let cell_id = ((r as u64) << 32) | (c as u64);
+        let grid_cell_down = grid_view.clone();
+        let grid_cell_rdown = grid_view.clone();
+        let grid_cell_move = grid_view.clone();
+        let grid_cell_fk = grid_view.clone();
+        let grid_cell_bounds = grid_view.clone();
+        let fk_for_click = fk_opt.clone();
+        let val_for_click = val.clone();
+
+        div()
+            .id(("grid-cell", cell_id))
+            .group("cell")
+            .relative()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .gap_1()
+            .bg(cell_bg)
+            .border_r_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .cursor_pointer()
+            .when(is_active, |d| {
+                d.child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            grid_cell_bounds.update(cx, |this, _| {
+                                this.active_cell_bounds = Some(bounds);
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                let fk_copy = fk_for_click.clone();
+                let val_copy = val_for_click.clone();
+                grid_cell_down.update(cx, |this, cx| {
+                    this.context_menu = None;
+                    if (ev.modifiers.platform || ev.modifiers.control)
+                        && fk_copy.is_some()
+                        && !val_copy.is_null()
+                        && this.jump_relation_at_coord(coord, cx)
+                    {
+                        return;
+                    }
+                    if ev.click_count >= 2 {
+                        if let Some((prev_c, old_sel)) = this.pending_multi_sel.take()
+                            && prev_c == coord
+                        {
+                            this.selection = old_sel;
+                        } else if !this.selection.is_cell_selected(coord) {
+                            this.selection.select_single_cell(coord);
+                        }
+                        this.begin_edit_at(coord, window, cx);
+                        return;
+                    }
+                    this.commit_active_edit_if_editing(window, cx);
+                    if ev.modifiers.shift {
+                        this.pending_multi_sel = None;
+                        let allowed = this.active_filter_row_set();
+                        this.selection.extend_cell_range_filtered(coord, allowed);
+                    } else if ev.modifiers.platform || ev.modifiers.control {
+                        this.pending_multi_sel = None;
+                        this.selection.toggle_cell(coord);
+                    } else {
+                        let multi = this.selection.all_selected_cells(col_count).len() > 1;
+                        if multi && this.selection.is_cell_selected(coord) {
+                            this.pending_multi_sel = Some((coord, this.selection.clone()));
+                        } else {
+                            this.pending_multi_sel = None;
+                        }
+                        this.selection.select_single_cell(coord);
+                        this.is_dragging_selection = true;
+                    }
+                    this.focus_handle.focus(window);
+                    this.emit_inspect(coord, cx);
+                    cx.notify();
+                });
+            })
+            .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                grid_cell_rdown.update(cx, |this, cx| {
+                    this.commit_active_edit_if_editing(window, cx);
+                    if !this.selection.is_cell_selected(coord) {
+                        this.selection.select_single_cell(coord);
+                        this.emit_inspect(coord, cx);
+                    }
+                    this.context_menu = Some(GridContextMenu {
+                        position: ev.position,
+                        coord,
+                    });
+                    this.focus_handle.focus(window);
+                    cx.notify();
+                });
+            })
+            .on_mouse_move(move |_, _, cx| {
+                grid_cell_move.update(cx, |this, cx| {
+                    if this.is_dragging_selection {
+                        this.pending_multi_sel = None;
+                        let allowed = this.active_filter_row_set();
+                        this.selection.extend_cell_range_filtered(coord, allowed);
+                        this.ensure_cell_visible(vis_r, vis_r, c);
+                        cx.notify();
+                    }
+                });
+            })
+            .child(if val.is_null() && view.show_null_badges {
+                div()
+                    .flex_1()
+                    .flex()
+                    .map(|d| match val_style.align {
+                        GridTextAlign::Center => d.justify_center(),
+                        GridTextAlign::Right => d.justify_end(),
+                        GridTextAlign::Left => d.justify_start(),
+                    })
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(r_xs(cx))
+                            .bg(theme.null_badge_bg)
+                            .text_size(rems(0.82))
+                            .text_color(theme.text_muted)
+                            .child("NULL"),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .text_size(cx.theme().mono_font_size)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .map(|d| match val_style.align {
+                        GridTextAlign::Left => d,
+                        GridTextAlign::Center => d.text_center(),
+                        GridTextAlign::Right => d.text_right(),
+                    })
+                    .text_color(if is_modified {
+                        theme.warning
+                    } else if fk_opt.is_some() {
+                        theme.selection_border
+                    } else {
+                        value_fg
+                    })
+                    .truncate()
+                    .child(val.display_inline(120))
+                    .into_any_element()
+            })
+            .when_some(
+                view.fk_for_column(c).filter(|_| !val.is_null()).cloned(),
+                |cell, fk_link| {
+                    let val_nav = val.clone();
+                    let g_fk = grid_cell_fk.clone();
+                    cell.child(
+                        div()
+                            .id(("fk-jump", cell_id))
+                            .px_1()
+                            .py_0p5()
+                            .rounded(r_xs(cx))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme.accent)
+                            .bg(theme.accent_muted)
+                            .border_1()
+                            .border_color(theme.accent.opacity(0.45))
+                            .hover(|s| s.bg(theme.selection_bg))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                g_fk.update(cx, |_, cx| {
+                                    cx.emit(DataGridEvent::NavigateForeignKey {
+                                        fk: fk_link.clone(),
+                                        value: val_nav.clone(),
+                                    });
+                                });
+                            })
+                            .child(Icon::new(IconName::ExternalLink).size(px(13.0))),
+                    )
+                },
+            )
+            .when(is_active || is_modified, |cell| {
+                let (ring_w, ring_col) = if is_active {
+                    (px(2.0), theme.selection_border)
+                } else {
+                    (px(1.5), theme.warning.opacity(0.85))
+                };
+                cell.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .left_0()
+                        .border(ring_w)
+                        .border_color(ring_col)
+                        .when(is_modified, |ring| {
+                            ring.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .w(px(5.0))
+                                    .h(px(5.0))
+                                    .bg(theme.warning),
+                            )
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_column_search_popover(
+        &self,
+        theme: &ResolvedKoshTheme,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let matches = self.filtered_columns(cx);
+        let match_count = matches.len();
+        let selected_ix = self.col_search_selected_ix.min(match_count.saturating_sub(1));
+        let ge = cx.entity().clone();
+        let match_ids = std::sync::Arc::new(matches);
+        let match_ids_list = match_ids.clone();
+
+        div()
+            .id("grid-col-search-overlay")
+            .occlude()
+            .absolute()
+            .top(px(44.0))
+            .right(px(12.0))
+            .w(px(330.0))
+            .max_w(px(380.0))
+            .max_h(px(360.0))
+            .bg(theme.bg_modal)
+            .border_1()
+            .border_color(theme.accent.opacity(0.65))
+            .rounded(r_lg(cx))
+            .shadow_xl()
+            .overflow_hidden()
+            .p_2()
+            .gap_1p5()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_primary)
+                            .child(format!(
+                                "Columns & Fields ({}/{})",
+                                match_count,
+                                self.result.columns.len()
+                            )),
+                    )
+                    .child(
+                        Button::new("col-search-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.col_search_open = false;
+                                this.focus_handle.focus(window);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                Input::new(&self.col_search_input)
+                    .with_size(self.control_size)
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .size(px(12.0))
+                            .text_color(theme.text_muted),
+                    )
+                    .cleanable(true),
+            )
+            .child(if match_count == 0 {
+                div()
+                    .py_3()
+                    .text_center()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child("No matching columns")
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .h(px((match_count as f32 * 28.0).clamp(56.0, 240.0)))
+                    .w_full()
+                    .child(
+                        uniform_list("grid-col-search-list", match_count, move |range, _, cx| {
+                            let view = ge.read(cx);
+                            range
+                                .map(|idx| {
+                                    let col_ix = match_ids_list[idx];
+                                    let meta = &view.result.columns[col_ix];
+                                    let cat = classify_data_type(&meta.data_type, None);
+                                    let col_color = resolve_grid_header_type_color(
+                                        &style_for_category(&view.type_styles, cat).color,
+                                        &view.theme,
+                                    );
+                                    let active = idx == selected_ix;
+                                    let ge_pick = ge.clone();
+                                    h_flex()
+                                        .id(("col-search-item", col_ix))
+                                        .w_full()
+                                        .h(px(28.0))
+                                        .px_2()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .justify_between()
+                                        .rounded(r_xs(cx))
+                                        .cursor_pointer()
+                                        .bg(if active {
+                                            view.theme.selection_bg
+                                        } else {
+                                            gpui::transparent_black()
+                                        })
+                                        .hover(|s| s.bg(view.theme.bg_elevated))
+                                        .on_click(move |_, window, cx| {
+                                            ge_pick.update(cx, |this, cx| {
+                                                this.jump_to_column(col_ix, window, cx);
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(view.theme.text_muted)
+                                                        .child(format!("#{}", col_ix + 1)),
+                                                )
+                                                .when(meta.is_primary_key, |h| {
+                                                    h.child(
+                                                        div()
+                                                            .px_1()
+                                                            .rounded(r_xs(cx))
+                                                            .bg(view.theme.accent_muted)
+                                                            .text_size(rems(0.72))
+                                                            .text_color(view.theme.selection_border)
+                                                            .child("PK"),
+                                                    )
+                                                })
+                                                .when(
+                                                    meta.is_foreign_key || view.fk_for_column(col_ix).is_some(),
+                                                    |h| {
+                                                        h.child(
+                                                            div()
+                                                                .px_1()
+                                                                .rounded(r_xs(cx))
+                                                                .bg(view.theme.bg_elevated)
+                                                                .text_size(rems(0.72))
+                                                                .text_color(view.theme.success)
+                                                                .child("FK"),
+                                                        )
+                                                    },
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(view.theme.text_primary)
+                                                        .child(meta.name.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .max_w(px(110.0))
+                                                .truncate()
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_size(rems(0.76))
+                                                .text_color(col_color)
+                                                .child(meta.data_type.clone()),
+                                        )
+                                        .into_any_element()
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .track_scroll(self.col_search_scroll.clone())
+                        .size_full(),
+                    )
+                    .child(Scrollbar::vertical(&self.col_search_scroll))
+                    .into_any_element()
+            })
+    }
 }
 
 impl Render for DataGridView {
@@ -2408,6 +3498,19 @@ impl Render for DataGridView {
         let side_inset = if pr > 0.5 { (pr * 0.22).max(1.5) } else { 0.0 };
         let bottom_inset = if pr > 0.5 { (pr * 0.45).max(2.0) } else { 0.0 };
         let btn_sz = self.control_size;
+
+        let label_mode = self.toolbar_label_mode.as_str();
+        let show_btn_text = label_mode != "icons";
+        let full_btn_text = label_mode == "full";
+        let has_where_source = self.source_table_name().is_some();
+        let filter_has_text = !self.filter_input.read(cx).value().trim().is_empty();
+        let where_has_text = !self.where_input.read(cx).value().trim().is_empty();
+        let context_text = self
+            .context_label
+            .clone()
+            .or_else(|| self.source_table_name())
+            .unwrap_or_else(|| "Ad-hoc Query Result".to_string());
+        let total_raw_rows = self.result.grid.row_count + self.staged.inserted_rows.len();
 
         v_flex()
             .id("datagrid-root")
@@ -2463,32 +3566,196 @@ impl Render for DataGridView {
                 .absolute()
                 .size_full(),
             )
-            // Flat responsive DataGrid toolbar — cohesive non-wrapping sub-groups prevent overlap at any width
+            // 1. Active Connection / Table Context + DBeaver/DataGrip Top WHERE Filter Clause Strip
+            .when(col_count > 0 || self.context_label.is_some() || has_where_source, |root| {
+                root.child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .px_2()
+                        .py_1()
+                        .gap_1p5()
+                        .items_center()
+                        .bg(theme.bg_header.opacity(0.6))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .max_w(px(320.0))
+                                .min_w_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(r_xs(cx))
+                                .bg(theme.bg_elevated)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    Icon::new(IconName::Database)
+                                        .size(px(12.0))
+                                        .text_color(theme.accent),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(theme.text_primary)
+                                        .truncate()
+                                        .child(context_text),
+                                ),
+                        )
+                        .when(self.show_where_bar && has_where_source, |strip| {
+                            strip
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(160.0))
+                                        .child(
+                                            Input::new(&self.where_input)
+                                                .with_size(btn_sz)
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .prefix(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_family(cx.theme().mono_font_family.clone())
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                        .text_color(theme.accent)
+                                                        .child("WHERE"),
+                                                )
+                                                .cleanable(true),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("grid-where-apply")
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Play)
+                                        .when(show_btn_text, |b| b.label("Apply"))
+                                        .map(|b| {
+                                            if !self.applied_where.is_empty() || where_has_text {
+                                                b.primary()
+                                            } else {
+                                                b.ghost()
+                                            }
+                                        })
+                                        .tooltip(format!(
+                                            "Query table with WHERE filter ({})",
+                                            shortcut_label(cx, "grid_focus_where")
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let clause = this.where_input.read(cx).value().trim().to_string();
+                                            this.submit_where_clause(clause, cx);
+                                        })),
+                                )
+                                .when(!self.applied_where.is_empty() || where_has_text, |s| {
+                                    s.child(
+                                        Button::new("grid-where-clear")
+                                            .ghost()
+                                            .compact()
+                                            .with_size(btn_sz)
+                                            .icon(IconName::Close)
+                                            .tooltip("Clear server WHERE clause and reload table")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.clear_where_clause(window, cx);
+                                            })),
+                                    )
+                                })
+                        })
+                        .when(
+                            filter_has_text || self.loading_more || self.result.has_more,
+                            |strip| {
+                                let badge_txt = if self.loading_more {
+                                    "Loading more rows...".to_string()
+                                } else if filter_has_text {
+                                    format!(
+                                        "{}/{} visible{}",
+                                        vis_row_count,
+                                        total_raw_rows,
+                                        if self.filter_enabled { "" } else { " (filter paused)" }
+                                    )
+                                } else {
+                                    format!("{} loaded · scroll for more", total_raw_rows)
+                                };
+                                strip.child(
+                                    div()
+                                        .flex_none()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(r_xs(cx))
+                                        .bg(theme.bg_elevated)
+                                        .text_xs()
+                                        .text_color(if self.loading_more {
+                                            theme.warning
+                                        } else {
+                                            theme.text_muted
+                                        })
+                                        .child(badge_txt),
+                                )
+                            },
+                        ),
+                )
+            })
+            // 2. Icon-First Responsive DataGrid Toolbar — adaptive to Toolbar Label Mode
             .child(
                 h_flex()
                     .w_full()
                     .flex_wrap()
                     .px_2()
-                    .py_1p5()
-                    .gap_1p5()
+                    .py_1()
+                    .gap_1()
                     .items_center()
                     .bg(gpui::transparent_black())
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        div()
-                            .w(px(176.0))
+                        h_flex()
                             .flex_shrink_0()
+                            .gap_0p5()
+                            .items_center()
                             .child(
-                                Input::new(&self.filter_input)
+                                div()
+                                    .w(px(164.0))
+                                    .min_w(px(120.0))
+                                    .child(
+                                        Input::new(&self.filter_input)
+                                            .with_size(btn_sz)
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .size(px(12.0))
+                                                    .text_color(theme.text_muted),
+                                            )
+                                            .cleanable(true),
+                                    ),
+                            )
+                            .when(filter_has_text || !self.filter_enabled, |h| {
+                                let toggle_btn = Button::new("grid-filter-active")
+                                    .compact()
                                     .with_size(btn_sz)
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .size(px(12.0))
-                                            .text_color(theme.text_muted),
-                                    )
-                                    .cleanable(true),
-                            ),
+                                    .icon(if self.filter_enabled {
+                                        IconName::Eye
+                                    } else {
+                                        IconName::EyeOff
+                                    })
+                                    .when(full_btn_text, |b| {
+                                        b.label(if self.filter_enabled { "Filtered" } else { "Paused" })
+                                    })
+                                    .tooltip(if self.filter_enabled {
+                                        "Pause local filter (preserves filter text & row selection)"
+                                    } else {
+                                        "Re-enable local filter"
+                                    });
+                                h.child(
+                                    (if self.filter_enabled {
+                                        toggle_btn.primary()
+                                    } else {
+                                        toggle_btn.outline()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_filter_enabled(!this.filter_enabled, cx);
+                                    })),
+                                )
+                            }),
                     )
                     .child(
                         h_flex()
@@ -2508,7 +3775,7 @@ impl Render for DataGridView {
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(ic)
-                                        .label(lbl)
+                                        .when(show_btn_text, |b| b.label(lbl))
                                         .tooltip(tip);
                                     (if active { b.primary() } else { b.ghost() }).on_click(
                                         cx.listener(move |this, _, _, cx| {
@@ -2516,7 +3783,28 @@ impl Render for DataGridView {
                                         }),
                                     )
                                 }),
-                            ),
+                            )
+                            .when(self.view_mode == ResultViewMode::Table, |h| {
+                                let tr_btn = Button::new("grid-transpose")
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .icon(IconName::ChevronsUpDown)
+                                    .when(show_btn_text, |b| {
+                                        b.label(if self.transposed { "Rows<->Cols" } else { "Transpose" })
+                                    })
+                                    .tooltip(format!(
+                                        "Transpose rows & columns ({})",
+                                        shortcut_label(cx, "grid_transpose")
+                                    ));
+                                let tr_btn = if self.transposed {
+                                    tr_btn.primary()
+                                } else {
+                                    tr_btn.ghost()
+                                };
+                                h.child(tr_btn.on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_transposed(!this.transposed, cx);
+                                })))
+                            }),
                     )
                     .when(self.view_mode == ResultViewMode::Table, |bar| {
                         bar.child(
@@ -2524,13 +3812,36 @@ impl Render for DataGridView {
                                 .flex_shrink_0()
                                 .gap_0p5()
                                 .items_center()
+                                .child({
+                                    let col_btn = Button::new("grid-col-search")
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Columns3)
+                                        .when(show_btn_text, |b| {
+                                            b.label(if full_btn_text { "Find Column" } else { "Cols" })
+                                        })
+                                        .tooltip(format!(
+                                            "Search & jump to column ({})",
+                                            shortcut_label(cx, "grid_column_search")
+                                        ));
+                                    (if self.col_search_open {
+                                        col_btn.primary()
+                                    } else {
+                                        col_btn.ghost()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_column_search(window, cx);
+                                    }))
+                                })
                                 .child(
                                     Button::new("grid-add-row")
                                         .ghost()
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(IconName::Plus)
-                                        .label("Row")
+                                        .when(show_btn_text, |b| {
+                                            b.label(if full_btn_text { "Insert Row" } else { "Row" })
+                                        })
                                         .tooltip(format!("Insert Row ({})", shortcut_label(cx, "grid_add_row")))
                                         .on_click(cx.listener(|this, _, _, cx| this.stage_add_row(cx))),
                                 )
@@ -2540,7 +3851,7 @@ impl Render for DataGridView {
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(IconName::Replace)
-                                        .label("Edit")
+                                        .when(show_btn_text, |b| b.label("Edit"))
                                         .disabled(!has_selection)
                                         .tooltip(format!(
                                             "Edit selected cell ({})",
@@ -2571,7 +3882,7 @@ impl Render for DataGridView {
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(IconName::Minus)
-                                        .label("Delete")
+                                        .when(show_btn_text, |b| b.label("Delete"))
                                         .disabled(!has_selection)
                                         .tooltip(format!(
                                             "Mark selected rows for deletion ({})",
@@ -2587,7 +3898,9 @@ impl Render for DataGridView {
                                 .compact()
                                 .with_size(btn_sz)
                                 .icon(IconName::Hash)
-                                .label(if self.pin_serial_column { "Pinned" } else { "Pin #" })
+                                .when(show_btn_text, |b| {
+                                    b.label(if self.pin_serial_column { "Pinned" } else { "Pin #" })
+                                })
                                 .tooltip("Freeze Sl. No. (#) column while scrolling horizontally");
                             let pin_btn = if self.pin_serial_column {
                                 pin_btn.outline()
@@ -2598,7 +3911,7 @@ impl Render for DataGridView {
                                 .compact()
                                 .with_size(btn_sz)
                                 .icon(IconName::Tag)
-                                .label("Types")
+                                .when(show_btn_text, |b| b.label("Types"))
                                 .tooltip("Toggle SQL/JSON data type labels inside column headers");
                             let types_btn = if self.show_column_types {
                                 types_btn.outline()
@@ -2627,7 +3940,7 @@ impl Render for DataGridView {
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(IconName::Palette)
-                                        .label("Colors")
+                                        .when(show_btn_text, |b| b.label("Colors"))
                                         .tooltip("Customize per-type value colors and text alignment")
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(DataGridEvent::OpenTypeStyleConfig);
@@ -2649,7 +3962,9 @@ impl Render for DataGridView {
                                             .ghost()
                                             .compact()
                                             .with_size(btn_sz)
-                                            .label("Expand All")
+                                            .icon(IconName::ChevronDown)
+                                            .when(show_btn_text, |b| b.label("Expand All"))
+                                            .tooltip("Expand all document scopes")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.expand_all_scopes(cx);
                                             })),
@@ -2659,7 +3974,9 @@ impl Render for DataGridView {
                                             .ghost()
                                             .compact()
                                             .with_size(btn_sz)
-                                            .label("Collapse All")
+                                            .icon(IconName::ChevronUp)
+                                            .when(show_btn_text, |b| b.label("Collapse All"))
+                                            .tooltip("Collapse all document scopes")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.collapse_all_scopes(cx);
                                             })),
@@ -2679,7 +3996,8 @@ impl Render for DataGridView {
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(IconName::Undo2)
-                                        .label("Undo")
+                                        .when(show_btn_text, |b| b.label("Undo"))
+                                        .tooltip("Undo last staged cell edit")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.undo_staged(cx);
                                         })),
@@ -2689,7 +4007,9 @@ impl Render for DataGridView {
                                         .ghost()
                                         .compact()
                                         .with_size(btn_sz)
-                                        .label("Discard")
+                                        .icon(IconName::Close)
+                                        .when(show_btn_text, |b| b.label("Discard"))
+                                        .tooltip("Discard all staged edits")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.discard_staged(cx);
                                         })),
@@ -2700,7 +4020,12 @@ impl Render for DataGridView {
                                         .compact()
                                         .with_size(btn_sz)
                                         .icon(IconName::Check)
-                                        .label(format!("Commit ({})", self.staged.change_count()))
+                                        .label(if show_btn_text {
+                                            format!("Commit ({})", self.staged.change_count())
+                                        } else {
+                                            format!("{}", self.staged.change_count())
+                                        })
+                                        .tooltip("Commit pending staged SQL/document changes")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.request_commit(cx);
                                         })),
@@ -2714,7 +4039,7 @@ impl Render for DataGridView {
                             .compact()
                             .with_size(btn_sz)
                             .icon(IconName::Copy)
-                            .label("Copy as")
+                            .when(show_btn_text, |b| b.label("Copy as"))
                             .dropdown_caret(true)
                             .disabled(vis_row_count == 0)
                             .tooltip("Copy selected or visible rows in TSV, CSV, JSON, Markdown, SQL INSERT, or SQL IN")
@@ -2876,7 +4201,7 @@ impl Render for DataGridView {
                         ),
                 )
             })
-            .when(col_count > 0 && self.view_mode == ResultViewMode::Table, |this| {
+            .when(col_count > 0 && self.view_mode == ResultViewMode::Table && !self.transposed, |this| {
                 let col_widths = self.col_widths.clone();
                 let columns = self.result.columns.clone();
                 let pinned = self.pin_serial_column;
@@ -2906,10 +4231,13 @@ impl Render for DataGridView {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             this.context_menu = None;
-                            this.selection.select_all(
-                                this.result.grid.row_count + this.staged.inserted_rows.len(),
-                                this.result.columns.len(),
-                            );
+                            let total = this.result.grid.row_count + this.staged.inserted_rows.len();
+                            if this.active_filter_row_set().is_some() {
+                                this.selection
+                                    .select_all_visible(&this.display_rows, this.result.columns.len());
+                            } else {
+                                this.selection.select_all(total, this.result.columns.len());
+                            }
                             this.focus_handle.focus(window);
                             cx.notify();
                         }),
@@ -2927,24 +4255,13 @@ impl Render for DataGridView {
                 let mut col_header_elems: Vec<gpui::AnyElement> =
                     Vec::with_capacity(h_vis_end.saturating_sub(h_vis_start) + 2);
                 if h_left_sp > 0.0 {
-                    col_header_elems.push(
-                        div()
-                            .w(px(h_left_sp))
-                            .h_full()
-                            .flex_none()
-                            .into_any_element(),
-                    );
+                    col_header_elems.push(div().w(px(h_left_sp)).h_full().flex_none().into_any_element());
                 }
                 for (c, meta) in columns.iter().enumerate().take(h_vis_end).skip(h_vis_start) {
                     col_header_elems.push({
                         let w = col_widths.get(c).copied().unwrap_or(140.0);
-                        let is_fk = meta.is_foreign_key || self.fk_for_column(c).is_some();
-                        let sort_asc = match self.sort_col {
-                            Some((sc, asc)) if sc == c => Some(asc),
-                            _ => None,
-                        };
-                        let is_resizing_this =
-                            self.resizing_col.is_some_and(|(rc, _, _)| rc == c);
+                        let is_resizing_this = self.resizing_col.is_some_and(|(rc, _, _)| rc == c);
+                        let is_hl = self.highlighted_col == Some(c);
 
                         div()
                             .id(("col-hdr", c))
@@ -2957,6 +4274,7 @@ impl Render for DataGridView {
                             .px_2()
                             .border_r_1()
                             .border_color(theme.border)
+                            .when(is_hl, |h| h.bg(theme.accent_muted.opacity(0.6)))
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.bg_elevated))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2972,83 +4290,7 @@ impl Render for DataGridView {
                                 this.rebuild_display_rows(cx);
                                 cx.notify();
                             }))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .justify_center()
-                                    .when(self.show_column_types, |v| v.gap_0p5())
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .overflow_hidden()
-                                            .items_center()
-                                            .when(meta.is_primary_key, |h| {
-                                                h.child(
-                                                    div()
-                                                        .flex_none()
-                                                        .px_1()
-                                                        .rounded(r_xs(cx))
-                                                        .bg(theme.accent_muted)
-                                                        .text_color(theme.selection_border)
-                                                        .text_size(rems(0.78))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .child("PK"),
-                                                )
-                                            })
-                                            .when(is_fk, |h| {
-                                                h.child(
-                                                    div()
-                                                        .flex_none()
-                                                        .px_1()
-                                                        .rounded(r_xs(cx))
-                                                        .bg(theme.bg_elevated)
-                                                        .text_color(theme.success)
-                                                        .text_size(rems(0.78))
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                        .child("FK"),
-                                                )
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .text_size(rems(0.88))
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text_primary)
-                                                    .truncate()
-                                                    .child(meta.name.clone()),
-                                            )
-                                            .when_some(sort_asc, |h, asc| {
-                                                h.child(
-                                                    Icon::new(if asc {
-                                                        IconName::SortAscending
-                                                    } else {
-                                                        IconName::SortDescending
-                                                    })
-                                                    .size(px(12.0))
-                                                    .text_color(theme.accent),
-                                                )
-                                            }),
-                                    )
-                                    .when(self.show_column_types, |v| {
-                                        v.child({
-                                            let hdr_cat = classify_data_type(&meta.data_type, None);
-                                            let hdr_style =
-                                                style_for_category(&self.type_styles, hdr_cat);
-                                            let hdr_col = resolve_grid_header_type_color(
-                                                &hdr_style.color,
-                                                &theme,
-                                            );
-                                            div()
-                                                .text_size(rems(0.82))
-                                                .font_family(cx.theme().mono_font_family.clone())
-                                                .text_color(hdr_col)
-                                                .truncate()
-                                                .child(meta.data_type.clone())
-                                        })
-                                    }),
-                            )
-                            // Thick invisible divider hit zone straddling the column right edge
+                            .child(self.build_column_header_inner(c, meta, &theme, cx))
                             .child(
                                 div()
                                     .id(("col-resize", c))
@@ -3071,8 +4313,7 @@ impl Render for DataGridView {
                                                 this.suppress_next_header_click = true;
                                                 return;
                                             }
-                                            let cur_w =
-                                                this.col_widths.get(c).copied().unwrap_or(140.0);
+                                            let cur_w = this.col_widths.get(c).copied().unwrap_or(140.0);
                                             this.resizing_col =
                                                 Some((c, f32::from(ev.position.x), cur_w));
                                             cx.notify();
@@ -3097,13 +4338,7 @@ impl Render for DataGridView {
                     });
                 }
                 if h_right_sp > 0.0 {
-                    col_header_elems.push(
-                        div()
-                            .w(px(h_right_sp))
-                            .h_full()
-                            .flex_none()
-                            .into_any_element(),
-                    );
+                    col_header_elems.push(div().w(px(h_right_sp)).h_full().flex_none().into_any_element());
                 }
 
                 let header_h = if self.show_column_types {
@@ -3112,7 +4347,6 @@ impl Render for DataGridView {
                     (self.header_height * 0.72).max(COMPACT_HEADER_HEIGHT)
                 };
                 self.header_scroll_handle.set_offset(point(hx, px(0.0)));
-                // Locked DataGrid header backed by `header_scroll_handle` synchronized to `uniform_list`
                 let header_row = if pinned {
                     h_flex()
                         .w_full()
@@ -3168,21 +4402,27 @@ impl Render for DataGridView {
                 let list = uniform_list(
                     "kosh-data-grid-rows",
                     vis_row_count,
-                    move |range, _window, cx| {
-                        let view = grid_view.read(cx);
-                        let theme = &view.theme;
-                        let existing_rows = view.result.grid.row_count;
-                        let row_pinned = view.pin_serial_column;
-                        let row_hx = view.scroll_handle.0.borrow().base_handle.offset().x;
-                        let row_vp_w = view
-                            .table_viewport_bounds
-                            .map(|b| f32::from(b.size.width))
-                            .unwrap_or(2800.0);
-                        let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
-                            visible_col_window(&view.col_widths, -f32::from(row_hx).min(0.0), row_vp_w);
-                        let mut rendered = Vec::with_capacity(range.len());
+                    move |range, window, cx| {
+                        let (rendered, need_more) = {
+                            let view = grid_view.read(cx);
+                            let theme = &view.theme;
+                            let existing_rows = view.result.grid.row_count;
+                            let row_pinned = view.pin_serial_column;
+                            let row_hx = view.scroll_handle.0.borrow().base_handle.offset().x;
+                            let row_vp_w = view
+                                .table_viewport_bounds
+                                .map(|b| f32::from(b.size.width))
+                                .unwrap_or(2800.0);
+                            let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
+                                visible_col_window(&view.col_widths, -f32::from(row_hx).min(0.0), row_vp_w);
 
-                        for vis_r in range {
+                            let need_more = range.end + 36 >= view.display_rows.len()
+                                && view.result.has_more
+                                && !view.loading_more
+                                && (existing_rows + view.staged.inserted_rows.len()) < MAX_PROGRESSIVE_ROWS;
+
+                            let mut rendered = Vec::with_capacity(range.len());
+                            for vis_r in range {
                             let Some(&r) = view.display_rows.get(vis_r) else {
                                 continue;
                             };
@@ -3202,99 +4442,20 @@ impl Render for DataGridView {
                                 gpui::transparent_black()
                             };
 
-                            let grid_gutter_left = grid_view.clone();
-                            let grid_gutter_move = grid_view.clone();
-                            let grid_gutter_right = grid_view.clone();
-                            let row_gutter = div()
-                                .id(("row-gutter", r))
-                                .relative()
-                                .occlude()
-                                .w(px(GUTTER_WIDTH))
-                                .h_full()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .border_r_1()
-                                .when(row_pinned, |g| g.border_b_1())
-                                .border_color(theme.border)
-                                // Always keep pinned `#` solid opaque so scrolled cells never bleed behind it
-                                .bg(if row_pinned {
-                                    theme.bg_sticky
-                                } else {
-                                    theme.bg_header
-                                })
-                                .when(is_row_selected, |g| {
-                                    g.child(div().absolute().size_full().bg(theme.accent_muted))
-                                })
-                                .text_xs()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_color(if is_deleted {
-                                    theme.danger
-                                } else if is_inserted {
-                                    theme.success
-                                } else {
-                                    theme.text_muted
-                                })
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    move |ev: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        grid_gutter_left.update(cx, |this, cx| {
-                                            this.commit_active_edit_if_editing(window, cx);
-                                            this.context_menu = None;
-                                            if ev.modifiers.shift {
-                                                this.selection.extend_row_range(r);
-                                            } else if ev.modifiers.platform || ev.modifiers.control
-                                            {
-                                                this.selection.toggle_row(r);
-                                            } else {
-                                                this.selection.select_single_row(r);
-                                                this.is_dragging_rows = true;
-                                            }
-                                            this.focus_handle.focus(window);
-                                            this.ensure_cell_visible(vis_r, vis_r, 0);
-                                            this.emit_inspect(CellCoord::new(r, 0), cx);
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                                .on_mouse_move(move |_, _, cx| {
-                                    grid_gutter_move.update(cx, |this, cx| {
-                                        if this.is_dragging_rows {
-                                            this.selection.extend_row_range(r);
-                                            this.ensure_cell_visible(vis_r, vis_r, 0);
-                                            cx.notify();
-                                        }
-                                    });
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    move |ev: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        grid_gutter_right.update(cx, |this, cx| {
-                                            if !this.selection.is_row_selected(r) {
-                                                this.selection.select_single_row(r);
-                                            }
-                                            this.context_menu = Some(GridContextMenu {
-                                                position: ev.position,
-                                                coord: CellCoord::new(r, 0),
-                                            });
-                                            this.focus_handle.focus(window);
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                                .child(
-                                    div().relative().child(if is_inserted {
-                                        SharedString::from("+")
-                                    } else if is_deleted {
-                                        SharedString::from("×")
-                                    } else {
-                                        SharedString::from((r + 1).to_string())
-                                    }),
-                                );
+                            let row_gutter = Self::build_row_select_cell(
+                                "row-gutter",
+                                &grid_view,
+                                r,
+                                vis_r,
+                                GUTTER_WIDTH,
+                                is_row_selected,
+                                is_deleted,
+                                is_inserted,
+                                row_pinned,
+                                row_pinned,
+                                theme,
+                                cx,
+                            );
                             let mut row_gutter_opt = Some(row_gutter);
 
                             let row_elem = h_flex()
@@ -3314,328 +4475,33 @@ impl Render for DataGridView {
                                 })
                                 .children((r_vis_start..r_vis_end).map(|c| {
                                     let w = view.col_widths.get(c).copied().unwrap_or(140.0);
-                                    let coord = CellCoord::new(r, c);
-                                    let is_selected = view.selection.is_cell_selected(coord);
-                                    let is_active = view.selection.is_active(coord);
-                                    let is_editing_here = view.editing_anchor == Some(coord);
-                                    let is_modified = view.staged.cell_edits.contains_key(&coord);
-
-                                    let val = view.effective_cell_value(r, c);
-                                    let fk_opt = view.fk_for_column(c).cloned();
-                                    let col_type_str = view
-                                        .result
-                                        .columns
-                                        .get(c)
-                                        .map(|m| m.data_type.as_str())
-                                        .unwrap_or("");
-                                    let val_cat = classify_data_type(col_type_str, Some(&val));
-                                    let val_style = style_for_category(&view.type_styles, val_cat).clone();
-                                    let value_fg = resolve_grid_color(&val_style.color, theme);
-
-                                    let cell_bg = if is_editing_here {
-                                        theme.bg_elevated
-                                    } else if is_modified {
-                                        theme.modified_cell_bg
-                                    } else if is_selected {
-                                        theme.selection_bg
-                                    } else {
-                                        row_bg
-                                    };
-
-                                    if is_editing_here {
-                                        let gv_bounds = grid_view.clone();
-                                        return div()
-                                            .id(("grid-cell-edit", ((r as u64) << 32) | (c as u64)))
-                                            .relative()
-                                            .w(px(w))
-                                            .h_full()
-                                            .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .px_1()
-                                            .bg(cell_bg)
-                                            .border_2()
-                                            .border_color(theme.accent)
-                                            .child(
-                                                canvas(
-                                                    move |bounds, _, cx| {
-                                                        gv_bounds.update(cx, |this, cx| {
-                                                            this.active_cell_bounds = Some(bounds);
-                                                            if this.editing_cell_bounds != Some(bounds) {
-                                                                this.editing_cell_bounds = Some(bounds);
-                                                                cx.notify();
-                                                            }
-                                                        });
-                                                    },
-                                                    |_, _, _, _| {},
-                                                )
-                                                .absolute()
-                                                .size_full(),
-                                            )
-                                            .child(
-                                                div().flex_1().child(
-                                                    Input::new(&view.edit_input)
-                                                        .font_family(cx.theme().mono_font_family.clone())
-                                                        .appearance(false)
-                                                        .bordered(false)
-                                                        .focus_bordered(false)
-                                                        .with_size(view.control_size),
-                                                ),
-                                            )
-                                            .into_any_element();
-                                    }
-
-                                    let cell_id = ((r as u64) << 32) | (c as u64);
-                                    let grid_cell_down = grid_view.clone();
-                                    let grid_cell_rdown = grid_view.clone();
-                                    let grid_cell_move = grid_view.clone();
-                                    let grid_cell_fk = grid_view.clone();
-                                    let grid_cell_bounds = grid_view.clone();
-                                    let fk_for_click = fk_opt.clone();
-                                    let val_for_click = val.clone();
-
-                                    div()
-                                        .id(("grid-cell", cell_id))
-                                        .group("cell")
-                                        .relative()
-                                        .w(px(w))
-                                        .h_full()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .px_2()
-                                        .gap_1()
-                                        .bg(cell_bg)
-                                        .border_r_1()
-                                        .border_color(theme.border)
-                                        .overflow_hidden()
-                                        .cursor_pointer()
-                                        .when(is_active, |d| {
-                                            d.child(
-                                                canvas(
-                                                    move |bounds, _, cx| {
-                                                        grid_cell_bounds.update(cx, |this, _| {
-                                                            this.active_cell_bounds = Some(bounds);
-                                                        });
-                                                    },
-                                                    |_, _, _, _| {},
-                                                )
-                                                .absolute()
-                                                .size_full(),
-                                            )
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            move |ev: &MouseDownEvent, window, cx| {
-                                                let fk_copy = fk_for_click.clone();
-                                                let val_copy = val_for_click.clone();
-                                                grid_cell_down.update(cx, |this, cx| {
-                                                    this.context_menu = None;
-                                                    if (ev.modifiers.platform || ev.modifiers.control)
-                                                        && fk_copy.is_some()
-                                                        && !val_copy.is_null()
-                                                        && this.jump_relation_at_coord(coord, cx)
-                                                    {
-                                                        return;
-                                                    }
-                                                    if ev.click_count >= 2 {
-                                                        if let Some((prev_c, old_sel)) =
-                                                            this.pending_multi_sel.take()
-                                                            && prev_c == coord
-                                                        {
-                                                            this.selection = old_sel;
-                                                        } else if !this.selection.is_cell_selected(coord) {
-                                                            this.selection.select_single_cell(coord);
-                                                        }
-                                                        this.begin_edit_at(coord, window, cx);
-                                                        return;
-                                                    }
-                                                    this.commit_active_edit_if_editing(window, cx);
-                                                    if ev.modifiers.shift {
-                                                        this.pending_multi_sel = None;
-                                                        this.selection.extend_cell_range(coord);
-                                                    } else if ev.modifiers.platform || ev.modifiers.control {
-                                                        this.pending_multi_sel = None;
-                                                        this.selection.toggle_cell(coord);
-                                                    } else {
-                                                        let multi = this
-                                                            .selection
-                                                            .all_selected_cells(col_count)
-                                                            .len()
-                                                            > 1;
-                                                        if multi && this.selection.is_cell_selected(coord) {
-                                                            this.pending_multi_sel = Some((
-                                                                coord,
-                                                                this.selection.clone(),
-                                                            ));
-                                                        } else {
-                                                            this.pending_multi_sel = None;
-                                                        }
-                                                        this.selection.select_single_cell(coord);
-                                                        this.is_dragging_selection = true;
-                                                    }
-                                                    this.focus_handle.focus(window);
-                                                    this.emit_inspect(coord, cx);
-                                                    cx.notify();
-                                                });
-                                            },
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            move |ev: &MouseDownEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                grid_cell_rdown.update(cx, |this, cx| {
-                                                    this.commit_active_edit_if_editing(window, cx);
-                                                    if !this.selection.is_cell_selected(coord) {
-                                                        this.selection.select_single_cell(coord);
-                                                        this.emit_inspect(coord, cx);
-                                                    }
-                                                    this.context_menu = Some(GridContextMenu {
-                                                        position: ev.position,
-                                                        coord,
-                                                    });
-                                                    this.focus_handle.focus(window);
-                                                    cx.notify();
-                                                });
-                                            },
-                                        )
-                                        .on_mouse_move(move |_, _, cx| {
-                                            grid_cell_move.update(cx, |this, cx| {
-                                                if this.is_dragging_selection {
-                                                    this.pending_multi_sel = None;
-                                                    this.selection.extend_cell_range(coord);
-                                                    this.ensure_cell_visible(vis_r, vis_r, c);
-                                                    cx.notify();
-                                                }
-                                            });
-                                        })
-                                        .child(if val.is_null() && view.show_null_badges {
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .map(|d| match val_style.align {
-                                                    GridTextAlign::Center => d.justify_center(),
-                                                    GridTextAlign::Right => d.justify_end(),
-                                                    GridTextAlign::Left => d.justify_start(),
-                                                })
-                                                .child(
-                                                    div()
-                                                        .px_1p5()
-                                                        .py_0p5()
-                                                        .rounded(r_xs(cx))
-                                                        .bg(theme.null_badge_bg)
-                                                        .text_size(rems(0.82))
-                                                        .text_color(theme.text_muted)
-                                                        .child("NULL"),
-                                                )
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .flex_1()
-                                                .text_size(cx.theme().mono_font_size)
-                                                .font_family(cx.theme().mono_font_family.clone())
-                                                .map(|d| match val_style.align {
-                                                    GridTextAlign::Left => d,
-                                                    GridTextAlign::Center => d.text_center(),
-                                                    GridTextAlign::Right => d.text_right(),
-                                                })
-                                                .text_color(if is_modified {
-                                                    theme.warning
-                                                } else if fk_opt.is_some() {
-                                                    theme.selection_border
-                                                } else {
-                                                    value_fg
-                                                })
-                                                .truncate()
-                                                .child(val.display_inline(120))
-                                                .into_any_element()
-                                        })
-                                        .when_some(
-                                            view.fk_for_column(c)
-                                                .filter(|_| !val.is_null())
-                                                .cloned(),
-                                            |cell, fk_link| {
-                                                let val_nav = val.clone();
-                                                let g_fk = grid_cell_fk.clone();
-                                                cell.child(
-                                                    div()
-                                                        .id(("fk-jump", cell_id))
-                                                        .px_1()
-                                                        .py_0p5()
-                                                        .rounded(r_xs(cx))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .text_color(theme.accent)
-                                                        .bg(theme.accent_muted)
-                                                        .border_1()
-                                                        .border_color(theme.accent.opacity(0.45))
-                                                        .hover(|s| s.bg(theme.selection_bg))
-                                                        .cursor_pointer()
-                                                        .on_mouse_down(
-                                                            MouseButton::Left,
-                                                            move |_, _, cx| {
-                                                                cx.stop_propagation();
-                                                                g_fk.update(cx, |_, cx| {
-                                                                    cx.emit(
-                                                                        DataGridEvent::NavigateForeignKey {
-                                                                            fk: fk_link.clone(),
-                                                                            value: val_nav.clone(),
-                                                                        },
-                                                                    );
-                                                                });
-                                                            },
-                                                        )
-                                                        .child(
-                                                            Icon::new(IconName::ExternalLink)
-                                                                .size(px(13.0)),
-                                                        ),
-                                                )
-                                            },
-                                        )
-                                        .when(is_active || is_modified, |cell| {
-                                            let (ring_w, ring_col) = if is_active {
-                                                (px(2.0), theme.selection_border)
-                                            } else {
-                                                (px(1.5), theme.warning.opacity(0.85))
-                                            };
-                                            cell.child(
-                                                div()
-                                                    .absolute()
-                                                    .top_0()
-                                                    .right_0()
-                                                    .bottom_0()
-                                                    .left_0()
-                                                    .border(ring_w)
-                                                    .border_color(ring_col)
-                                                    .when(is_modified, |ring| {
-                                                        ring.child(
-                                                            div()
-                                                                .absolute()
-                                                                .top_0()
-                                                                .right_0()
-                                                                .w(px(5.0))
-                                                                .h(px(5.0))
-                                                                .bg(theme.warning),
-                                                        )
-                                                    }),
-                                            )
-                                        })
-                                        .into_any_element()
+                                    Self::build_grid_cell(view, &grid_view, r, vis_r, c, w, row_bg, theme, cx)
                                 }))
                                 .when(r_right_sp > 0.0, |row| {
                                     row.child(div().w(px(r_right_sp)).h_full().flex_none())
                                 })
                                 .when(row_pinned, |row| {
-                                    row.children(
-                                        row_gutter_opt
-                                            .take()
-                                            .map(|g| g.absolute().top_0().bottom_0().left(-row_hx)),
-                                    )
+                                    row.children(row_gutter_opt.take().map(|g| {
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .left(-row_hx)
+                                            .child(g)
+                                    }))
                                 });
 
                             rendered.push(row_elem);
+                        }
+                        (rendered, need_more)
+                        };
+                        if need_more {
+                            let ge_more = grid_view.clone();
+                            window.defer(cx, move |_, cx| {
+                                ge_more.update(cx, |this, cx| {
+                                    this.trigger_load_more_if_needed(cx);
+                                });
+                            });
                         }
                         rendered
                     },
@@ -3665,7 +4531,6 @@ impl Render for DataGridView {
                                         .border_1()
                                         .border_color(theme.border.opacity(0.45))
                                 })
-                                // Capture-phase single-axis wheel handler guarantees header & pinned `#` always sync on the same frame
                                 .child(
                                     canvas(
                                         {
@@ -3699,6 +4564,7 @@ impl Render for DataGridView {
                                                             || this.result.columns.is_empty()
                                                             || this.context_menu.is_some()
                                                             || this.editing_anchor.is_some()
+                                                            || this.col_search_open
                                                         {
                                                             return;
                                                         }
@@ -3758,7 +4624,6 @@ impl Render for DataGridView {
                                         .child(header_row)
                                         .child(list),
                                 )
-                                // Native single-axis-locked horizontal + vertical scrollbars on topmost overlay rail
                                 .child(
                                     div()
                                         .absolute()
@@ -3779,6 +4644,403 @@ impl Render for DataGridView {
                                 ),
                         ),
                 )
+            })
+            // 3b. Transposed View: Database Fields/Columns on vertical Y axis, Records on horizontal X axis
+            .when(col_count > 0 && self.view_mode == ResultViewMode::Table && self.transposed, |this| {
+                let total_rec_w = (vis_row_count as f32 * TRANSPOSED_RECORD_WIDTH).max(TRANSPOSED_RECORD_WIDTH);
+                let header_h = (self.header_height * 0.72).max(COMPACT_HEADER_HEIGHT);
+                let hx = self.scroll_handle.0.borrow().base_handle.offset().x;
+                let vp_w = self
+                    .table_viewport_bounds
+                    .map(|b| f32::from(b.size.width))
+                    .unwrap_or(2800.0);
+                let (h_vis_start, h_vis_end, h_left_sp, h_right_sp) = visible_uniform_col_window(
+                    vis_row_count,
+                    TRANSPOSED_RECORD_WIDTH,
+                    TRANSPOSED_FIELD_WIDTH,
+                    -f32::from(hx).min(0.0),
+                    vp_w,
+                );
+                let existing_rows = self.result.grid.row_count;
+                let grid_view_hdr = cx.entity().clone();
+
+                let mut rec_headers: Vec<gpui::AnyElement> =
+                    Vec::with_capacity(h_vis_end.saturating_sub(h_vis_start) + 2);
+                if h_left_sp > 0.0 {
+                    rec_headers.push(div().w(px(h_left_sp)).h_full().flex_none().into_any_element());
+                }
+                for vis_r in h_vis_start..h_vis_end {
+                    let Some(&r) = self.display_rows.get(vis_r) else {
+                        continue;
+                    };
+                    let is_inserted = r >= existing_rows;
+                    let is_deleted = !is_inserted && self.staged.deleted_rows.contains(&r);
+                    let is_row_selected = self.selection.is_row_selected(r);
+                    rec_headers.push(Self::build_row_select_cell(
+                        "tr-rec-hdr",
+                        &grid_view_hdr,
+                        r,
+                        vis_r,
+                        TRANSPOSED_RECORD_WIDTH,
+                        is_row_selected,
+                        is_deleted,
+                        is_inserted,
+                        false,
+                        false,
+                        &theme,
+                        cx,
+                    ));
+                }
+                if h_right_sp > 0.0 {
+                    rec_headers.push(div().w(px(h_right_sp)).h_full().flex_none().into_any_element());
+                }
+
+                let field_corner = div()
+                    .id("grid-tr-corner")
+                    .w(px(TRANSPOSED_FIELD_WIDTH))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .bg(theme.bg_sticky)
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_secondary)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.bg_modal))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.context_menu = None;
+                            let total = this.result.grid.row_count + this.staged.inserted_rows.len();
+                            if this.active_filter_row_set().is_some() {
+                                this.selection
+                                    .select_all_visible(&this.display_rows, this.result.columns.len());
+                            } else {
+                                this.selection.select_all(total, this.result.columns.len());
+                            }
+                            this.focus_handle.focus(window);
+                            cx.notify();
+                        }),
+                    )
+                    .child("Field \\ Row")
+                    .child(
+                        div()
+                            .text_size(rems(0.75))
+                            .text_color(theme.accent)
+                            .child(format!("{} × {}", col_count, vis_row_count)),
+                    );
+
+                self.header_scroll_handle.set_offset(point(hx, px(0.0)));
+                let header_row = h_flex()
+                    .w_full()
+                    .h(px(header_h))
+                    .flex_none()
+                    .overflow_hidden()
+                    .bg(theme.bg_header)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(field_corner)
+                    .child(
+                        div()
+                            .id("grid-tr-header-h-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.header_scroll_handle)
+                            .child(
+                                h_flex()
+                                    .w(px(total_rec_w))
+                                    .min_w_full()
+                                    .h_full()
+                                    .flex_none()
+                                    .children(rec_headers),
+                            ),
+                    )
+                    .into_any_element();
+
+                let field_row_h = if self.show_column_types {
+                    px(self.row_height.max(36.0))
+                } else {
+                    row_h
+                };
+                let grid_view = cx.entity().clone();
+                let list = uniform_list(
+                    "kosh-data-grid-transposed-cols",
+                    col_count,
+                    move |range, window, cx| {
+                        let (rendered, need_more) = {
+                            let view = grid_view.read(cx);
+                            let theme = &view.theme;
+                            let existing_rows = view.result.grid.row_count;
+                            let row_hx = view.scroll_handle.0.borrow().base_handle.offset().x;
+                            let row_vp_w = view
+                                .table_viewport_bounds
+                                .map(|b| f32::from(b.size.width))
+                                .unwrap_or(2800.0);
+                            let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
+                                visible_uniform_col_window(
+                                    view.display_rows.len(),
+                                    TRANSPOSED_RECORD_WIDTH,
+                                    TRANSPOSED_FIELD_WIDTH,
+                                    -f32::from(row_hx).min(0.0),
+                                    row_vp_w,
+                                );
+
+                            let need_more = r_vis_end + 16 >= view.display_rows.len()
+                                && view.result.has_more
+                                && !view.loading_more
+                                && (existing_rows + view.staged.inserted_rows.len()) < MAX_PROGRESSIVE_ROWS;
+
+                            let mut rendered = Vec::with_capacity(range.len());
+                            for c in range {
+                            let Some(meta) = view.result.columns.get(c) else {
+                                continue;
+                            };
+                            let is_hl = view.highlighted_col == Some(c);
+                            let stripe_bg = if is_hl {
+                                theme.accent_muted.opacity(0.35)
+                            } else if c % 2 == 1 {
+                                theme.text_primary.opacity(0.025)
+                            } else {
+                                gpui::transparent_black()
+                            };
+
+                            let ge_sort = grid_view.clone();
+                            let frozen_field = div()
+                                .id(("tr-field-hdr", c))
+                                .occlude()
+                                .w(px(TRANSPOSED_FIELD_WIDTH))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .px_2()
+                                .bg(if is_hl { theme.bg_modal } else { theme.bg_sticky })
+                                .border_r_1()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.bg_elevated))
+                                .on_click(move |_, _, cx| {
+                                    ge_sort.update(cx, |this, cx| {
+                                        this.sort_col = match this.sort_col {
+                                            Some((sc, true)) if sc == c => Some((c, false)),
+                                            Some((sc, false)) if sc == c => None,
+                                            _ => Some((c, true)),
+                                        };
+                                        this.rebuild_display_rows(cx);
+                                        cx.notify();
+                                    });
+                                })
+                                .child(view.build_column_header_inner(c, meta, theme, cx));
+
+                            let row_elem = h_flex()
+                                .relative()
+                                .w(px(TRANSPOSED_FIELD_WIDTH + total_rec_w))
+                                .min_w_full()
+                                .h(field_row_h)
+                                .bg(stripe_bg)
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(div().w(px(TRANSPOSED_FIELD_WIDTH)).h_full().flex_none())
+                                .when(r_left_sp > 0.0, |row| {
+                                    row.child(div().w(px(r_left_sp)).h_full().flex_none())
+                                })
+                                .children((r_vis_start..r_vis_end).filter_map(|vis_r| {
+                                    let &r = view.display_rows.get(vis_r)?;
+                                    let is_inserted = r >= existing_rows;
+                                    let is_deleted = !is_inserted && view.staged.deleted_rows.contains(&r);
+                                    let is_row_selected = view.selection.is_row_selected(r);
+                                    let cell_row_bg = if is_deleted {
+                                        theme.deleted_row_bg
+                                    } else if is_inserted {
+                                        theme.inserted_row_bg
+                                    } else if is_row_selected {
+                                        theme.selection_bg
+                                    } else {
+                                        stripe_bg
+                                    };
+                                    Some(Self::build_grid_cell(
+                                        view,
+                                        &grid_view,
+                                        r,
+                                        vis_r,
+                                        c,
+                                        TRANSPOSED_RECORD_WIDTH,
+                                        cell_row_bg,
+                                        theme,
+                                        cx,
+                                    ))
+                                }))
+                                .when(r_right_sp > 0.0, |row| {
+                                    row.child(div().w(px(r_right_sp)).h_full().flex_none())
+                                })
+                                .child(frozen_field.absolute().top_0().bottom_0().left(-row_hx));
+
+                            rendered.push(row_elem);
+                        }
+                        (rendered, need_more)
+                        };
+                        if need_more {
+                            let ge_more = grid_view.clone();
+                            window.defer(cx, move |_, cx| {
+                                ge_more.update(cx, |this, cx| {
+                                    this.trigger_load_more_if_needed(cx);
+                                });
+                            });
+                        }
+                        rendered
+                    },
+                )
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(self.scroll_handle.clone())
+                .flex_1()
+                .w_full();
+
+                let ge_bounds = cx.entity().clone();
+                let ge_scroll = cx.entity().clone();
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .when(pr > 0.5, |wrap| wrap.px(px(side_inset)).pb(px(bottom_inset)))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .overflow_hidden()
+                                .when(pr > 0.5, |inner| {
+                                    inner
+                                        .rounded(r_sm(cx))
+                                        .border_1()
+                                        .border_color(theme.border.opacity(0.45))
+                                })
+                                .child(
+                                    canvas(
+                                        {
+                                            let header_sh = self.header_scroll_handle.clone();
+                                            let body_sh = self.scroll_handle.clone();
+                                            move |bounds, _, cx| {
+                                                let cur_hx = body_sh.0.borrow().base_handle.offset().x;
+                                                if (header_sh.offset().x - cur_hx).abs() > px(0.1) {
+                                                    header_sh.set_offset(point(cur_hx, px(0.0)));
+                                                }
+                                                ge_bounds.update(cx, |this, _| {
+                                                    this.table_viewport_bounds = Some(bounds);
+                                                });
+                                            }
+                                        },
+                                        move |bounds, _, window, _| {
+                                            let ge = ge_scroll.clone();
+                                            window.on_mouse_event(
+                                                move |ev: &ScrollWheelEvent, phase, _, cx| {
+                                                    if !phase.capture() || !bounds.contains(&ev.position) {
+                                                        return;
+                                                    }
+                                                    if cx
+                                                        .try_global::<ui_components::dock::FocusedPanelRegion>()
+                                                        .is_some_and(|r| r.overlay_bounds.is_some())
+                                                    {
+                                                        return;
+                                                    }
+                                                    ge.update(cx, |this, cx| {
+                                                        if this.view_mode != ResultViewMode::Table
+                                                            || !this.transposed
+                                                            || this.result.columns.is_empty()
+                                                            || this.context_menu.is_some()
+                                                            || this.editing_anchor.is_some()
+                                                            || this.col_search_open
+                                                        {
+                                                            return;
+                                                        }
+                                                        let mut delta = ev
+                                                            .delta
+                                                            .pixel_delta(px(this.row_height.max(24.0)));
+                                                        if ev.modifiers.shift && delta.x.is_zero() {
+                                                            delta.x = delta.y;
+                                                            delta.y = px(0.0);
+                                                        }
+                                                        if !delta.x.is_zero() && !delta.y.is_zero() {
+                                                            if delta.x.abs() > delta.y.abs() {
+                                                                delta.y = px(0.0);
+                                                            } else {
+                                                                delta.x = px(0.0);
+                                                            }
+                                                        }
+                                                        let base = this
+                                                            .scroll_handle
+                                                            .0
+                                                            .borrow()
+                                                            .base_handle
+                                                            .clone();
+                                                        let old = base.offset();
+                                                        let max_off = base.max_offset();
+                                                        let min_x = -f32::from(max_off.width).max(0.0);
+                                                        let min_y = -f32::from(max_off.height).max(0.0);
+                                                        let new_x = px(
+                                                            (f32::from(old.x) + f32::from(delta.x))
+                                                                .clamp(min_x, 0.0),
+                                                        );
+                                                        let new_y = px(
+                                                            (f32::from(old.y) + f32::from(delta.y))
+                                                                .clamp(min_y, 0.0),
+                                                        );
+                                                        if new_x != old.x || new_y != old.y {
+                                                            base.set_offset(point(new_x, new_y));
+                                                            this.header_scroll_handle
+                                                                .set_offset(point(new_x, px(0.0)));
+                                                            cx.notify();
+                                                            cx.stop_propagation();
+                                                        } else if !delta.x.is_zero() || !delta.y.is_zero() {
+                                                            cx.stop_propagation();
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .size_full(),
+                                )
+                                .child(
+                                    v_flex()
+                                        .size_full()
+                                        .overflow_hidden()
+                                        .child(header_row)
+                                        .child(list),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(header_h))
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .child(Scrollbar::vertical(&self.scroll_handle)),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(header_h))
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .child(Scrollbar::horizontal(&self.scroll_handle)),
+                                ),
+                        ),
+                )
+            })
+            // Floating Column / Field Finder overlay for wide tables
+            .when(self.col_search_open && col_count > 0, |root| {
+                root.child(self.render_column_search_popover(&theme, window, cx))
             })
             // Smart 4-way positioned edit popover strictly outside edited cell bounds
             .when_some(
@@ -3907,12 +5169,14 @@ mod tests {
         let (_, _, c1) = DataGridView::apply_navigation_key(
             &mut sel,
             &display_rows,
+            display_rows.len(),
             4,
             "down",
             NavKeyFlags {
                 plain_nav: true,
                 ..Default::default()
             },
+            false,
         )
         .unwrap();
         assert_eq!(c1, CellCoord::new(1, 0));
@@ -3922,12 +5186,14 @@ mod tests {
         let (_, _, c2) = DataGridView::apply_navigation_key(
             &mut sel,
             &display_rows,
+            display_rows.len(),
             4,
             "left",
             NavKeyFlags {
                 plain_nav: true,
                 ..Default::default()
             },
+            false,
         )
         .unwrap();
         assert_eq!(c2, CellCoord::new(1, 0));
@@ -3937,17 +5203,92 @@ mod tests {
         let (_, _, c3) = DataGridView::apply_navigation_key(
             &mut sel,
             &display_rows,
+            display_rows.len(),
             4,
             "right",
             NavKeyFlags {
                 plain_nav: true,
                 ..Default::default()
             },
+            false,
         )
         .unwrap();
         assert_eq!(c3, CellCoord::new(1, 1));
         assert!(!sel.is_row_selected(1));
         assert!(sel.is_active(CellCoord::new(1, 1)));
+    }
+
+    #[test]
+    fn navigation_shift_while_filtered_never_selects_hidden_rows() {
+        let mut sel = GridSelection::default();
+        let display_rows = vec![1usize, 4, 7];
+        sel.select_single_cell(CellCoord::new(1, 0));
+
+        DataGridView::apply_navigation_key(
+            &mut sel,
+            &display_rows,
+            10,
+            3,
+            "down",
+            NavKeyFlags {
+                shift: true,
+                plain_nav: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap();
+
+        let cells = sel.all_selected_cells(3);
+        assert!(cells.contains(&CellCoord::new(1, 0)));
+        assert!(cells.contains(&CellCoord::new(4, 0)));
+        assert!(!cells.contains(&CellCoord::new(2, 0)));
+        assert!(!cells.contains(&CellCoord::new(3, 0)));
+    }
+
+    #[test]
+    fn transposed_navigation_moves_down_through_fields_and_right_through_records() {
+        let mut sel = GridSelection::default();
+        let display_rows = vec![0usize, 1, 2];
+        sel.select_single_cell(CellCoord::new(0, 0));
+
+        let (_, _, c1) = DataGridView::apply_navigation_key(
+            &mut sel,
+            &display_rows,
+            3,
+            4,
+            "down",
+            NavKeyFlags {
+                plain_nav: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(c1, CellCoord::new(0, 1));
+
+        let (_, _, c2) = DataGridView::apply_navigation_key(
+            &mut sel,
+            &display_rows,
+            3,
+            4,
+            "right",
+            NavKeyFlags {
+                plain_nav: true,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(c2, CellCoord::new(1, 1));
+    }
+
+    #[test]
+    fn visible_uniform_col_window_calculates_exact_spacers() {
+        let (s, e, lsp, rsp) = visible_uniform_col_window(100, 176.0, 210.0, 3520.0, 900.0);
+        assert!(s > 10 && e < 40);
+        let vis_w = (e - s) as f32 * 176.0;
+        assert!((lsp + vis_w + rsp - 17_600.0).abs() < 0.01);
     }
 
     #[test]

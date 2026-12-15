@@ -39,6 +39,21 @@ pub struct FoldLine {
     pub spans: Vec<StyledSpan>,
 }
 
+impl FoldLine {
+    /// Check case-insensitively whether the combined line text or summary matches `needle`.
+    pub fn matches_filter(&self, needle: &str) -> bool {
+        if needle.trim().is_empty() {
+            return true;
+        }
+        let combined: String = self.spans.iter().map(|s| s.text.as_str()).collect();
+        ui_components::command_palette::fuzzy_matches(needle, &combined)
+            || self
+                .collapsed_summary
+                .as_deref()
+                .is_some_and(|s| ui_components::command_palette::fuzzy_matches(needle, s))
+    }
+}
+
 /// Detect display syntax language from text heuristics or extension hints.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TextSyntaxKind {

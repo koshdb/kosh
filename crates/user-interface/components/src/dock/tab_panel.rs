@@ -19,8 +19,8 @@ use crate::{
 };
 
 use super::{
-    ClosePanel, DockArea, DockPlacement, Panel, PanelControl, PanelEvent, PanelState, PanelStyle,
-    PanelView, StackPanel, ToggleZoom,
+    ClosePanel, DockArea, DockEvent, DockPlacement, Panel, PanelControl, PanelEvent, PanelState,
+    PanelStyle, PanelView, StackPanel, ToggleZoom,
 };
 
 #[derive(Clone)]
@@ -621,6 +621,15 @@ impl TabPanel {
 
         let zoomed = self.zoomed;
         let zoomable_toolbar_visible = state.zoomable.is_some_and(|v| v.toolbar_visible());
+        let active_panel_name = self
+            .active_panel(cx)
+            .map(|p| SharedString::from(p.panel_name(cx).to_string()));
+        let can_minimize = !zoomed
+            && active_panel_name.as_ref().is_some_and(|n| !n.is_empty())
+            && (self.panels.len() > 1
+                || self.dock_area.upgrade().is_some_and(|da| {
+                    da.read(cx).has_other_panels(cx.entity().entity_id(), cx)
+                }));
 
         h_flex()
             .gap_1()
@@ -630,6 +639,25 @@ impl TabPanel {
                     buttons
                         .into_iter()
                         .map(|btn| btn.xsmall().ghost().tab_stop(false)),
+                )
+            })
+            .when(can_minimize, |this| {
+                let panel_name = active_panel_name.clone().unwrap_or_default();
+                let dock_area = self.dock_area.clone();
+                this.child(
+                    Button::new("minimize-to-shelf")
+                        .icon(IconName::WindowMinimize)
+                        .xsmall()
+                        .ghost()
+                        .tab_stop(false)
+                        .tooltip("Minimize Panel to Tab Shelf")
+                        .on_click(move |_, _, cx| {
+                            if let Some(da) = dock_area.upgrade() {
+                                da.update(cx, |_, cx| {
+                                    cx.emit(DockEvent::MinimizePanel(panel_name.clone()));
+                                });
+                            }
+                        }),
                 )
             })
             .map(|this| {

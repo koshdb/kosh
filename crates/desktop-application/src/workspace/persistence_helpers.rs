@@ -251,6 +251,8 @@ pub(crate) struct PersistedConsoleTab {
     pub(crate) sql: String,
     #[serde(default)]
     pub(crate) saved_snapshot: String,
+    #[serde(default)]
+    pub(crate) minimized: bool,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

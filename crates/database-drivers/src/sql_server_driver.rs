@@ -399,11 +399,27 @@ impl DatabaseSession for MssqlSession {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult> {
-        let target = self.engine.quote_table_ref(schema, table);
-        let sql = format!(
-            "SELECT * FROM {target} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+        self.fetch_table_page_where(schema, table, None, offset, limit)
+            .await
+    }
+
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
+        let sql = crate::session_manager::format_sql_table_page_query(
+            &EngineKind::SqlServer,
+            schema,
+            table,
+            where_clause,
+            offset,
+            limit,
         );
-        let mut res = self.execute(&sql, limit).await?;
+        let mut res = self.execute(&sql, limit.max(1)).await?;
         res.page_offset = offset;
         res.source_table = Some(TableRef::new(schema.map(ToString::to_string), table));
         Ok(res)

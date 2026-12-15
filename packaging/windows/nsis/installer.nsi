@@ -8,7 +8,7 @@
   !define OUT_FILE "..\..\..\dist\windows\Kosh-Setup.exe"
 !endif
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.4.1"
 !endif
 !ifndef ICO_FILE
   !define ICO_FILE "..\..\assets\kosh.ico"

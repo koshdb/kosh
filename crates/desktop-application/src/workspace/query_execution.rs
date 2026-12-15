@@ -37,6 +37,94 @@ use super::state::*;
 use super::KoshWorkspace;
 
 impl KoshWorkspace {
+    pub(super) fn grid_metrics_from(
+        theme: &ResolvedKoshTheme,
+        prefs: &UiPreferences,
+    ) -> GridMetricsConfig {
+        GridMetricsConfig {
+            theme: theme.clone(),
+            row_height: prefs.grid_row_height,
+            header_height: f32::from(scaled_px(38.0, prefs)),
+            show_null_badges: prefs.show_null_badges,
+            pin_serial_column: prefs.pin_serial_column,
+            show_column_types: prefs.show_column_types,
+            control_size: adaptive_control_size(prefs),
+            type_styles: prefs.grid_type_styles.clone(),
+            default_view_mode: prefs.default_grid_view_mode.clone(),
+            default_transposed: prefs.default_grid_transposed,
+            show_where_bar: prefs.show_where_bar,
+            progressive_page_size: prefs.progressive_page_size,
+            toolbar_label_mode: prefs.toolbar_label_mode.clone(),
+        }
+    }
+
+    pub(super) fn format_context_label(
+        &self,
+        conn_id: Option<Uuid>,
+        db_name: Option<&str>,
+        table: Option<(&Option<String>, &str)>,
+    ) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(cid) = conn_id
+            && let Some(p) = self.profiles.iter().find(|p| p.id == cid)
+        {
+            parts.push(p.name.clone());
+        }
+        if let Some(db) = db_name
+            && !db.trim().is_empty()
+        {
+            parts.push(db.to_string());
+        }
+        if let Some((schema, name)) = table {
+            let tbl = match schema {
+                Some(s) if !s.trim().is_empty() && Some(s.as_str()) != db_name => {
+                    format!("{s}.{name}")
+                }
+                _ => name.to_string(),
+            };
+            parts.push(tbl);
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(" · "))
+        }
+    }
+
+    pub(super) fn sync_active_tab_grid_context(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        for ix in 0..self.tabs.len() {
+            let cid = self.tabs[ix].connection_id;
+            let db = self.tabs[ix].database_name.clone().or_else(|| {
+                cid.and_then(|id| {
+                    self.manager
+                        .get_session(id)
+                        .and_then(|s| s.active_database())
+                        .or_else(|| {
+                            self.profiles
+                                .iter()
+                                .find(|p| p.id == id)
+                                .map(|p| p.database.clone())
+                        })
+                })
+            });
+            let tbl = self.tabs[ix]
+                .table_context
+                .as_ref()
+                .map(|(_, sc, tn)| (sc.clone(), tn.clone()));
+            let label = self.format_context_label(
+                cid,
+                db.as_deref(),
+                tbl.as_ref().map(|(sc, tn)| (sc, tn.as_str())),
+            );
+            self.tabs[ix]
+                .grid
+                .update(cx, |g, cx| g.set_context_label(label, cx));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_tab(
         title: impl Into<String>,
@@ -129,23 +217,8 @@ impl KoshWorkspace {
             state
         });
 
-        let grid = cx.new(|cx| {
-            DataGridView::new(
-                engine.clone(),
-                GridMetricsConfig {
-                    theme: theme.clone(),
-                    row_height: prefs.grid_row_height,
-                    header_height: f32::from(scaled_px(38.0, prefs)),
-                    show_null_badges: prefs.show_null_badges,
-                    pin_serial_column: prefs.pin_serial_column,
-                    show_column_types: prefs.show_column_types,
-                    control_size: adaptive_control_size(prefs),
-                    type_styles: prefs.grid_type_styles.clone(),
-                },
-                window,
-                cx,
-            )
-        });
+        let metrics = Self::grid_metrics_from(theme, prefs);
+        let grid = cx.new(|cx| DataGridView::new(engine.clone(), metrics, window, cx));
 
         let tab_id = Uuid::new_v4();
         let mut subs = Vec::new();
@@ -175,7 +248,7 @@ impl KoshWorkspace {
             }
         }));
 
-        subs.push(cx.subscribe_in(&grid, window, |this, _, ev: &DataGridEvent, window, cx| {
+        subs.push(cx.subscribe_in(&grid, window, move |this, _, ev: &DataGridEvent, window, cx| {
             match ev {
                 DataGridEvent::InspectCell {
                     coord,
@@ -243,9 +316,23 @@ impl KoshWorkspace {
                 }
                 DataGridEvent::PageRequested(delta) => {
                     this.status_notice = if *delta > 0 {
-                        "Tip: increase Page Limit slider in UI Studio or use OFFSET in SQL.".to_string()
+                        "Scroll down in the Data Grid to automatically load more rows.".to_string()
                     } else {
                         "At beginning of result set.".to_string()
+                    };
+                    cx.notify();
+                }
+                DataGridEvent::WhereSubmitted(clause) => {
+                    this.apply_table_where_filter(tab_id, clause.clone(), window, cx);
+                }
+                DataGridEvent::LoadMoreRequested => {
+                    this.load_next_table_page(tab_id, window, cx);
+                }
+                DataGridEvent::TransposedChanged(tr) => {
+                    this.status_notice = if *tr {
+                        "Transposed grid: columns vertical, records horizontal.".to_string()
+                    } else {
+                        "Restored standard table grid view.".to_string()
                     };
                     cx.notify();
                 }
@@ -289,6 +376,9 @@ impl KoshWorkspace {
             connection_id,
             database_name: None,
             table_context: None,
+            active_table_where: None,
+            result_generation: 0,
+            minimized: false,
             file_path: None,
             saved_query_id: None,
             saved_snapshot: initial_sql.to_string(),
@@ -491,16 +581,31 @@ impl KoshWorkspace {
         }
         let max_rows = self.prefs.page_size;
         self.loading_tabs.insert(tab_id);
-        tab.grid.update(cx, |g, cx| {
-            g.set_loading(
-                Some(if run_entire_script {
-                    "Executing full script...".to_string()
-                } else {
-                    "Executing query...".to_string()
-                }),
-                cx,
-            );
-        });
+        let tab_db = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .and_then(|t| t.database_name.clone());
+        let ctx_lbl = self.format_context_label(Some(conn_id), tab_db.as_deref(), None);
+        let next_gen = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.active_table_where = None;
+            tab.result_generation = tab.result_generation.wrapping_add(1);
+            tab.grid.update(cx, |g, cx| {
+                g.set_context_label(ctx_lbl, cx);
+                g.set_where_clause("", window, cx);
+                g.set_loading(
+                    Some(if run_entire_script {
+                        "Executing full script...".to_string()
+                    } else {
+                        "Executing query...".to_string()
+                    }),
+                    cx,
+                );
+            });
+            tab.result_generation
+        } else {
+            0
+        };
         self.status_notice = if run_entire_script {
             "Executing full script...".to_string()
         } else {
@@ -563,10 +668,27 @@ impl KoshWorkspace {
                         let elapsed = query_result.execution_time_ms;
                         let rows = query_result.grid.row_count;
                         let fks = this.fks_for_result(conn_id, &query_result);
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        let src_tbl = query_result.source_table.clone();
+                        let tab_db = this
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == tab_id)
+                            .and_then(|t| t.database_name.clone());
+                        let ctx_lbl = this.format_context_label(
+                            Some(conn_id),
+                            tab_db.as_deref(),
+                            src_tbl.as_ref().map(|t| (&t.schema, t.name.as_str())),
+                        );
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == next_gen
+                        {
                             tab.last_error = None;
+                            if let Some(ref st) = src_tbl {
+                                tab.table_context = Some((conn_id, st.schema.clone(), st.name.clone()));
+                            }
                             tab.grid.update(cx, |g, cx| {
                                 g.set_loading(None, cx);
+                                g.set_context_label(ctx_lbl, cx);
                                 g.set_result_with_fks(engine.clone(), query_result, fks, cx);
                             });
                         }
@@ -938,6 +1060,7 @@ impl KoshWorkspace {
         }
         self.active_table_context = tbl_ctx.clone();
         self.sync_completion_context();
+        self.sync_active_tab_grid_context(cx);
         self.animate_scroll_handle_to_child(true, ix, window, cx);
         if sync_explorer {
             self.animate_explorer_to_context(conn_id, tbl_ctx.as_ref(), window, cx);
@@ -966,7 +1089,7 @@ impl KoshWorkspace {
         let schema = table.schema.clone();
         let tname = table.name.clone();
         let fks = table.foreign_keys.clone();
-        let page_size = self.prefs.page_size;
+        let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
         let cache_key = (conn_id, schema.clone(), tname.clone());
         let cached = self.table_cache.remove(&cache_key);
 
@@ -997,7 +1120,14 @@ impl KoshWorkspace {
                     self.tabs.push(tab);
                     self.tabs.len() - 1
                 };
+                self.tabs[target_ix].minimized = false;
+                let ctx_lbl = self.format_context_label(
+                    Some(conn_id),
+                    self.tabs[target_ix].database_name.as_deref(),
+                    Some((&schema, tname.as_str())),
+                );
                 self.tabs[target_ix].grid.update(cx, |g, cx| {
+                    g.set_context_label(ctx_lbl, cx);
                     g.set_result_with_fks(eng, entry.result, entry.fks, cx);
                 });
                 self.activate_console_tab(target_ix, true, window, cx);
@@ -1013,9 +1143,9 @@ impl KoshWorkspace {
             .update(cx, |ed, cx| ed.set_value(ddl, window, cx));
         self.active_table_context = Some((conn_id, schema.clone(), tname.clone()));
 
-        // Reuse the latest existing console tab for this table & scroll smoothly into view
         let existing_ix = self.find_table_tab_ix(conn_id, &schema, &tname);
         let target_ix = if let Some(ix) = existing_ix {
+            self.tabs[ix].minimized = false;
             self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
             self.activate_console_tab(ix, true, window, cx);
             ix
@@ -1051,6 +1181,20 @@ impl KoshWorkspace {
         };
 
         let tab_id = self.tabs[target_ix].id;
+        self.tabs[target_ix].active_table_where = None;
+        self.tabs[target_ix].result_generation =
+            self.tabs[target_ix].result_generation.wrapping_add(1);
+        let expected_gen = self.tabs[target_ix].result_generation;
+        let ctx_lbl = self.format_context_label(
+            Some(conn_id),
+            self.tabs[target_ix].database_name.as_deref(),
+            Some((&schema, tname.as_str())),
+        );
+        self.tabs[target_ix].grid.update(cx, |g, cx| {
+            g.set_context_label(ctx_lbl, cx);
+            g.set_where_clause("", window, cx);
+        });
+
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
@@ -1074,14 +1218,114 @@ impl KoshWorkspace {
             self.reveal_section(WorkspaceSection::DataGrid, window, cx);
             self.status_notice = format!("Loading {tname}...");
         }
+        self.spawn_table_initial_fetch(
+            tab_id,
+            conn_id,
+            session,
+            engine,
+            schema,
+            tname,
+            fks,
+            None,
+            page_size,
+            expected_gen,
+            true,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn apply_table_where_filter(
+        &mut self,
+        tab_id: Uuid,
+        clause: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_ix) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        let trimmed = clause.trim().to_string();
+        let (conn_id, schema, tname) = if let Some((cid, sc, tn)) = self.tabs[tab_ix].table_context.clone() {
+            (cid, sc, tn)
+        } else if let Some(src) = self.tabs[tab_ix].grid.read(cx).result().source_table.clone()
+            && let Some(cid) = self.tabs[tab_ix].connection_id.or(self.active_connection_id)
+        {
+            (cid, src.schema, src.name)
+        } else {
+            self.status_notice =
+                "Open a table or run a single-table SELECT before using the WHERE filter."
+                    .to_string();
+            cx.notify();
+            return;
+        };
+        let Some(session) = self.manager.get_session(conn_id) else {
+            self.connect_profile(conn_id, false, window, cx);
+            return;
+        };
+        let engine = session.engine().clone();
+        let fks = self.fks_for_result(conn_id, self.tabs[tab_ix].grid.read(cx).result());
+        let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
+        self.tabs[tab_ix].active_table_where = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.clone())
+        };
+        self.tabs[tab_ix].result_generation =
+            self.tabs[tab_ix].result_generation.wrapping_add(1);
+        let expected_gen = self.tabs[tab_ix].result_generation;
+        self.tabs[tab_ix].grid.update(cx, |g, cx| {
+            g.set_loading(Some(format!("Filtering {tname}...")), cx);
+        });
+        self.status_notice = if trimmed.is_empty() {
+            format!("Cleared WHERE filter on {tname}...")
+        } else {
+            format!("Applying WHERE filter on {tname}...")
+        };
+        self.spawn_table_initial_fetch(
+            tab_id,
+            conn_id,
+            session,
+            engine,
+            schema,
+            tname,
+            fks,
+            self.tabs[tab_ix].active_table_where.clone(),
+            page_size,
+            expected_gen,
+            trimmed.is_empty(),
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_table_initial_fetch(
+        &mut self,
+        tab_id: Uuid,
+        conn_id: Uuid,
+        session: std::sync::Arc<dyn database_drivers::DatabaseSession>,
+        engine: EngineKind,
+        schema: Option<String>,
+        tname: String,
+        fks: Vec<ForeignKeyInfo>,
+        where_clause: Option<String>,
+        page_size: usize,
+        expected_gen: u64,
+        update_cache: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.loading_tabs.insert(tab_id);
         cx.notify();
 
+        let cache_key = (conn_id, schema.clone(), tname.clone());
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
             let sc = schema.clone();
             let tn = tname.clone();
+            let wc = where_clause.clone();
             let page = run_on_tokio(manager.runtime(), async move {
                 if let Some(ref sc_name) = sc
                     && matches!(
@@ -1094,7 +1338,8 @@ impl KoshWorkspace {
                 {
                     let _ = sess.set_active_database(sc_name).await;
                 }
-                sess.fetch_table_page(sc.as_deref(), &tn, 0, page_size).await
+                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), page_size, 0)
+                    .await
             })
             .await;
 
@@ -1103,44 +1348,61 @@ impl KoshWorkspace {
                 trim_allocator_caches();
                 this.rss_mb = read_process_rss_mb();
                 match page {
-                    Ok(res) => {
-                        let count = res.grid.row_count;
-                        let ms = res.execution_time_ms;
-                        let entry_bytes = res.grid.approx_mem_bytes();
-                        const MAX_CACHE_BYTES: usize = 3 * 1024 * 1024;
-                        if entry_bytes <= 1_500_000 {
-                            let total_cached: usize = this
-                                .table_cache
-                                .values()
-                                .map(|c| c.result.grid.approx_mem_bytes())
-                                .sum();
-                            let mut cur_bytes = total_cached;
-                            while (this.table_cache.len() >= 3 || cur_bytes + entry_bytes > MAX_CACHE_BYTES)
-                                && !this.table_cache.is_empty()
-                            {
-                                if let Some(oldest_k) = this
-                                    .table_cache
-                                    .iter()
-                                    .min_by_key(|(_, v)| v.cached_at)
-                                    .map(|(k, _)| k.clone())
-                                {
-                                    if let Some(removed) = this.table_cache.remove(&oldest_k) {
-                                        cur_bytes = cur_bytes.saturating_sub(removed.result.grid.approx_mem_bytes());
-                                    }
-                                } else {
-                                    break;
+                    Ok(mut res) => {
+                        if let Some(cat) = this.catalogs.get(&conn_id)
+                            && let Some(tinfo) = cat.find_table(schema.as_deref(), &tname)
+                        {
+                            for col in &mut res.columns {
+                                if tinfo.columns.iter().any(|c| {
+                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
+                                }) {
+                                    col.is_primary_key = true;
                                 }
                             }
-                            this.table_cache.insert(
-                                cache_key.clone(),
-                                CachedTablePage {
-                                    result: res.clone(),
-                                    fks: fks.clone(),
-                                    cached_at: std::time::Instant::now(),
-                                },
-                            );
                         }
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        let count = res.grid.row_count;
+                        let ms = res.execution_time_ms;
+                        if update_cache {
+                            let entry_bytes = res.grid.approx_mem_bytes();
+                            const MAX_CACHE_BYTES: usize = 3 * 1024 * 1024;
+                            if entry_bytes <= 1_500_000 {
+                                let total_cached: usize = this
+                                    .table_cache
+                                    .values()
+                                    .map(|c| c.result.grid.approx_mem_bytes())
+                                    .sum();
+                                let mut cur_bytes = total_cached;
+                                while (this.table_cache.len() >= 3
+                                    || cur_bytes + entry_bytes > MAX_CACHE_BYTES)
+                                    && !this.table_cache.is_empty()
+                                {
+                                    if let Some(oldest_k) = this
+                                        .table_cache
+                                        .iter()
+                                        .min_by_key(|(_, v)| v.cached_at)
+                                        .map(|(k, _)| k.clone())
+                                    {
+                                        if let Some(removed) = this.table_cache.remove(&oldest_k) {
+                                            cur_bytes = cur_bytes
+                                                .saturating_sub(removed.result.grid.approx_mem_bytes());
+                                        }
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                this.table_cache.insert(
+                                    cache_key.clone(),
+                                    CachedTablePage {
+                                        result: res.clone(),
+                                        fks: fks.clone(),
+                                        cached_at: std::time::Instant::now(),
+                                    },
+                                );
+                            }
+                        }
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == expected_gen
+                        {
                             tab.grid.update(cx, |g, cx| {
                                 g.set_loading(None, cx);
                                 g.set_result_with_fks(engine, res, fks, cx);
@@ -1154,6 +1416,96 @@ impl KoshWorkspace {
                             tab.grid.update(cx, |g, cx| g.set_loading(None, cx));
                         }
                         this.status_notice = format!("Failed loading {tname}: {err:#}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_next_table_page(
+        &mut self,
+        tab_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.paging_tabs.contains(&tab_id) {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let (conn_id, schema, tname) = if let Some((cid, sc, tn)) = tab.table_context.clone() {
+            (cid, sc, tn)
+        } else if let Some(src) = tab.grid.read(cx).result().source_table.clone()
+            && let Some(cid) = tab.connection_id.or(self.active_connection_id)
+        {
+            (cid, src.schema, src.name)
+        } else {
+            tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+            return;
+        };
+        let Some(session) = self.manager.get_session(conn_id) else {
+            tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+            return;
+        };
+        let expected_gen = tab.result_generation;
+        let where_clause = tab.active_table_where.clone();
+        let next_offset = {
+            let r = tab.grid.read(cx).result();
+            r.page_offset + r.grid.row_count
+        };
+        let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
+        self.paging_tabs.insert(tab_id);
+        let manager = self.manager.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let sess = session.clone();
+            let sc = schema.clone();
+            let tn = tname.clone();
+            let wc = where_clause.clone();
+            let next_res = run_on_tokio(manager.runtime(), async move {
+                if let Some(ref sc_name) = sc
+                    && matches!(
+                        sess.engine(),
+                        EngineKind::MySql
+                            | EngineKind::MariaDb
+                            | EngineKind::MongoDb
+                            | EngineKind::ClickHouse
+                    )
+                {
+                    let _ = sess.set_active_database(sc_name).await;
+                }
+                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), page_size, next_offset)
+                    .await
+            })
+            .await;
+
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.paging_tabs.remove(&tab_id);
+                trim_allocator_caches();
+                this.rss_mb = read_process_rss_mb();
+                match next_res {
+                    Ok(res) => {
+                        let added = res.grid.row_count;
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            if tab.result_generation == expected_gen {
+                                tab.grid.update(cx, |g, cx| {
+                                    g.append_result_page(res, cx);
+                                });
+                                this.status_notice =
+                                    format!("Loaded +{added} more rows for {tname}");
+                            } else {
+                                tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            tab.grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                        }
+                        this.status_notice = format!("Paging {tname} failed: {err:#}");
                     }
                 }
                 cx.notify();

@@ -9,8 +9,8 @@ mod tiles;
 use anyhow::Result;
 use gpui::{
     AnyElement, AnyView, App, AppContext, Axis, Bounds, Context, Corners, Edges, Entity, EntityId,
-    EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    SharedString, Styled, Subscription, WeakEntity, Window, actions, canvas, div,
+    EventEmitter, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, Styled, Subscription, WeakEntity, Window, actions, canvas, div,
     prelude::FluentBuilder, px,
 };
 use std::sync::Arc;
@@ -37,6 +37,9 @@ pub enum DockEvent {
 
     /// The drag item drop event.
     DragDrop(AnyDrag),
+
+    /// Request to minimize the active panel with `panel_name` to the workspace Tab Shelf.
+    MinimizePanel(SharedString),
 }
 
 /// Global tracking the screen bounds of the DockArea, active focused TabPanel, and any modal overlay
@@ -703,6 +706,109 @@ impl DockArea {
             }
         }
         out
+    }
+
+    fn all_tab_panels_including_closed(&self, cx: &App) -> Vec<Entity<TabPanel>> {
+        let mut out = Vec::new();
+        if let Some(d) = &self.left_dock {
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut out);
+        }
+        Self::collect_tab_panels_from(&self.items, cx, &mut out);
+        if let Some(d) = &self.right_dock {
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut out);
+        }
+        if let Some(d) = &self.bottom_dock {
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut out);
+        }
+        out
+    }
+
+    /// Return `true` if any `TabPanel` other than `exclude_tp` holds at least one panel.
+    pub fn has_other_panels(&self, exclude_tp: EntityId, cx: &App) -> bool {
+        self.all_tab_panels_including_closed(cx)
+            .into_iter()
+            .filter(|tp| tp.entity_id() != exclude_tp)
+            .any(|tp| !tp.read(cx).panels.is_empty())
+    }
+
+    /// Count total panels across all dock regions.
+    pub fn total_panel_count(&self, cx: &App) -> usize {
+        self.all_tab_panels_including_closed(cx)
+            .into_iter()
+            .map(|tp| tp.read(cx).panels.len())
+            .sum()
+    }
+
+    /// Return the static `panel_name` of whichever panel currently holds keyboard focus,
+    /// falling back to the last focused `TabPanel`'s active panel.
+    pub fn active_panel_name(&self, window: &Window, cx: &App) -> Option<String> {
+        let panels = self.all_tab_panels(cx);
+        let focused_tp = panels
+            .iter()
+            .find(|tp| tp.read(cx).focus_handle(cx).contains_focused(window, cx))
+            .or_else(|| {
+                self.focused_tab_panel
+                    .and_then(|fid| panels.iter().find(|tp| tp.entity_id() == fid))
+            })
+            .or_else(|| panels.first());
+        focused_tp
+            .and_then(|tp| tp.read(cx).active_panel(cx))
+            .map(|p| p.panel_name(cx).to_string())
+    }
+
+    /// Find which dock placement currently holds `panel_name`.
+    pub fn find_panel_placement(&self, name: &str, cx: &App) -> Option<DockPlacement> {
+        let mut checks: [(DockPlacement, Vec<Entity<TabPanel>>); 4] = [
+            (DockPlacement::Center, Vec::new()),
+            (DockPlacement::Left, Vec::new()),
+            (DockPlacement::Right, Vec::new()),
+            (DockPlacement::Bottom, Vec::new()),
+        ];
+        Self::collect_tab_panels_from(&self.items, cx, &mut checks[0].1);
+        if let Some(d) = &self.left_dock {
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut checks[1].1);
+        }
+        if let Some(d) = &self.right_dock {
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut checks[2].1);
+        }
+        if let Some(d) = &self.bottom_dock {
+            Self::collect_tab_panels_from(&d.read(cx).panel, cx, &mut checks[3].1);
+        }
+        for (placement, tps) in checks {
+            if tps
+                .into_iter()
+                .any(|tp| tp.read(cx).panels.iter().any(|p| p.panel_name(cx) == name))
+            {
+                return Some(placement);
+            }
+        }
+        None
+    }
+
+    /// Remove the panel named `name` from whichever dock container owns it, returning its previous placement.
+    pub fn remove_panel_by_name(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<DockPlacement> {
+        let placement = self.find_panel_placement(name, cx)?;
+        for tp in self.all_tab_panels_including_closed(cx) {
+            let panel = tp
+                .read(cx)
+                .panels
+                .iter()
+                .find(|p| p.panel_name(cx) == name)
+                .cloned();
+            if let Some(panel) = panel {
+                tp.update(cx, |tp, cx| tp.remove_panel(panel, window, cx));
+                self.update_toggle_button_tab_panels(window, cx);
+                cx.emit(DockEvent::LayoutChanged);
+                cx.notify();
+                return Some(placement);
+            }
+        }
+        None
     }
 
     /// Shift keyboard & visual focus to the next (or previous) docked `TabPanel`.

@@ -604,6 +604,13 @@ impl KoshWorkspace {
             || self.inspector_input.read(cx).focus_handle(cx).is_focused(window)
             || self.ddl_editor.read(cx).focus_handle(cx).is_focused(window)
             || self.font_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.history_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.plan_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.diff_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.ddl_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.inspector_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.tools_filter_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.customize_filter_input.read(cx).focus_handle(cx).is_focused(window)
             || self.tool_input.read(cx).focus_handle(cx).is_focused(window)
             || self.script_console_input.read(cx).focus_handle(cx).is_focused(window)
             || self.search_input.read(cx).focus_handle(cx).is_focused(window)
@@ -620,6 +627,89 @@ impl KoshWorkspace {
             return true;
         }
         false
+    }
+
+    pub(super) fn trigger_find_in_focused_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tool_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.tool_input.update(cx, |ed, cx| ed.open_search(window, cx));
+            return;
+        }
+        if self.script_console_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.script_console_input.update(cx, |ed, cx| ed.open_search(window, cx));
+            return;
+        }
+        if self.ddl_editor.read(cx).focus_handle(cx).is_focused(window) {
+            self.ddl_editor.update(cx, |ed, cx| ed.open_search(window, cx));
+            return;
+        }
+        if self.inspector_input.read(cx).focus_handle(cx).is_focused(window) {
+            self.inspector_input.update(cx, |ed, cx| ed.open_search(window, cx));
+            return;
+        }
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            if tab.editor.read(cx).focus_handle(cx).is_focused(window) {
+                tab.editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                return;
+            }
+            if tab.grid.read(cx).focus_handle(cx).contains_focused(window, cx) {
+                tab.grid.update(cx, |g, cx| g.focus_filter(window, cx));
+                return;
+            }
+        }
+
+        let active_name = self.dock_area.read(cx).active_panel_name(window, cx);
+        let section = active_name
+            .as_deref()
+            .and_then(WorkspaceSection::from_panel_id_name)
+            .unwrap_or(WorkspaceSection::QueryEditor);
+        match section {
+            WorkspaceSection::Explorer => {
+                self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            WorkspaceSection::QueryEditor => {
+                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                    tab.editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                }
+            }
+            WorkspaceSection::DataGrid => {
+                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                    tab.grid.update(cx, |g, cx| g.focus_filter(window, cx));
+                }
+            }
+            WorkspaceSection::Plan => {
+                self.plan_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            WorkspaceSection::SqlDiff => {
+                self.diff_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            WorkspaceSection::History => {
+                self.history_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            WorkspaceSection::Inspector => {
+                if self.inspector_json_mode {
+                    self.inspector_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+                } else {
+                    self.inspector_input.update(cx, |ed, cx| ed.open_search(window, cx));
+                }
+            }
+            WorkspaceSection::Ddl => {
+                if self.ddl_fold_mode {
+                    self.ddl_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+                } else {
+                    self.ddl_editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                }
+            }
+            WorkspaceSection::Tools => {
+                self.tools_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            WorkspaceSection::Customize => {
+                self.customize_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
+            }
+        }
     }
 
     pub(super) fn open_connection_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -926,6 +1016,11 @@ impl KoshWorkspace {
             return;
         }
 
+        if shortcut_matches(cx, "find_in_tab", &ev.keystroke) {
+            self.trigger_find_in_focused_panel(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if shortcut_matches(cx, "quick_open", &ev.keystroke) {
             self.open_search_with_mode(SearchMode::QuickOpen, window, cx);
             cx.stop_propagation();

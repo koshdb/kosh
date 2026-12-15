@@ -586,6 +586,15 @@ impl KoshWorkspace {
                         }),
                     ))
                     .child(menu_entry(
+                        "wctx-tab-minimize",
+                        "Minimize Tab to Shelf".into(),
+                        String::new(),
+                        false,
+                        Box::new(move |this, window, cx| {
+                            this.minimize_console_tab(ix, window, cx);
+                        }),
+                    ))
+                    .child(menu_entry(
                         "wctx-tab-fmt",
                         "Format SQL".into(),
                         shortcut_label(cx, "format_sql"),

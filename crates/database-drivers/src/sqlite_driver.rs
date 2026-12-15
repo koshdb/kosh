@@ -357,9 +357,23 @@ impl DatabaseSession for SqliteSession {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult> {
+        self.fetch_table_page_where(schema, table, None, offset, limit)
+            .await
+    }
+
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
         let conn = self.conn.clone();
         let schema_owned = schema.map(ToString::to_string);
         let table_owned = table.to_string();
+        let where_owned = where_clause.map(ToString::to_string);
+        let eff_limit = limit.max(1);
 
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
@@ -394,13 +408,24 @@ impl DatabaseSession for SqliteSession {
                 fk_cols.extend(iter.filter_map(|r| r.ok()));
             }
 
-            let count_sql = format!("SELECT COUNT(*) FROM \"{quoted}\"");
-            let total: Option<u64> = guard
-                .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                .ok()
-                .map(|n| n.max(0) as u64);
+            let total: Option<u64> = if where_owned.as_deref().is_some_and(|w| !w.trim().is_empty()) {
+                None
+            } else {
+                let count_sql = format!("SELECT COUNT(*) FROM \"{quoted}\"");
+                guard
+                    .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
+                    .ok()
+                    .map(|n| n.max(0) as u64)
+            };
 
-            let query_sql = format!("SELECT * FROM \"{quoted}\" LIMIT {limit} OFFSET {offset}");
+            let query_sql = crate::session_manager::format_sql_table_page_query(
+                &EngineKind::Sqlite,
+                schema_owned.as_deref(),
+                &table_owned,
+                where_owned.as_deref(),
+                offset,
+                eff_limit,
+            );
             let mut stmt = guard.prepare(&query_sql)?;
             let col_count = stmt.column_count();
             let columns: Vec<ColumnMeta> = stmt
@@ -426,9 +451,14 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut grid = GridData::with_capacity(col_count, limit.min(1024));
+            let mut grid = GridData::with_capacity(col_count, eff_limit.min(1024));
             let mut rows = stmt.query([])?;
+            let mut fetched_more = false;
             while let Some(row) = rows.next()? {
+                if grid.row_count >= eff_limit {
+                    fetched_more = true;
+                    break;
+                }
                 let mut vals = Vec::with_capacity(col_count);
                 for c in 0..col_count {
                     vals.push(decode_sqlite_value(row.get_ref(c)?));
@@ -436,9 +466,8 @@ impl DatabaseSession for SqliteSession {
                 grid.push_row(vals);
             }
 
-            let has_more = total
-                .map(|t| (offset + grid.row_count) < t as usize)
-                .unwrap_or(grid.row_count == limit);
+            let has_more = fetched_more
+                || total.is_some_and(|t| (offset + grid.row_count) < t as usize);
 
             Ok(QueryResult {
                 columns,

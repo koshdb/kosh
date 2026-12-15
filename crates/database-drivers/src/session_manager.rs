@@ -81,6 +81,17 @@ pub trait DatabaseSession: Send + Sync {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult>;
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
+        let _ = where_clause;
+        self.fetch_table_page(schema, table, offset, limit).await
+    }
     async fn explain(&self, query: &str) -> Result<String>;
     async fn get_object_ddl(
         &self,
@@ -425,6 +436,56 @@ pub fn extract_statement_at_cursor(sql: &str, cursor_offset: usize) -> Option<St
         .map(|(_, _, s)| s.clone())
 }
 
+pub fn format_sql_table_page_query(
+    engine: &EngineKind,
+    schema: Option<&str>,
+    table: &str,
+    where_clause: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> String {
+    let target = engine.quote_table_ref(schema, table);
+    let fetch_limit = limit.max(1).saturating_add(1);
+    let raw_clause = where_clause
+        .map(|s| s.trim().trim_end_matches(';').trim())
+        .filter(|s| !s.is_empty());
+
+    let (filter_suffix, has_order_by) = if let Some(clause) = raw_clause {
+        let upper = clause.to_ascii_uppercase();
+        if upper.starts_with("ORDER BY ") || upper.starts_with("ORDER\tBY ") {
+            (format!(" {clause}"), true)
+        } else {
+            let body = if upper.starts_with("WHERE ") {
+                clause[6..].trim()
+            } else {
+                clause
+            };
+            if body.is_empty() {
+                (String::new(), false)
+            } else {
+                let has_ob = upper.contains(" ORDER BY ");
+                (format!(" WHERE {body}"), has_ob)
+            }
+        }
+    } else {
+        (String::new(), false)
+    };
+
+    if matches!(engine, EngineKind::SqlServer) {
+        if has_order_by {
+            format!(
+                "SELECT * FROM {target}{filter_suffix} OFFSET {offset} ROWS FETCH NEXT {fetch_limit} ROWS ONLY"
+            )
+        } else {
+            format!(
+                "SELECT * FROM {target}{filter_suffix} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {fetch_limit} ROWS ONLY"
+            )
+        }
+    } else {
+        format!("SELECT * FROM {target}{filter_suffix} LIMIT {fetch_limit} OFFSET {offset}")
+    }
+}
+
 /// Strips leading/trailing comments and extracts the first runnable SQL statement
 /// without a trailing semicolon so drivers can safely wrap it with `EXPLAIN`.
 pub fn extract_first_statement(sql: &str) -> String {
@@ -433,4 +494,51 @@ pub fn extract_first_statement(sql: &str) -> String {
         .next()
         .map(|(_, _, s)| s)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_sql_table_page_query_handles_where_and_order_clauses() {
+        let q1 = format_sql_table_page_query(
+            &EngineKind::PostgreSql,
+            Some("public"),
+            "orders",
+            Some("status = 'paid'"),
+            20,
+            200,
+        );
+        assert_eq!(
+            q1,
+            "SELECT * FROM \"public\".\"orders\" WHERE status = 'paid' LIMIT 201 OFFSET 20"
+        );
+
+        let q2 = format_sql_table_page_query(
+            &EngineKind::PostgreSql,
+            Some("public"),
+            "orders",
+            Some("WHERE id > 10;"),
+            0,
+            100,
+        );
+        assert_eq!(
+            q2,
+            "SELECT * FROM \"public\".\"orders\" WHERE id > 10 LIMIT 101 OFFSET 0"
+        );
+
+        let q3 = format_sql_table_page_query(
+            &EngineKind::SqlServer,
+            Some("dbo"),
+            "orders",
+            Some("total > 50 ORDER BY id DESC"),
+            0,
+            50,
+        );
+        assert_eq!(
+            q3,
+            "SELECT * FROM [dbo].[orders] WHERE total > 50 ORDER BY id DESC OFFSET 0 ROWS FETCH NEXT 51 ROWS ONLY"
+        );
+    }
 }

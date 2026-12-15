@@ -196,6 +196,18 @@ pub struct UiPreferences {
     pub auto_check_updates: bool,
     #[serde(default = "default_true")]
     pub include_beta_updates: bool,
+    #[serde(default = "default_shelf_position")]
+    pub tab_shelf_position: String,
+    #[serde(default = "default_toolbar_label_mode")]
+    pub toolbar_label_mode: String,
+    #[serde(default = "default_grid_view_mode")]
+    pub default_grid_view_mode: String,
+    #[serde(default = "default_true")]
+    pub show_where_bar: bool,
+    #[serde(default = "default_progressive_page_size")]
+    pub progressive_page_size: usize,
+    #[serde(default)]
+    pub default_grid_transposed: bool,
     #[serde(default)]
     pub grid_type_styles: GridTypeStyles,
 }
@@ -209,6 +221,22 @@ fn default_ui_scale() -> f32 {
 }
 
 fn default_history_limit() -> usize {
+    200
+}
+
+fn default_shelf_position() -> String {
+    "left".to_string()
+}
+
+fn default_toolbar_label_mode() -> String {
+    "icons".to_string()
+}
+
+fn default_grid_view_mode() -> String {
+    "table".to_string()
+}
+
+fn default_progressive_page_size() -> usize {
     200
 }
 
@@ -243,6 +271,12 @@ impl Default for UiPreferences {
             ui_scale: 1.0,
             auto_check_updates: true,
             include_beta_updates: true,
+            tab_shelf_position: default_shelf_position(),
+            toolbar_label_mode: default_toolbar_label_mode(),
+            default_grid_view_mode: default_grid_view_mode(),
+            show_where_bar: true,
+            progressive_page_size: default_progressive_page_size(),
+            default_grid_transposed: false,
             grid_type_styles: GridTypeStyles::default(),
         }
     }
