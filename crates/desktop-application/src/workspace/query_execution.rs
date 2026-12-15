@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use uuid::Uuid;
 use database_domain::{
-    EngineKind,
+    EngineKind, EnvironmentTag,
     ForeignKeyInfo, RoutineInfo, TableInfo, TableRef, Value, format_sql_pretty, routine_template, synthesize_table_ddl,
     validate_query_syntax,
 };
@@ -55,6 +55,16 @@ impl KoshWorkspace {
             show_where_bar: prefs.show_where_bar,
             progressive_page_size: prefs.progressive_page_size,
             toolbar_label_mode: prefs.toolbar_label_mode.clone(),
+            table_preset: prefs.grid_table_preset.clone(),
+            grid_lines_mode: prefs.grid_lines_mode.clone(),
+            zebra_striping: prefs.grid_zebra_striping,
+            null_display: prefs.grid_null_display.clone(),
+            bool_style: prefs.grid_bool_style.clone(),
+            active_cell_outline: prefs.grid_active_cell_outline,
+            pinned_data_cols: prefs.pinned_data_cols.min(6),
+            transposed_field_width: prefs.transposed_field_width.clamp(120.0, 520.0),
+            transposed_record_width: prefs.transposed_record_width.clamp(100.0, 640.0),
+            transposed_row_height: prefs.transposed_row_height.clamp(22.0, 96.0),
         }
     }
 
@@ -255,32 +265,25 @@ impl KoshWorkspace {
                     column_name,
                     data_type,
                     value,
+                    explicit,
                 } => {
-                    let edit_text = match value {
-                        Value::Json(j) => serde_json::from_str::<serde_json::Value>(j.as_ref())
-                            .and_then(|v| serde_json::to_string_pretty(&v))
-                            .unwrap_or_else(|_| value.as_edit_string()),
-                        other => other.as_edit_string(),
-                    };
-                    let is_json = matches!(value, Value::Json(_))
-                        || ((edit_text.trim_start().starts_with('{')
-                            || edit_text.trim_start().starts_with('['))
-                            && serde_json::from_str::<serde_json::Value>(&edit_text).is_ok());
-                    this.inspector_cell = Some(CellInspectorState {
-                        coord: *coord,
-                        column_name: column_name.clone(),
-                        data_type: data_type.clone(),
-                        raw_value: value.clone(),
-                    });
-                    this.inspector_json_mode = is_json;
-                    this.inspector_collapsed_scopes.clear();
-                    this.syncing_inspector = true;
-                    this.inspector_input.update(cx, |ed, cx| {
-                        ed.set_value(edit_text, window, cx);
-                    });
-                    this.syncing_inspector = false;
-                    // Keep keyboard focus cleanly inside DataGrid so navigation & inline editing continue without interruption.
-                    this.reveal_section_preserving_focus(WorkspaceSection::Inspector, window, cx);
+                    let inspector_active = this
+                        .dock_area
+                        .read(cx)
+                        .is_panel_active_and_open(WorkspaceSection::Inspector.panel_id_name(), cx);
+                    if *explicit || !this.prefs.link_active_panels_only || inspector_active {
+                        this.apply_cell_to_inspector(
+                            *coord,
+                            column_name.clone(),
+                            data_type.clone(),
+                            value.clone(),
+                            window,
+                            cx,
+                        );
+                    }
+                    if *explicit || this.prefs.auto_reveal_inspector_on_click {
+                        this.reveal_section_preserving_focus(WorkspaceSection::Inspector, window, cx);
+                    }
                     cx.notify();
                 }
                 DataGridEvent::CommitSql(stmts) => {
@@ -358,6 +361,45 @@ impl KoshWorkspace {
                     this.customize_tab = CustomizeTab::DataGrid;
                     this.reveal_section(WorkspaceSection::Customize, window, cx);
                     cx.notify();
+                }
+                DataGridEvent::TransposedMetricsChanged {
+                    field_width,
+                    record_width,
+                    row_height,
+                } => {
+                    let fw = field_width.clamp(120.0, 520.0);
+                    let rw = record_width.clamp(100.0, 640.0);
+                    let rh = row_height.clamp(22.0, 96.0);
+                    this.prefs.transposed_field_width = fw;
+                    this.prefs.transposed_record_width = rw;
+                    this.prefs.transposed_row_height = rh;
+                    this.transposed_field_width_slider
+                        .update(cx, |s, cx| s.set_value(fw, window, cx));
+                    this.transposed_record_width_slider
+                        .update(cx, |s, cx| s.set_value(rw, window, cx));
+                    this.transposed_row_height_slider
+                        .update(cx, |s, cx| s.set_value(rh, window, cx));
+                    this.status_notice = format!(
+                        "Transposed grid size: field {} px · record {} px · row {} px",
+                        fw.round() as i32,
+                        rw.round() as i32,
+                        rh.round() as i32
+                    );
+                    this.apply_preferences(cx);
+                }
+                DataGridEvent::PinColumnsChanged(n) => {
+                    this.prefs.pinned_data_cols = (*n).min(6);
+                    this.status_notice = if *n == 0 {
+                        "Unpinned data columns.".to_string()
+                    } else {
+                        format!("Frozen first {} data column(s).", n)
+                    };
+                    this.apply_preferences(cx);
+                }
+                DataGridEvent::TablePresetChanged(preset) => {
+                    this.prefs.apply_table_preset(preset);
+                    this.status_notice = format!("Applied grid preset: {preset}");
+                    this.apply_preferences(cx);
                 }
             }
         }));
@@ -579,6 +621,46 @@ impl KoshWorkspace {
         if sql.trim().is_empty() {
             return;
         }
+        let is_prod = self
+            .profiles
+            .iter()
+            .find(|p| p.id == conn_id)
+            .is_some_and(|p| p.environment == EnvironmentTag::Production);
+        if (self.prefs.confirm_destructive_sql || is_prod)
+            && let Some(reason) = detect_destructive_sql(&engine, &sql)
+        {
+            if !self.has_modal_open() {
+                self.previous_focus = window.focused(cx);
+            }
+            self.destructive_sql_modal = Some(DestructiveSqlModalState {
+                connection_id: conn_id,
+                tab_idx: self.active_tab_idx,
+                sql,
+                run_entire_script,
+                reason: reason.to_string(),
+            });
+            self.focus_handle.focus(window);
+            cx.notify();
+            return;
+        }
+        self.execute_sql_confirmed(tab_id, conn_id, sql, run_entire_script, window, cx);
+    }
+
+    pub(super) fn execute_sql_confirmed(
+        &mut self,
+        tab_id: Uuid,
+        conn_id: Uuid,
+        sql: String,
+        run_entire_script: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.manager.get_session(conn_id) else {
+            self.connect_profile(conn_id, true, window, cx);
+            return;
+        };
+        let engine = session.engine().clone();
+        self.destructive_sql_modal = None;
         let max_rows = self.prefs.page_size;
         self.loading_tabs.insert(tab_id);
         let tab_db = self
@@ -702,7 +784,7 @@ impl KoshWorkspace {
                             ok: true,
                             error: None,
                         });
-                        this.reveal_section(WorkspaceSection::DataGrid, window, cx);
+                        this.reveal_grid_if_allowed(window, cx);
                         this.status_notice = format!("Executed in {elapsed:.2} ms ({rows} rows)");
                     }
                     Err(err) => {
@@ -1062,11 +1144,116 @@ impl KoshWorkspace {
         self.sync_completion_context();
         self.sync_active_tab_grid_context(cx);
         self.animate_scroll_handle_to_child(true, ix, window, cx);
-        if sync_explorer {
-            self.animate_explorer_to_context(conn_id, tbl_ctx.as_ref(), window, cx);
+        if sync_explorer && self.prefs.link_explorer_to_active_tab {
+            let ex_active = !self.prefs.link_active_panels_only
+                || self
+                    .dock_area
+                    .read(cx)
+                    .is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx);
+            if ex_active {
+                self.animate_explorer_to_context(conn_id, tbl_ctx.as_ref(), window, cx);
+            }
         }
+        self.sync_active_dock_panels_lazily(window, cx);
         self.schedule_console_save(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn apply_cell_to_inspector(
+        &mut self,
+        coord: database_domain::CellCoord,
+        column_name: String,
+        data_type: String,
+        value: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edit_text = match &value {
+            Value::Json(j) => serde_json::from_str::<serde_json::Value>(j.as_ref())
+                .and_then(|v| serde_json::to_string_pretty(&v))
+                .unwrap_or_else(|_| value.as_edit_string()),
+            other => other.as_edit_string(),
+        };
+        let is_json = matches!(value, Value::Json(_))
+            || ((edit_text.trim_start().starts_with('{')
+                || edit_text.trim_start().starts_with('['))
+                && serde_json::from_str::<serde_json::Value>(&edit_text).is_ok());
+        self.inspector_cell = Some(CellInspectorState {
+            coord,
+            column_name,
+            data_type,
+            raw_value: value,
+        });
+        self.inspector_json_mode = is_json;
+        self.inspector_collapsed_scopes.clear();
+        self.syncing_inspector = true;
+        self.inspector_input.update(cx, |ed, cx| {
+            ed.set_value(edit_text, window, cx);
+        });
+        self.syncing_inspector = false;
+    }
+
+    pub(super) fn reveal_grid_if_allowed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.prefs.auto_reveal_grid_on_run {
+            return;
+        }
+        let grid_open = self
+            .dock_area
+            .read(cx)
+            .is_panel_open(WorkspaceSection::DataGrid.panel_id_name(), cx);
+        if !self.prefs.link_active_panels_only || grid_open {
+            self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+        }
+    }
+
+    pub(super) fn sync_active_dock_panels_lazily(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dock = self.dock_area.read(cx);
+        let insp_active = dock.is_panel_active_and_open(WorkspaceSection::Inspector.panel_id_name(), cx);
+        let ddl_active = dock.is_panel_active_and_open(WorkspaceSection::Ddl.panel_id_name(), cx);
+
+        if insp_active
+            && let Some(tab) = self.tabs.get(self.active_tab_idx)
+            && let Some((coord, cname, dtype, val)) = tab.grid.read(cx).active_cell_info()
+        {
+            let needs_sync = !matches!(
+                &self.inspector_cell,
+                Some(cur) if cur.coord == coord && cur.column_name == cname && cur.raw_value == val
+            );
+            if needs_sync {
+                self.apply_cell_to_inspector(coord, cname, dtype, val, window, cx);
+            }
+        }
+
+        if ddl_active {
+            let target_ctx = self
+                .tabs
+                .get(self.active_tab_idx)
+                .and_then(|t| t.table_context.clone())
+                .or_else(|| self.active_table_context.clone());
+            if let Some((cid, sc, tn)) = target_ctx
+                && self.last_synced_ddl_key.as_ref() != Some(&(cid, sc.clone(), tn.clone()))
+                && let Some(cat) = self.catalogs.get(&cid)
+                && let Some(tbl) = cat.find_table(sc.as_deref(), &tn)
+            {
+                let engine = self
+                    .manager
+                    .get_session(cid)
+                    .map(|s| s.engine().clone())
+                    .or_else(|| self.profiles.iter().find(|p| p.id == cid).map(|p| p.engine.clone()))
+                    .unwrap_or(EngineKind::Sqlite);
+                let ddl = synthesize_table_ddl(&engine, tbl);
+                self.last_synced_ddl_key = Some((cid, sc, tn));
+                self.ddl_editor.update(cx, |ed, cx| ed.set_value(ddl, window, cx));
+            }
+        }
     }
 
     pub(super) fn find_table_tab_ix(&self, conn_id: Uuid, schema: &Option<String>, tname: &str) -> Option<usize> {
@@ -1131,22 +1318,34 @@ impl KoshWorkspace {
                     g.set_result_with_fks(eng, entry.result, entry.fks, cx);
                 });
                 self.activate_console_tab(target_ix, true, window, cx);
-                self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+                self.reveal_grid_if_allowed(window, cx);
             }
             self.connect_profile(conn_id, false, window, cx);
             return;
         };
         let engine = session.engine().clone();
 
-        let ddl = synthesize_table_ddl(&engine, table);
-        self.ddl_editor
-            .update(cx, |ed, cx| ed.set_value(ddl, window, cx));
         self.active_table_context = Some((conn_id, schema.clone(), tname.clone()));
+        let ddl_active = !self.prefs.link_active_panels_only
+            || self
+                .dock_area
+                .read(cx)
+                .is_panel_active_and_open(WorkspaceSection::Ddl.panel_id_name(), cx);
+        if ddl_active {
+            let ddl = synthesize_table_ddl(&engine, table);
+            self.last_synced_ddl_key = Some((conn_id, schema.clone(), tname.clone()));
+            self.ddl_editor
+                .update(cx, |ed, cx| ed.set_value(ddl, window, cx));
+        } else {
+            self.last_synced_ddl_key = None;
+        }
 
         let existing_ix = self.find_table_tab_ix(conn_id, &schema, &tname);
         let target_ix = if let Some(ix) = existing_ix {
             self.tabs[ix].minimized = false;
-            self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
+            if !self.prefs.link_active_panels_only {
+                self.reveal_section_preserving_focus(WorkspaceSection::QueryEditor, window, cx);
+            }
             self.activate_console_tab(ix, true, window, cx);
             ix
         } else {
@@ -1175,7 +1374,9 @@ impl KoshWorkspace {
             new_tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
             self.tabs.push(new_tab);
             let new_ix = self.tabs.len() - 1;
-            self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
+            if !self.prefs.link_active_panels_only {
+                self.reveal_section_preserving_focus(WorkspaceSection::QueryEditor, window, cx);
+            }
             self.activate_console_tab(new_ix, true, window, cx);
             new_ix
         };
@@ -1205,7 +1406,7 @@ impl KoshWorkspace {
                     g.set_loading(Some(format!("Refreshing {tname}...")), cx);
                 }
             });
-            self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+            self.reveal_grid_if_allowed(window, cx);
             if is_fresh_cache {
                 self.status_notice = format!("Opened {tname} (instant cache)");
                 cx.notify();
@@ -1215,7 +1416,7 @@ impl KoshWorkspace {
             self.tabs[target_ix].grid.update(cx, |g, cx| {
                 g.set_loading(Some(format!("Loading {tname}...")), cx);
             });
-            self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+            self.reveal_grid_if_allowed(window, cx);
             self.status_notice = format!("Loading {tname}...");
         }
         self.spawn_table_initial_fetch(
@@ -1408,7 +1609,7 @@ impl KoshWorkspace {
                                 g.set_result_with_fks(engine, res, fks, cx);
                             });
                         }
-                        this.reveal_section(WorkspaceSection::DataGrid, window, cx);
+                        this.reveal_grid_if_allowed(window, cx);
                         this.status_notice = format!("Loaded {tname}: {count} rows ({ms:.2} ms)");
                     }
                     Err(err) => {
@@ -1879,4 +2080,142 @@ impl KoshWorkspace {
         self.connect_profile(cid, false, window, cx);
     }
 
+}
+
+/// Detect potentially destructive statements (DROP, TRUNCATE, DELETE/UPDATE without WHERE, FLUSHDB/FLUSHALL)
+/// while stripping comments and quoted literals cleanly so false positives don't block safe queries.
+pub(crate) fn detect_destructive_sql(engine: &EngineKind, query: &str) -> Option<&'static str> {
+    match engine {
+        EngineKind::MongoDb => {
+            let low = query.to_ascii_lowercase();
+            if low.contains(".drop(") || low.contains("\"drop\"") {
+                return Some("MongoDB command drops a collection or database");
+            }
+            if low.contains("deletemany({})")
+                || low.contains("deletemany({ })")
+                || low.contains("delete_many({})")
+            {
+                return Some("MongoDB deleteMany with empty filter {} removes every document");
+            }
+            return None;
+        }
+        EngineKind::Redis | EngineKind::Valkey => {
+            let up = query.trim().to_ascii_uppercase();
+            if up.starts_with("FLUSHALL") || up.starts_with("FLUSHDB") {
+                return Some("Redis/Valkey FLUSH command erases keys across the database");
+            }
+            return None;
+        }
+        _ => {}
+    }
+
+    for stmt in split_sql_statements(query) {
+        let cleaned = strip_sql_strings_and_comments(&stmt);
+        let tokens: Vec<String> = cleaned
+            .split_whitespace()
+            .map(|t| t.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_').to_ascii_uppercase())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let Some(first) = tokens.first().map(String::as_str) else {
+            continue;
+        };
+        match first {
+            "DROP" => {
+                if tokens.get(1).is_some_and(|k| {
+                    matches!(
+                        k.as_str(),
+                        "TABLE" | "DATABASE" | "SCHEMA" | "VIEW" | "COLLECTION" | "FUNCTION" | "TRIGGER"
+                    )
+                }) {
+                    return Some("DROP statement permanently removes database schema/data");
+                }
+            }
+            "TRUNCATE" => return Some("TRUNCATE wipes every row in the target table"),
+            "DELETE" => {
+                if !tokens.iter().any(|t| t == "WHERE") {
+                    return Some("DELETE statement has no WHERE clause — will delete every row");
+                }
+            }
+            "UPDATE" => {
+                if tokens.iter().any(|t| t == "SET") && !tokens.iter().any(|t| t == "WHERE") {
+                    return Some("UPDATE statement has no WHERE clause — will overwrite every row");
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_sql_strings_and_comments(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let chars: Vec<char> = sql.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            out.push(' ');
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i += 2;
+            out.push(' ');
+            continue;
+        }
+        if ch == '\'' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(" '' ");
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod destructive_sql_tests {
+    use super::*;
+
+    #[test]
+    fn detects_unfiltered_mutations_and_ignores_comments_or_safe_where() {
+        assert!(detect_destructive_sql(&EngineKind::PostgreSql, "DROP TABLE users;").is_some());
+        assert!(detect_destructive_sql(&EngineKind::MySql, "TRUNCATE TABLE sessions;").is_some());
+        assert!(detect_destructive_sql(&EngineKind::PostgreSql, "DELETE FROM users;").is_some());
+        assert!(detect_destructive_sql(&EngineKind::Sqlite, "UPDATE users SET active = 0;").is_some());
+
+        // Safe statements with WHERE
+        assert!(detect_destructive_sql(&EngineKind::PostgreSql, "DELETE FROM users WHERE id = 42;").is_none());
+        assert!(detect_destructive_sql(&EngineKind::MySql, "UPDATE users SET active = 0 WHERE id = 42;").is_none());
+
+        // Safe quoted literals & comments mentioning DROP/DELETE
+        assert!(detect_destructive_sql(
+            &EngineKind::PostgreSql,
+            "-- DELETE FROM users;\nSELECT 'DROP TABLE x' AS label FROM users;"
+        )
+        .is_none());
+
+        // MongoDB / Redis guards
+        assert!(detect_destructive_sql(&EngineKind::MongoDb, "db.users.deleteMany({})").is_some());
+        assert!(detect_destructive_sql(&EngineKind::Redis, "FLUSHALL").is_some());
+        assert!(detect_destructive_sql(&EngineKind::Redis, "GET user:1").is_none());
+    }
 }

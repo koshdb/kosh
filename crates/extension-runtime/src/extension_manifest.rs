@@ -198,16 +198,52 @@ pub struct UiPreferences {
     pub include_beta_updates: bool,
     #[serde(default = "default_shelf_position")]
     pub tab_shelf_position: String,
+    #[serde(default)]
+    pub shelf_include_console_tabs: bool,
+    #[serde(default = "default_single_tab_header_mode")]
+    pub single_tab_header_mode: String,
+    #[serde(default = "default_true")]
+    pub link_active_panels_only: bool,
+    #[serde(default = "default_true")]
+    pub link_explorer_to_active_tab: bool,
+    #[serde(default)]
+    pub auto_reveal_inspector_on_click: bool,
+    #[serde(default = "default_true")]
+    pub auto_reveal_grid_on_run: bool,
     #[serde(default = "default_toolbar_label_mode")]
     pub toolbar_label_mode: String,
     #[serde(default = "default_grid_view_mode")]
     pub default_grid_view_mode: String,
+    #[serde(default = "default_grid_table_preset")]
+    pub grid_table_preset: String,
+    #[serde(default = "default_grid_lines_mode")]
+    pub grid_lines_mode: String,
+    #[serde(default = "default_true")]
+    pub grid_zebra_striping: bool,
+    #[serde(default = "default_grid_null_display")]
+    pub grid_null_display: String,
+    #[serde(default = "default_grid_bool_style")]
+    pub grid_bool_style: String,
+    #[serde(default = "default_true")]
+    pub grid_active_cell_outline: bool,
+    #[serde(default)]
+    pub pinned_data_cols: usize,
+    #[serde(default = "default_transposed_field_width")]
+    pub transposed_field_width: f32,
+    #[serde(default = "default_transposed_record_width")]
+    pub transposed_record_width: f32,
+    #[serde(default = "default_transposed_row_height")]
+    pub transposed_row_height: f32,
     #[serde(default = "default_true")]
     pub show_where_bar: bool,
     #[serde(default = "default_progressive_page_size")]
     pub progressive_page_size: usize,
     #[serde(default)]
     pub default_grid_transposed: bool,
+    #[serde(default = "default_true")]
+    pub show_selection_aggregates: bool,
+    #[serde(default = "default_true")]
+    pub confirm_destructive_sql: bool,
     #[serde(default)]
     pub grid_type_styles: GridTypeStyles,
 }
@@ -225,7 +261,11 @@ fn default_history_limit() -> usize {
 }
 
 fn default_shelf_position() -> String {
-    "left".to_string()
+    "auto".to_string()
+}
+
+fn default_single_tab_header_mode() -> String {
+    "slim".to_string()
 }
 
 fn default_toolbar_label_mode() -> String {
@@ -236,8 +276,88 @@ fn default_grid_view_mode() -> String {
     "table".to_string()
 }
 
+fn default_grid_table_preset() -> String {
+    "kosh-modern".to_string()
+}
+
+fn default_grid_lines_mode() -> String {
+    "both".to_string()
+}
+
+fn default_grid_null_display() -> String {
+    "NULL".to_string()
+}
+
+fn default_grid_bool_style() -> String {
+    "text".to_string()
+}
+
+fn default_transposed_field_width() -> f32 {
+    210.0
+}
+
+fn default_transposed_record_width() -> f32 {
+    180.0
+}
+
+fn default_transposed_row_height() -> f32 {
+    34.0
+}
+
 fn default_progressive_page_size() -> usize {
     200
+}
+
+impl UiPreferences {
+    /// Apply a cohesive table style preset matching Kosh Modern, Kosh Classic, DBeaver, or DataGrip
+    /// while preserving full independent control over every individual toggle afterwards.
+    pub fn apply_table_preset(&mut self, preset: &str) {
+        self.grid_table_preset = preset.to_string();
+        match preset {
+            "kosh-classic" => {
+                self.grid_lines_mode = "both".to_string();
+                self.grid_zebra_striping = false;
+                self.show_null_badges = false;
+                self.grid_null_display = "[NULL]".to_string();
+                self.grid_bool_style = "text".to_string();
+                self.grid_active_cell_outline = true;
+                self.show_column_types = true;
+                self.pin_serial_column = true;
+            }
+            "dbeaver" => {
+                self.grid_lines_mode = "both".to_string();
+                self.grid_zebra_striping = true;
+                self.show_null_badges = true;
+                self.grid_null_display = "[NULL]".to_string();
+                self.grid_bool_style = "checkbox".to_string();
+                self.grid_active_cell_outline = true;
+                self.show_column_types = true;
+                self.pin_serial_column = true;
+            }
+            "datagrip" => {
+                self.grid_lines_mode = "horizontal".to_string();
+                self.grid_zebra_striping = true;
+                self.show_null_badges = false;
+                self.grid_null_display = "null".to_string();
+                self.grid_bool_style = "pill".to_string();
+                self.grid_active_cell_outline = true;
+                self.show_column_types = true;
+                self.pin_serial_column = true;
+                self.show_where_bar = true;
+            }
+            _ => {
+                self.grid_table_preset = "kosh-modern".to_string();
+                self.grid_lines_mode = "both".to_string();
+                self.grid_zebra_striping = true;
+                self.show_null_badges = true;
+                self.grid_null_display = "NULL".to_string();
+                self.grid_bool_style = "text".to_string();
+                self.grid_active_cell_outline = true;
+                self.show_column_types = true;
+                self.pin_serial_column = true;
+            }
+        }
+    }
 }
 
 impl Default for UiPreferences {
@@ -272,11 +392,29 @@ impl Default for UiPreferences {
             auto_check_updates: true,
             include_beta_updates: true,
             tab_shelf_position: default_shelf_position(),
+            shelf_include_console_tabs: false,
+            single_tab_header_mode: default_single_tab_header_mode(),
+            link_active_panels_only: true,
+            link_explorer_to_active_tab: true,
+            auto_reveal_inspector_on_click: false,
+            auto_reveal_grid_on_run: true,
             toolbar_label_mode: default_toolbar_label_mode(),
             default_grid_view_mode: default_grid_view_mode(),
+            grid_table_preset: default_grid_table_preset(),
+            grid_lines_mode: default_grid_lines_mode(),
+            grid_zebra_striping: true,
+            grid_null_display: default_grid_null_display(),
+            grid_bool_style: default_grid_bool_style(),
+            grid_active_cell_outline: true,
+            pinned_data_cols: 0,
+            transposed_field_width: default_transposed_field_width(),
+            transposed_record_width: default_transposed_record_width(),
+            transposed_row_height: default_transposed_row_height(),
             show_where_bar: true,
             progressive_page_size: default_progressive_page_size(),
             default_grid_transposed: false,
+            show_selection_aggregates: true,
+            confirm_destructive_sql: true,
             grid_type_styles: GridTypeStyles::default(),
         }
     }

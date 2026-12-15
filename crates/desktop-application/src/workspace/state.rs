@@ -73,6 +73,15 @@ pub(crate) struct SaveQueryModalState {
     pub(crate) folder_input: Entity<InputState>,
 }
 
+#[derive(Clone)]
+pub(crate) struct DestructiveSqlModalState {
+    pub(crate) connection_id: Uuid,
+    pub(crate) tab_idx: usize,
+    pub(crate) sql: String,
+    pub(crate) run_entire_script: bool,
+    pub(crate) reason: String,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct CellInspectorState {
     pub(crate) coord: CellCoord,

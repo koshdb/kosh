@@ -277,15 +277,23 @@ impl KoshWorkspace {
             }
         }
         let ex_name = WorkspaceSection::Explorer.panel_id_name();
+        if self.prefs.link_active_panels_only
+            && !self.dock_area.read(cx).is_panel_active_and_open(ex_name, cx)
+        {
+            cx.notify();
+            return;
+        }
         let ex_panel = self.dock_panels.get(ex_name).cloned();
-        self.dock_area.update(cx, |area, cx| {
-            if !area.reveal_panel_preserving_focus(ex_name, window, cx)
-                && let Some(p) = ex_panel
-            {
-                area.add_panel_with_preferred_siblings(p, &[ex_name], window, cx);
-                area.reveal_panel_preserving_focus(ex_name, window, cx);
-            }
-        });
+        if !self.prefs.link_active_panels_only {
+            self.dock_area.update(cx, |area, cx| {
+                if !area.reveal_panel_preserving_focus(ex_name, window, cx)
+                    && let Some(p) = ex_panel
+                {
+                    area.add_panel_with_preferred_siblings(p, &[ex_name], window, cx);
+                    area.reveal_panel_preserving_focus(ex_name, window, cx);
+                }
+            });
+        }
         cx.notify();
 
         let keys: Vec<String> = if let Some((cid, sc, tn)) = table_ctx {

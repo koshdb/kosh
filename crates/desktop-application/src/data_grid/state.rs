@@ -1,17 +1,16 @@
+use std::collections::HashSet;
 use gpui::{Bounds, Corner, Pixels, Point, Size as GpuiSize, point, px};
 use database_domain::{
-    CellCoord, ForeignKeyInfo, Value,
+    CellCoord, ColumnMeta, EngineKind, ForeignKeyInfo, Value,
 };
 use extension_runtime::GridTypeStyles;
 use ui_components::Size;
 
-use crate::theme_and_preferences_bridge::ResolvedKoshTheme;
+use crate::theme_and_preferences_bridge::{ResolvedKoshTheme, classify_data_type, DataTypeCategory};
 
 pub(super) const GUTTER_WIDTH: f32 = 54.0;
 pub(super) const HEADER_HEIGHT: f32 = 42.0;
 pub(super) const COMPACT_HEADER_HEIGHT: f32 = 28.0;
-pub(super) const TRANSPOSED_FIELD_WIDTH: f32 = 210.0;
-pub(super) const TRANSPOSED_RECORD_WIDTH: f32 = 176.0;
 pub(super) const MAX_PROGRESSIVE_ROWS: usize = 5000;
 
 /// Compute the visible column window `[start..end)` + spacers for uniform fixed-width record columns
@@ -99,6 +98,7 @@ pub enum DataGridEvent {
         column_name: String,
         data_type: String,
         value: Value,
+        explicit: bool,
     },
     CommitSql(Vec<String>),
     StatusNotice(String),
@@ -115,8 +115,15 @@ pub enum DataGridEvent {
     WhereSubmitted(String),
     LoadMoreRequested,
     TransposedChanged(bool),
+    TransposedMetricsChanged {
+        field_width: f32,
+        record_width: f32,
+        row_height: f32,
+    },
     PinSerialChanged(bool),
+    PinColumnsChanged(usize),
     ShowColumnTypesChanged(bool),
+    TablePresetChanged(String),
     OpenTypeStyleConfig,
 }
 
@@ -142,6 +149,7 @@ pub enum CellEditorKind {
 pub(super) struct GridContextMenu {
     pub(super) position: Point<Pixels>,
     pub(super) coord: CellCoord,
+    pub(super) header_col: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +233,409 @@ pub fn compute_smart_popover_placement(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum WhereSuggestionKind {
+    Recent,
+    Column,
+    Operator,
+    Keyword,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WhereSuggestion {
+    pub(super) label: String,
+    pub(super) detail: String,
+    pub(super) insert_text: String,
+    pub(super) replace_tail_chars: usize,
+    pub(super) kind: WhereSuggestionKind,
+    pub(super) data_type: String,
+}
+
+pub(super) fn build_where_suggestions(
+    engine: &EngineKind,
+    columns: &[ColumnMeta],
+    history: &[String],
+    raw_input: &str,
+) -> Vec<WhereSuggestion> {
+    let mut out = Vec::new();
+    let trimmed_end = raw_input.trim_end();
+    let has_trailing_space = raw_input.len() > trimmed_end.len();
+
+    if *engine == EngineKind::MongoDb {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() || trimmed == "{}" {
+            for h in history.iter().take(4) {
+                out.push(WhereSuggestion {
+                    label: h.clone(),
+                    detail: "Recent filter".to_string(),
+                    insert_text: h.clone(),
+                    replace_tail_chars: raw_input.chars().count(),
+                    kind: WhereSuggestionKind::Recent,
+                    data_type: "JSON".to_string(),
+                });
+            }
+            for col in columns.iter().take(12) {
+                out.push(WhereSuggestion {
+                    label: format!("{{ \"{}\": ... }}", col.name),
+                    detail: col.data_type.clone(),
+                    insert_text: format!("{{ \"{}\": \"\" }}", col.name),
+                    replace_tail_chars: raw_input.chars().count(),
+                    kind: WhereSuggestionKind::Column,
+                    data_type: col.data_type.clone(),
+                });
+            }
+            return out;
+        }
+        let after_colon = trimmed_end.ends_with(':');
+        if after_colon {
+            for (op, desc) in [
+                ("{ \"$eq\":  }", "Equals"),
+                ("{ \"$ne\":  }", "Not equals"),
+                ("{ \"$gt\":  }", "Greater than"),
+                ("{ \"$gte\":  }", "Greater or equal"),
+                ("{ \"$lt\":  }", "Less than"),
+                ("{ \"$in\": [] }", "In array"),
+                ("{ \"$regex\": \"\", \"$options\": \"i\" }", "Regex match"),
+                ("{ \"$exists\": true }", "Field exists"),
+            ] {
+                out.push(WhereSuggestion {
+                    label: op.to_string(),
+                    detail: desc.to_string(),
+                    insert_text: if has_trailing_space {
+                        op.to_string()
+                    } else {
+                        format!(" {op}")
+                    },
+                    replace_tail_chars: 0,
+                    kind: WhereSuggestionKind::Operator,
+                    data_type: String::new(),
+                });
+            }
+            return out;
+        }
+        let tail = raw_input
+            .rsplit(['{', ',', ' ', '\t', '"'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        for col in columns {
+            if tail.is_empty() || col.name.to_ascii_lowercase().contains(&tail) {
+                out.push(WhereSuggestion {
+                    label: col.name.clone(),
+                    detail: col.data_type.clone(),
+                    insert_text: format!("\"{}\": ", col.name),
+                    replace_tail_chars: tail.chars().count(),
+                    kind: WhereSuggestionKind::Column,
+                    data_type: col.data_type.clone(),
+                });
+                if out.len() >= 14 {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    // SQL WHERE predicate assistant
+    if trimmed_end.is_empty() {
+        for h in history.iter().take(4) {
+            out.push(WhereSuggestion {
+                label: h.clone(),
+                detail: "Recent WHERE filter".to_string(),
+                insert_text: h.clone(),
+                replace_tail_chars: raw_input.chars().count(),
+                kind: WhereSuggestionKind::Recent,
+                data_type: String::new(),
+            });
+        }
+        for col in columns.iter().take(12) {
+            let role = if col.is_primary_key { "PK · " } else { "" };
+            out.push(WhereSuggestion {
+                label: col.name.clone(),
+                detail: format!("{role}{}", col.data_type),
+                insert_text: format!("{} ", col.name),
+                replace_tail_chars: raw_input.chars().count(),
+                kind: WhereSuggestionKind::Column,
+                data_type: col.data_type.clone(),
+            });
+        }
+        return out;
+    }
+
+    let last_token = trimmed_end
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | ','))
+        .next()
+        .unwrap_or("");
+    let clean_last_ident = last_token.trim_matches(|c| matches!(c, '"' | '`' | '[' | ']'));
+    let matched_col = columns
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(clean_last_ident));
+
+    if has_trailing_space {
+        if let Some(col) = matched_col {
+            let cat = classify_data_type(&col.data_type, None);
+            let mut ops: Vec<(&str, &str)> = match cat {
+                DataTypeCategory::Boolean => vec![
+                    ("= TRUE", "Is true"),
+                    ("= FALSE", "Is false"),
+                    ("IS NULL", "Is SQL NULL"),
+                    ("IS NOT NULL", "Is not NULL"),
+                ],
+                DataTypeCategory::Numeric | DataTypeCategory::Temporal => vec![
+                    ("= ", "Equals"),
+                    ("!= ", "Not equal"),
+                    ("> ", "Greater than"),
+                    (">= ", "Greater or equal"),
+                    ("< ", "Less than"),
+                    ("<= ", "Less or equal"),
+                    ("BETWEEN  AND ", "Range inclusive"),
+                    ("IN ()", "Match list"),
+                    ("IS NULL", "Is SQL NULL"),
+                    ("IS NOT NULL", "Is not NULL"),
+                ],
+                _ => vec![
+                    ("= ''", "Equals text"),
+                    ("LIKE '%%'", "Pattern match"),
+                    ("ILIKE '%%'", "Case-insensitive match"),
+                    ("IN ('')", "Match list"),
+                    ("!= ''", "Not equal"),
+                    ("IS NULL", "Is SQL NULL"),
+                    ("IS NOT NULL", "Is not NULL"),
+                ],
+            };
+            if *engine != EngineKind::PostgreSql {
+                ops.retain(|(op, _)| !op.starts_with("ILIKE"));
+            }
+            for (op, desc) in ops {
+                out.push(WhereSuggestion {
+                    label: format!("{} {op}", col.name),
+                    detail: desc.to_string(),
+                    insert_text: format!("{op} "),
+                    replace_tail_chars: 0,
+                    kind: WhereSuggestionKind::Operator,
+                    data_type: col.data_type.clone(),
+                });
+            }
+            return out;
+        }
+
+        let upper_last = last_token.to_ascii_uppercase();
+        let expects_column = matches!(upper_last.as_str(), "AND" | "OR" | "NOT" | "WHERE" | "(");
+        if !expects_column
+            && !matches!(
+                upper_last.as_str(),
+                "=" | "!=" | "<>" | ">" | ">=" | "<" | "<=" | "LIKE" | "ILIKE" | "IN" | "BETWEEN"
+            )
+        {
+            for (kw, desc) in [
+                ("AND ", "Logical AND predicate"),
+                ("OR ", "Logical OR predicate"),
+                ("ORDER BY ", "Sort server query results"),
+            ] {
+                out.push(WhereSuggestion {
+                    label: kw.trim().to_string(),
+                    detail: desc.to_string(),
+                    insert_text: kw.to_string(),
+                    replace_tail_chars: 0,
+                    kind: WhereSuggestionKind::Keyword,
+                    data_type: String::new(),
+                });
+            }
+            for col in columns.iter().take(6) {
+                out.push(WhereSuggestion {
+                    label: format!("AND {}", col.name),
+                    detail: col.data_type.clone(),
+                    insert_text: format!("AND {} ", col.name),
+                    replace_tail_chars: 0,
+                    kind: WhereSuggestionKind::Column,
+                    data_type: col.data_type.clone(),
+                });
+            }
+            return out;
+        }
+    }
+
+    let needle = if has_trailing_space {
+        String::new()
+    } else {
+        clean_last_ident.to_ascii_lowercase()
+    };
+    let replace_len = if has_trailing_space {
+        0
+    } else {
+        last_token.chars().count()
+    };
+
+    for h in history {
+        if !needle.is_empty() && h.to_ascii_lowercase().contains(&needle) {
+            out.push(WhereSuggestion {
+                label: h.clone(),
+                detail: "Recent WHERE".to_string(),
+                insert_text: h.clone(),
+                replace_tail_chars: raw_input.chars().count(),
+                kind: WhereSuggestionKind::Recent,
+                data_type: String::new(),
+            });
+            if out.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    let mut ranked: Vec<(i32, &ColumnMeta)> = columns
+        .iter()
+        .filter_map(|col| {
+            let lower = col.name.to_ascii_lowercase();
+            if needle.is_empty() {
+                Some((0, col))
+            } else if lower.starts_with(&needle) {
+                Some((2, col))
+            } else if lower.contains(&needle) {
+                Some((1, col))
+            } else {
+                None
+            }
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+
+    for (_, col) in ranked.into_iter().take(12) {
+        let role = if col.is_primary_key { "PK · " } else { "" };
+        out.push(WhereSuggestion {
+            label: col.name.clone(),
+            detail: format!("{role}{}", col.data_type),
+            insert_text: format!("{} ", col.name),
+            replace_tail_chars: replace_len,
+            kind: WhereSuggestionKind::Column,
+            data_type: col.data_type.clone(),
+        });
+    }
+
+    out
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionAggregateSummary {
+    pub total_cells: usize,
+    pub non_null_cells: usize,
+    pub distinct_values: usize,
+    pub numeric_count: usize,
+    pub sum: f64,
+    pub avg: f64,
+    pub min: f64,
+    pub max: f64,
+    pub sampled: bool,
+}
+
+impl SelectionAggregateSummary {
+    pub fn from_values<'a>(iter: impl Iterator<Item = &'a Value>, total_cells: usize) -> Option<Self> {
+        if total_cells == 0 {
+            return None;
+        }
+        const SAMPLE_CAP: usize = 5000;
+        let mut non_null_cells = 0usize;
+        let mut distinct: HashSet<String> = HashSet::new();
+        let mut numeric_count = 0usize;
+        let mut sum = 0.0_f64;
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        let mut sampled = false;
+
+        for (seen, val) in iter.enumerate() {
+            if seen >= SAMPLE_CAP {
+                sampled = true;
+                break;
+            }
+            if !val.is_null() {
+                non_null_cells += 1;
+                if distinct.len() < 1000 {
+                    distinct.insert(val.display_inline(96));
+                }
+                let num = match val {
+                    Value::I64(n) => Some(*n as f64),
+                    Value::F64(f) if f.is_finite() => Some(*f),
+                    Value::Decimal(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+                    _ => None,
+                };
+                if let Some(n) = num {
+                    numeric_count += 1;
+                    sum += n;
+                    min = min.min(n);
+                    max = max.max(n);
+                }
+            }
+        }
+
+        let avg = if numeric_count > 0 {
+            sum / numeric_count as f64
+        } else {
+            0.0
+        };
+        Some(Self {
+            total_cells,
+            non_null_cells,
+            distinct_values: distinct.len(),
+            numeric_count,
+            sum,
+            avg,
+            min: if numeric_count > 0 { min } else { 0.0 },
+            max: if numeric_count > 0 { max } else { 0.0 },
+            sampled,
+        })
+    }
+
+    pub fn format_compact(&self) -> String {
+        if self.total_cells <= 1 {
+            return String::new();
+        }
+        if self.numeric_count > 0 {
+            let sum_s = format_compact_num(self.sum);
+            let avg_s = format_compact_num(self.avg);
+            format!("Sel {} · Σ {sum_s} · μ {avg_s}", self.total_cells)
+        } else {
+            format!(
+                "Sel {} · {} non-null · {} distinct",
+                self.total_cells, self.non_null_cells, self.distinct_values
+            )
+        }
+    }
+
+    pub fn format_tooltip(&self) -> String {
+        let mut lines = vec![
+            format!("Selected cells: {}", self.total_cells),
+            format!("Non-null values: {}", self.non_null_cells),
+            format!(
+                "Distinct values: {}{}",
+                self.distinct_values,
+                if self.distinct_values >= 1000 { "+" } else { "" }
+            ),
+        ];
+        if self.numeric_count > 0 {
+            lines.push(format!("Numeric count: {}", self.numeric_count));
+            lines.push(format!("Sum: {}", format_compact_num(self.sum)));
+            lines.push(format!("Average: {}", format_compact_num(self.avg)));
+            lines.push(format!(
+                "Range: {} .. {}",
+                format_compact_num(self.min),
+                format_compact_num(self.max)
+            ));
+        }
+        if self.sampled {
+            lines.push("(Computed over first 5,000 selected cells for speed)".to_string());
+        }
+        lines.join("\n")
+    }
+}
+
+fn format_compact_num(n: f64) -> String {
+    if (n - n.round()).abs() < 1e-6 && n.abs() < 1e14 {
+        format!("{:.0}", n.round())
+    } else {
+        let s = format!("{n:.4}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GridMetricsConfig {
     pub theme: ResolvedKoshTheme,
@@ -240,6 +651,16 @@ pub struct GridMetricsConfig {
     pub show_where_bar: bool,
     pub progressive_page_size: usize,
     pub toolbar_label_mode: String,
+    pub table_preset: String,
+    pub grid_lines_mode: String,
+    pub zebra_striping: bool,
+    pub null_display: String,
+    pub bool_style: String,
+    pub active_cell_outline: bool,
+    pub pinned_data_cols: usize,
+    pub transposed_field_width: f32,
+    pub transposed_record_width: f32,
+    pub transposed_row_height: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
