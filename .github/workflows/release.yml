@@ -386,22 +386,28 @@ jobs:
           name: generated-registry-manifests
           path: reg
       - name: Push Chocolatey package when CHOCOLATEY_API_KEY is configured
-        if: ${{ secrets.CHOCOLATEY_API_KEY != '' }}
         shell: pwsh
         env:
           CHOCO_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:CHOCO_KEY)) {
+            Write-Host "Skipping Chocolatey push (CHOCOLATEY_API_KEY not set)."
+            exit 0
+          }
           $nupkg = Get-ChildItem -Path "win-x64\*.nupkg" | Select-Object -First 1
           if ($nupkg) {
             choco push $nupkg.FullName --source https://push.chocolatey.org/ --api-key "$env:CHOCO_KEY" --force
           }
       - name: Sync Homebrew Tap and Scoop Bucket when REGISTRY_PUSH_TOKEN is configured
-        if: ${{ secrets.REGISTRY_PUSH_TOKEN != '' }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.REGISTRY_PUSH_TOKEN }}
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "Skipping remote tap/bucket sync (REGISTRY_PUSH_TOKEN not set)."
+            exit 0
+          fi
           git config --global user.name "Amit Anand"
           git config --global user.email "87363834+Unstring@users.noreply.github.com"
 
