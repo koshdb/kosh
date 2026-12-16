@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: cd.cc.kosh.Kosh
+PackageVersion: 0.5.4
+InstallerLocale: en-US
+InstallerType: wix
+Scope: machine
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+Commands:
+  - kosh
+FileExtensions:
+  - sql
+  - sqlite
+  - sqlite3
+  - db
+  - duckdb
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-x86_64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: '{00000000-0000-0000-0000-000000000000}'
+  - Architecture: arm64
+    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-aarch64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: '{00000000-0000-0000-0000-000000000000}'
+ManifestType: installer
+ManifestVersion: 1.10.0

@@ -1,0 +1,29 @@
+# Arch Linux / Manjaro / EndeavourOS prebuilt binary PKGBUILD (AUR: kosh-bin)
+pkgname=kosh-bin
+pkgver=0.5.4
+pkgrel=1
+pkgdesc="Native GPU-accelerated multi-database IDE built with Rust and GPUI"
+arch=('x86_64' 'aarch64')
+url="https://kosh.cc.cd"
+license=('Apache-2.0')
+provides=('kosh')
+conflicts=('kosh')
+depends=(
+  'fontconfig'
+  'freetype2'
+  'libx11'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+  'wayland'
+)
+source_x86_64=("https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-amd64.deb")
+source_aarch64=("https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-arm64.deb")
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir/"
+  chmod 755 "$pkgdir/usr/bin/kosh"
+}

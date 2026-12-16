@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.3)"
+        description: "Release tag to build and publish (e.g. v0.5.4)"
         required: true
-        default: "v0.5.3"
+        default: "v0.5.4"
 
 permissions:
   contents: write
@@ -104,24 +104,48 @@ jobs:
       - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
-      - name: Build Windows MSI, NSIS Setup, and Portable Zip
+      - name: Build Windows MSI, MSIX, NSIS Setup, Portable Zip, and Chocolatey Package
         shell: pwsh
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          KOSH_MSIX_IDENTITY_NAME: ${{ vars.KOSH_MSIX_IDENTITY_NAME }}
+          KOSH_MSIX_PUBLISHER: ${{ vars.KOSH_MSIX_PUBLISHER }}
         run: |
           $ver = $env:KOSH_VERSION
+          $verNumeric = ($ver -split '-')[0]
           $fileArch = "${{ matrix.file_arch }}"
+          $winArch = "${{ matrix.arch }}"
           $targetDir = "target/${{ matrix.target }}/release"
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
 
           # 1. WiX MSI Installer
           $targetAbs = (Resolve-Path $targetDir).Path
           $iconAbs = (Resolve-Path "packaging/assets/kosh.ico").Path
+          $msiPath = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msi"
           dotnet tool install --global wix --version 5.0.2
-          wix build packaging/windows/wix/main.wxs -d TargetDir="$targetAbs" -d IconPath="$iconAbs" -arch ${{ matrix.arch }} -o "dist/windows/Kosh-$ver-$fileArch.msi"
+          wix build packaging/windows/wix/main.wxs -d TargetDir="$targetAbs" -d IconPath="$iconAbs" -arch $winArch -o "$msiPath"
           if ($LASTEXITCODE -ne 0) {
             throw "WiX MSI build failed with exit code $LASTEXITCODE"
           }
+
+          # Extract exact ProductCode GUID from built MSI via WindowsInstaller COM
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase($msiPath, 0)
+          $view = $db.OpenView("SELECT `Value` FROM `Property` WHERE `Property`='ProductCode'")
+          $view.Execute()
+          $rec = $view.Fetch()
+          $productCode = $rec.StringData(1)
+          $view.Close()
+          [System.Runtime.Interopservices.Marshal]::ReleaseComObject($db) | Out-Null
+          $msiSha256 = (Get-FileHash -Path $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          @{
+            arch = $winArch
+            file_arch = $fileArch
+            msi = [System.IO.Path]::GetFileName($msiPath)
+            sha256 = $msiSha256
+            product_code = $productCode
+          } | ConvertTo-Json | Set-Content -Path "dist/windows/msi-metadata-$fileArch.json"
 
           # 2. Portable Archive (.zip)
           $zipStage = "dist/windows/portable-$fileArch"
@@ -132,8 +156,36 @@ jobs:
           Compress-Archive -Path "$zipStage/*" -DestinationPath "dist/windows/Kosh-$ver-$fileArch-windows.zip" -Force
           Remove-Item -Recurse -Force $zipStage
 
-          # 3. NSIS Installer (.exe) on x64
-          if ("${{ matrix.arch }}" -eq "x64") {
+          # 3. MSIX Store Package via Windows SDK makeappx.exe
+          $makeappx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\$winArch\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeappx) {
+            $makeappx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          }
+          if ($makeappx) {
+            $msixStage = "dist/windows/msix-$fileArch"
+            New-Item -ItemType Directory -Force -Path "$msixStage\Assets" | Out-Null
+            Copy-Item "$targetDir\kosh.exe" "$msixStage\kosh.exe"
+            Copy-Item "packaging\windows\msix\Assets\*.png" "$msixStage\Assets\"
+            $manifestTxt = Get-Content "packaging\windows\msix\AppxManifest.xml" -Raw
+            $manifestTxt = $manifestTxt -replace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
+            $manifestTxt = $manifestTxt -replace 'Version="[^"]+"', "Version=`"$verNumeric.0`""
+            if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_IDENTITY_NAME)) {
+              $manifestTxt = $manifestTxt -replace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
+            }
+            if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_PUBLISHER)) {
+              $manifestTxt = $manifestTxt -replace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
+            }
+            Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding UTF8
+            $msixOut = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msix"
+            & $makeappx.FullName pack /d $msixStage /p $msixOut /o
+            if ($LASTEXITCODE -ne 0) {
+              throw "makeappx.exe pack failed with exit code $LASTEXITCODE"
+            }
+            Remove-Item -Recurse -Force $msixStage
+          }
+
+          # 4. NSIS Installer (.exe) + Chocolatey (.nupkg) on x64
+          if ($winArch -eq "x64") {
             choco install nsis -y --no-progress
             $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
             if (-not (Test-Path $makensis)) {
@@ -145,14 +197,36 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "NSIS installer build failed with exit code $LASTEXITCODE"
             }
+
+            $chocoStage = "dist/windows/choco-stage"
+            New-Item -ItemType Directory -Force -Path "$chocoStage\tools" | Out-Null
+            Copy-Item "packaging\windows\chocolatey\kosh.nuspec" "$chocoStage\kosh.nuspec"
+            Copy-Item "packaging\windows\chocolatey\tools\*" "$chocoStage\tools\"
+            $instPs1 = (Get-Content "$chocoStage\tools\chocolateyinstall.ps1" -Raw)
+            $instPs1 = $instPs1 -replace "url64bit\s*=\s*'[^']+'", "url64bit       = 'https://github.com/koshdb/kosh/releases/download/v$ver/Kosh-$ver-x86_64.msi'"
+            $instPs1 = $instPs1 -replace "checksum64\s*=\s*'[^']+'", "checksum64     = '$msiSha256'"
+            Set-Content -Path "$chocoStage\tools\chocolateyinstall.ps1" -Value $instPs1 -Encoding UTF8
+            $nuspecTxt = (Get-Content "$chocoStage\kosh.nuspec" -Raw)
+            $nuspecTxt = $nuspecTxt -replace '<version>[^<]+</version>', "<version>$ver</version>"
+            $nuspecTxt = $nuspecTxt -replace '<releaseNotes>[^<]+</releaseNotes>', "<releaseNotes>https://github.com/koshdb/kosh/releases/tag/v$ver</releaseNotes>"
+            Set-Content -Path "$chocoStage\kosh.nuspec" -Value $nuspecTxt -Encoding UTF8
+            $distWinAbs = (Resolve-Path "dist/windows").Path
+            choco pack "$chocoStage\kosh.nuspec" --output-directory="$distWinAbs"
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco pack failed with exit code $LASTEXITCODE"
+            }
+            Remove-Item -Recurse -Force $chocoStage
           }
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-windows-${{ matrix.file_arch }}
           path: |
             dist/windows/*.msi
+            dist/windows/*.msix
             dist/windows/*.zip
             dist/windows/*.exe
+            dist/windows/*.nupkg
+            dist/windows/msi-metadata-*.json
 
   linux:
     name: Linux (${{ matrix.file_arch }})
@@ -161,11 +235,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             file_arch: x86_64
             deb_arch: amd64
-          - runner: ubuntu-24.04-arm
+          - runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             file_arch: aarch64
             deb_arch: arm64
@@ -236,12 +310,32 @@ jobs:
           KOSH_TAG: ${{ needs.meta.outputs.tag }}
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p release-assets
+          mkdir -p release-assets registry-staging
+          find downloaded-artifacts -type f -name 'msi-metadata-*.json' -exec mv -t registry-staging {} +
           find downloaded-artifacts -type f -exec mv -t release-assets {} +
           git archive --format=tar.gz --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.tar.gz"
           git archive --format=zip --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.zip"
           (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
+
+          X64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-x86_64.json || true)"
+          ARM64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-aarch64.json || true)"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          python3 scripts/update_registry_manifests.py \
+            --version "${KOSH_VERSION}" \
+            --checksums release-assets/SHA256SUMS.txt \
+            --commit "${COMMIT_SHA}" \
+            --x64-product-code "${X64_PC}" \
+            --arm64-product-code "${ARM64_PC}"
+          cp -r packaging/windows/winget registry-staging/winget
+          cp packaging/macos/kosh.rb registry-staging/kosh.rb
+          cp packaging/windows/scoop/kosh.json registry-staging/kosh.json
+          cp -r packaging/linux/arch registry-staging/arch
+          cp -r packaging/linux/flatpak registry-staging/flatpak
+      - uses: actions/upload-artifact@v7
+        with:
+          name: generated-registry-manifests
+          path: registry-staging
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -256,18 +350,16 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Fixed Data Grid Row Rendering, Page Parameters & Empty-State Feedback**: Fixed flex layout collapse on the virtualized Data Grid body (`v_flex()` + `size_full()` across normal, transposed, and JSON/Text viewers) and fixed the swapped `fetch_table_page_where(offset, limit)` arguments that skipped the first 200 rows; added native `Refresh` (`Cmd/Ctrl+R`), `Server WHERE IS NULL` / `IS NOT NULL`, and clear empty-result indicators.
-            - **Single-Tab Hidden Panel Actions & Native `WHERE` Typography**: Stabilized slim single-tab panel headers (`19px` borderless grip with non-shifting, always-clickable `Minimize`, `Fullscreen/Zoom`, and `Close` buttons); matched the `WHERE` bar font family and proportional scale natively to the rest of the IDE toolbar.
-            - **Database-Aware Query History & Driver Reliability**: Persisted `connection_id`, `connection_name`, and `database_name` in Query History (`history.json`) with `[Connection · Database]` badges, search filtering, 1-click Re-run, and automatic connection/DB switching; fixed MySQL `Connection to the server is closed.` mid-stream reconnects and `1040` retry backoff, added relaxed JS/mongosh object parsing (`{ find: 'users', // comments }`) for MongoDB, and added pre-flight cross-engine syntax guards.
-            - **Verified Low-RAM Footprint & CI**: Lazy console tab hydration (`40 MB` clean / `69 MB` on 5-connection, 102-tab real workspace macOS `footprint -s`), `0` Clippy warnings, and `169` passing workspace tests across macOS, Windows, and Linux.
+            - **Ubuntu 22.04 LTS Baseline (`glibc 2.35+`)**: Linux `.AppImage`, `.deb`, `.rpm`, and standalone tarballs are compiled on `ubuntu-22.04` / `ubuntu-22.04-arm` so they run across Ubuntu 22.04+, Debian 12+, Fedora, Arch, and enterprise distros.
+            - **Flathub & AppStream 1.0 Ready**: Full `<developer>`, OARS `1.1` content rating, brand colors, live high-resolution UI screenshots, offline `cargo-sources.json` Rust vendor manifest, and Freedesktop `25.08` runtime validation.
+            - **Windows MSIX, Chocolatey, Winget & Scoop**: Automated Windows SDK `makeappx.exe` `.msix` packages for Microsoft Store / sideloading, multi-file Winget `1.10.0` manifests with extracted MSI `ProductCode` GUIDs, Chocolatey `.nupkg` packaging, and custom Scoop bucket + Homebrew Tap sync.
 
-            ### Downloads
-            | Platform | Architecture | Packages |
-            | --- | --- | --- |
-            | **macOS** (11.0+) | Apple Silicon + Intel (Universal) | `.dmg`, `.pkg`, `.tar.gz` |
-            | **Windows** (10/11) | `x86_64`, `aarch64` | `.msi`, `-setup.exe`, portable `.zip` |
-            | **Linux** | `x86_64`, `aarch64` | `.deb`, `.rpm`, `.AppImage`, `.tar.gz` |
-            | **Source** | Platform-independent | `.tar.gz`, `.zip` |
+            ### Package Managers & Downloads
+            | Channel / Platform | Install Command / Package |
+            | --- | --- |
+            | **macOS (Homebrew Tap)** | `brew install --cask koshdb/tap/kosh` (`.dmg`, `.pkg`, `.tar.gz`) |
+            | **Windows (Winget / Scoop / Choco)** | `winget install cd.cc.kosh.Kosh` · `scoop install kosh` · `choco install kosh` (`.msi`, `.msix`, `-setup.exe`, `.zip`) |
+            | **Linux (Flatpak / AppImage / DEB / RPM / AUR / Nix)** | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `cd.cc.kosh.Kosh.yml`, `PKGBUILD` |
 
             Documentation & Guides: [`docs/wiki/Home.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · Security Policy: [`SECURITY.md`](https://github.com/koshdb/kosh/blob/main/SECURITY.md)
 
@@ -279,3 +371,60 @@ jobs:
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-registries:
+    name: Push Chocolatey, Homebrew Tap & Scoop Bucket
+    needs: [meta, release]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: kosh-windows-x86_64
+          path: win-x64
+      - uses: actions/download-artifact@v8
+        with:
+          name: generated-registry-manifests
+          path: reg
+      - name: Push Chocolatey package when CHOCOLATEY_API_KEY is configured
+        if: ${{ secrets.CHOCOLATEY_API_KEY != '' }}
+        shell: pwsh
+        env:
+          CHOCO_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+        run: |
+          $nupkg = Get-ChildItem -Path "win-x64\*.nupkg" | Select-Object -First 1
+          if ($nupkg) {
+            choco push $nupkg.FullName --source https://push.chocolatey.org/ --api-key "$env:CHOCO_KEY" --force
+          }
+      - name: Sync Homebrew Tap and Scoop Bucket when REGISTRY_PUSH_TOKEN is configured
+        if: ${{ secrets.REGISTRY_PUSH_TOKEN != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.REGISTRY_PUSH_TOKEN }}
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          git config --global user.name "Amit Anand"
+          git config --global user.email "87363834+Unstring@users.noreply.github.com"
+
+          if gh repo view koshdb/homebrew-tap >/dev/null 2>&1; then
+            gh repo clone koshdb/homebrew-tap /tmp/homebrew-tap
+            mkdir -p /tmp/homebrew-tap/Casks
+            cp reg/kosh.rb /tmp/homebrew-tap/Casks/kosh.rb
+            cd /tmp/homebrew-tap
+            git add Casks/kosh.rb
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(cask): update kosh to v${KOSH_VERSION}"
+              git push origin HEAD
+            fi
+          fi
+
+          if gh repo view koshdb/scoop-bucket >/dev/null 2>&1; then
+            gh repo clone koshdb/scoop-bucket /tmp/scoop-bucket
+            mkdir -p /tmp/scoop-bucket/bucket
+            cp reg/kosh.json /tmp/scoop-bucket/bucket/kosh.json
+            cd /tmp/scoop-bucket
+            git add bucket/kosh.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(scoop): update kosh to v${KOSH_VERSION}"
+              git push origin HEAD
+            fi
+          fi

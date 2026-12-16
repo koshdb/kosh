@@ -2,7 +2,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Kosh"
            Manufacturer="Amit Anand"
-           Version="0.5.3.0"
+           Version="0.5.4.0"
            UpgradeCode="7F8B8C90-4A3F-4E9B-8C21-3C8A9D7B01E2"
            Scope="perMachine">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Kosh is already installed." />

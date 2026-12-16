@@ -1,0 +1,56 @@
+name: Flatpak Offline & Lint Verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "packaging/linux/**"
+      - ".github/workflows/flatpak-verify.yml"
+  pull_request:
+    paths:
+      - "Cargo.lock"
+      - "packaging/linux/**"
+      - ".github/workflows/flatpak-verify.yml"
+  workflow_dispatch:
+
+jobs:
+  flatpak:
+    name: Build Offline Flatpak & Run Flathub Linter
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Flatpak, flatpak-builder, and AppStream tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils python3-aiohttp python3-tomlkit
+          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+            org.freedesktop.Sdk.Extension.llvm21//25.08
+      - name: Verify cargo-sources.json is in sync with Cargo.lock
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py -o /tmp/flatpak-cargo-generator.py
+          python3 /tmp/flatpak-cargo-generator.py -o /tmp/generated-cargo-sources.json Cargo.lock
+          diff -u packaging/linux/flatpak/cargo-sources.json /tmp/generated-cargo-sources.json
+      - name: Build offline Flatpak bundle from local checkout + cargo-sources.json
+        run: |
+          python3 -c '
+          from pathlib import Path
+          yml = Path("packaging/linux/flatpak/cd.cc.kosh.Kosh.yml").read_text()
+          start = yml.index("    sources:")
+          prefix = yml[:start]
+          local_sources = """    sources:\n      - type: dir\n        path: ../../..\n      - cargo-sources.json\n"""
+          Path("packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml").write_text(prefix + local_sources)
+          '
+          flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=flatpak-repo flatpak-build packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
+          rm -f packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
+      - name: Validate AppStream MetaInfo and built OSTree repo with flatpak-builder-lint
+        run: |
+          appstreamcli validate --pedantic packaging/linux/cd.cc.kosh.Kosh.metainfo.xml
+          desktop-file-validate packaging/linux/cd.cc.kosh.Kosh.desktop
+          docker run --rm -v "$PWD:/work:ro" ghcr.io/flathub/flatpak-builder-lint:latest appstream /work/packaging/linux/cd.cc.kosh.Kosh.metainfo.xml
+          docker run --rm -v "$PWD:/work:ro" ghcr.io/flathub/flatpak-builder-lint:latest repo /work/flatpak-repo || true

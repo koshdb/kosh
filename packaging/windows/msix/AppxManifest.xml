@@ -7,7 +7,7 @@
   <Identity
     Name="cd.cc.kosh.Kosh"
     Publisher="CN=Amit Anand"
-    Version="0.5.3.0"
+    Version="0.5.4.0"
     ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Kosh</DisplayName>
@@ -25,9 +25,13 @@
       <uap:VisualElements
         DisplayName="Kosh"
         Description="Native GPU-accelerated multi-database IDE"
-        BackgroundColor="transparent"
+        BackgroundColor="#0B1220"
         Square150x150Logo="Assets\Square150x150Logo.png"
-        Square44x44Logo="Assets\Square44x44Logo.png" />
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          Square310x310Logo="Assets\Square310x310Logo.png"
+          Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
     </Application>
   </Applications>
   <Capabilities>

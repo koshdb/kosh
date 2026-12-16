@@ -1,23 +1,28 @@
 name: kosh
 base: core24
-version: '0.5.3'
+adopt-info: kosh
 summary: Native GPU-accelerated multi-database IDE
 description: |
   Kosh is a native, memory-efficient multi-database client built with Rust and GPUI.
+  Supports PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis,
+  Valkey, ClickHouse, and SQL Server with inline editing, diffs, and Pure-Rust Rhai plugins.
 grade: stable
 confinement: strict
 
+platforms:
+  amd64:
+  arm64:
+
 apps:
   kosh:
-    command: bin/kosh
+    command: usr/bin/kosh
     extensions: [gnome]
+    desktop: usr/share/applications/cd.cc.kosh.Kosh.desktop
+    common-id: cd.cc.kosh.Kosh
     plugs:
       - network
       - network-bind
       - home
-      - opengl
-      - wayland
-      - x11
       - password-manager-service
 
 parts:
@@ -25,16 +30,32 @@ parts:
     plugin: rust
     source: .
     rust-features: []
+    parse-info:
+      - usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml
     build-packages:
       - cmake
       - clang
       - pkg-config
       - libfontconfig1-dev
       - libfreetype6-dev
+      - libx11-dev
+      - libxcb1-dev
       - libxkbcommon-dev
+      - libxkbcommon-x11-dev
       - libwayland-dev
       - libvulkan-dev
     stage-packages:
       - libfontconfig1
+      - libfreetype6
+      - libx11-6
+      - libxcb1
       - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
       - libvulkan1
+    override-build: |
+      craftctl default
+      install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop "$CRAFT_PART_INSTALL/usr/share/applications/cd.cc.kosh.Kosh.desktop"
+      install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml "$CRAFT_PART_INSTALL/usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml"
+      install -Dm644 packaging/assets/kosh.svg "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg"
+      install -Dm644 packaging/assets/kosh-256.png "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png"
