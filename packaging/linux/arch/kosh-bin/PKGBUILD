@@ -20,8 +20,8 @@ depends=(
 )
 source_x86_64=("https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-amd64.deb")
 source_aarch64=("https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-arm64.deb")
-sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
-sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_x86_64=('79bded6491b68675b0f1ae8b0a417f8e5932864e63a306761ac47e2712b1febf')
+sha256sums_aarch64=('fed84d37939c554264c5e9ebad2be903b119b7c17a626ec32d504b9f0fbcdef7')
 
 package() {
   bsdtar -xf data.tar.* -C "$pkgdir/"

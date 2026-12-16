@@ -19,7 +19,7 @@ depends=(
 )
 makedepends=('cargo' 'rust' 'cmake' 'pkgconf' 'clang')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-source.tar.gz")
-sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums=('13ec4ee5601ef02f116a704deb92acbe9ae3c9d7ad608f84717261204c93ed09')
 
 prepare() {
   cd "$srcdir/Kosh-$pkgver"

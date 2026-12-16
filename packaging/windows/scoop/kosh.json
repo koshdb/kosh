@@ -6,11 +6,11 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-x86_64-windows.zip",
-      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "hash": "e8993b57a0467b21ccbf21ff4b68e778f2fb24f84d644461a7ace377a7e6e1ce"
     },
     "arm64": {
       "url": "https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-aarch64-windows.zip",
-      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+      "hash": "42a600feb9ed5747d471790e0066919c8325a3db034a5839cba0ab1895b54c29"
     }
   },
   "bin": "kosh.exe",

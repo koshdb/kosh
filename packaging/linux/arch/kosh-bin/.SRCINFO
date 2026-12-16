@@ -1,0 +1,24 @@
+pkgbase = kosh-bin
+	pkgdesc = Native GPU-accelerated multi-database IDE built with Rust and GPUI
+	pkgver = 0.5.4
+	pkgrel = 1
+	url = https://kosh.cc.cd
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	depends = fontconfig
+	depends = freetype2
+	depends = libx11
+	depends = libxcb
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = vulkan-icd-loader
+	depends = wayland
+	provides = kosh
+	conflicts = kosh
+	source_x86_64 = https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-amd64.deb
+	sha256sums_x86_64 = 79bded6491b68675b0f1ae8b0a417f8e5932864e63a306761ac47e2712b1febf
+	source_aarch64 = https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-arm64.deb
+	sha256sums_aarch64 = fed84d37939c554264c5e9ebad2be903b119b7c17a626ec32d504b9f0fbcdef7
+
+pkgname = kosh-bin

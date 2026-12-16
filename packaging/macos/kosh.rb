@@ -1,6 +1,6 @@
 cask "kosh" do
   version "0.5.4"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "2249a9509deb447e4e9c3e60ec8cdf1a9a6329d24bbaeb87bdf0677eb949d3b4"
 
   url "https://github.com/koshdb/kosh/releases/download/v#{version}/Kosh-#{version}-universal.dmg"
   name "Kosh"

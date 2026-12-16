@@ -1,0 +1,26 @@
+pkgbase = kosh
+	pkgdesc = Native GPU-accelerated multi-database IDE built with Rust and GPUI
+	pkgver = 0.5.4
+	pkgrel = 1
+	url = https://kosh.cc.cd
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	makedepends = cargo
+	makedepends = rust
+	makedepends = cmake
+	makedepends = pkgconf
+	makedepends = clang
+	depends = fontconfig
+	depends = freetype2
+	depends = libx11
+	depends = libxcb
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = vulkan-icd-loader
+	depends = wayland
+	depends = openssl
+	source = Kosh-0.5.4-source.tar.gz::https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-source.tar.gz
+	sha256sums = 13ec4ee5601ef02f116a704deb92acbe9ae3c9d7ad608f84717261204c93ed09
+
+pkgname = kosh
