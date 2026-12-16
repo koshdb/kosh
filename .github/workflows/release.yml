@@ -167,15 +167,15 @@ jobs:
             Copy-Item "$targetDir\kosh.exe" "$msixStage\kosh.exe"
             Copy-Item "packaging\windows\msix\Assets\*.png" "$msixStage\Assets\"
             $manifestTxt = Get-Content "packaging\windows\msix\AppxManifest.xml" -Raw
-            $manifestTxt = $manifestTxt -replace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
-            $manifestTxt = $manifestTxt -replace 'Version="[^"]+"', "Version=`"$verNumeric.0`""
+            $manifestTxt = $manifestTxt -creplace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
+            $manifestTxt = $manifestTxt -creplace 'Version="[0-9.]+"', "Version=`"$verNumeric.0`""
             if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_IDENTITY_NAME)) {
-              $manifestTxt = $manifestTxt -replace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
+              $manifestTxt = $manifestTxt -creplace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
             }
             if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_PUBLISHER)) {
-              $manifestTxt = $manifestTxt -replace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
+              $manifestTxt = $manifestTxt -creplace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
             }
-            Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding UTF8
+            Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding utf8NoBOM
             $msixOut = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msix"
             & $makeappx.FullName pack /d $msixStage /p $msixOut /o
             if ($LASTEXITCODE -ne 0) {
@@ -203,13 +203,13 @@ jobs:
             Copy-Item "packaging\windows\chocolatey\kosh.nuspec" "$chocoStage\kosh.nuspec"
             Copy-Item "packaging\windows\chocolatey\tools\*" "$chocoStage\tools\"
             $instPs1 = (Get-Content "$chocoStage\tools\chocolateyinstall.ps1" -Raw)
-            $instPs1 = $instPs1 -replace "url64bit\s*=\s*'[^']+'", "url64bit       = 'https://github.com/koshdb/kosh/releases/download/v$ver/Kosh-$ver-x86_64.msi'"
-            $instPs1 = $instPs1 -replace "checksum64\s*=\s*'[^']+'", "checksum64     = '$msiSha256'"
-            Set-Content -Path "$chocoStage\tools\chocolateyinstall.ps1" -Value $instPs1 -Encoding UTF8
+            $instPs1 = $instPs1 -creplace "url64bit\s*=\s*'[^']+'", "url64bit       = 'https://github.com/koshdb/kosh/releases/download/v$ver/Kosh-$ver-x86_64.msi'"
+            $instPs1 = $instPs1 -creplace "checksum64\s*=\s*'[^']+'", "checksum64     = '$msiSha256'"
+            Set-Content -Path "$chocoStage\tools\chocolateyinstall.ps1" -Value $instPs1 -Encoding utf8NoBOM
             $nuspecTxt = (Get-Content "$chocoStage\kosh.nuspec" -Raw)
-            $nuspecTxt = $nuspecTxt -replace '<version>[^<]+</version>', "<version>$ver</version>"
-            $nuspecTxt = $nuspecTxt -replace '<releaseNotes>[^<]+</releaseNotes>', "<releaseNotes>https://github.com/koshdb/kosh/releases/tag/v$ver</releaseNotes>"
-            Set-Content -Path "$chocoStage\kosh.nuspec" -Value $nuspecTxt -Encoding UTF8
+            $nuspecTxt = $nuspecTxt -creplace '<version>[^<]+</version>', "<version>$ver</version>"
+            $nuspecTxt = $nuspecTxt -creplace '<releaseNotes>[^<]+</releaseNotes>', "<releaseNotes>https://github.com/koshdb/kosh/releases/tag/v$ver</releaseNotes>"
+            Set-Content -Path "$chocoStage\kosh.nuspec" -Value $nuspecTxt -Encoding utf8NoBOM
             $distWinAbs = (Resolve-Path "dist/windows").Path
             choco pack "$chocoStage\kosh.nuspec" --output-directory="$distWinAbs"
             if ($LASTEXITCODE -ne 0) {
