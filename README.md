@@ -1,90 +1,137 @@
 # Kosh
 
 [![CI](https://github.com/koshdb/kosh/actions/workflows/ci.yml/badge.svg)](https://github.com/koshdb/kosh/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases)
+[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases/tag/v0.5.4)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Native GPU-accelerated multi-database IDE** built in **Rust** and **GPUI**, matching **DataGrip** and **DBeaver** ergonomics with multi-cell/multi-row editing, staged transactional SQL diffs, schema-aware autocomplete, sandboxed **pure-Rust Rhai** customization, built-in auto-updater with release notes, local crash diagnostics, and native installers for **macOS**, **Windows**, and **Linux**.
+**Native, GPU-accelerated multi-database IDE** built in **Rust** and **GPUI** — compiled to a single lightweight binary (Metal 3 on macOS, Vulkan 1.3 on Linux, DirectX 12 on Windows) without Electron, Chromium, or JVM overhead.
 
-- **Website & Downloads**: [https://kosh.cc.cd](https://kosh.cc.cd)
-- **Latest Release**: [`v0.5.4`](https://github.com/koshdb/kosh/releases/tag/v0.5.4)
+- **Website & Downloads**: [kosh.cc.cd](https://kosh.cc.cd) · **Registries Directory**: [kosh.cc.cd/download#registries](https://kosh.cc.cd/download#registries)
+- **Latest Release**: [`v0.5.4`](https://github.com/koshdb/kosh/releases/tag/v0.5.4) · [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.4/SHA256SUMS.txt)
 - **Documentation & Wiki**: [`docs/wiki/Home.md`](docs/wiki/Home.md) · **Discussions**: [GitHub Discussions](https://github.com/koshdb/kosh/discussions)
-- **Contributing & Security**: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
+- **Contributing & Security**: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · **License**: [`LICENSE`](LICENSE) (Apache-2.0)
 
 ---
 
-## Architecture & Folder Map
+## Highlights & Capabilities
+
+- **Sub-100 MB Footprint & GPU Speed**: Lazy console tab hydration (`console_tabs.json`), on-demand font registration, bounded LRU table cache (`8` entries), virtualized grid rows & columns, and zero-gutter overlay scrollbars (`40–57 MB` clean / `69–97 MB` multi-connection workspace on macOS).
+- **11 Built-In Database Engines**: Native async wire drivers for **PostgreSQL**, **MySQL**, **MariaDB**, **SQLite**, **libSQL / Turso**, **DuckDB**, **MongoDB**, **Redis**, **Valkey**, **ClickHouse**, and **Microsoft SQL Server** with pure-Rust TLS (`rustls`), bounded single-connection pools, auto-reconnect, and binary spatial/complex type codecs.
+- **DataGrip & DBeaver Productivity**: Engine-aware Explorer tree, syntax-highlighted SQL/MongoDB/Redis console (`sqlparser` + `tree-sitter` + autocomplete), connection/database-aware Query History (`history.json`), multi-cell inline editing with **Staged SQL Diff**, **Transpose View** (`Rows <-> Columns`), column freezing (`1–6`), top schema-aware `WHERE` filter bar (`Ctrl+Space`), `Cmd/Ctrl+Click` & `F4` relation navigation (`IN (...)`), table presets (**Kosh Modern**, **Classic**, **DBeaver**, **DataGrip**), selection aggregates (`Sum`, `Avg`, `Min..Max`, `Distinct`), and `CSV`/`JSON`/`SQL`/`Markdown` exports.
+- **UI & Theme Studio**: **19 built-in calibrated themes** (including *True Black OLED*, *High Contrast Dark/Light*, *Daylight Crisp*, *Paper Soft*, *Midnight Slate*, *Darcula*, *Dracula*, *Tokyo Night*, *Catppuccin Mocha/Latte*, *Nord*, *One Dark*), bundled Zed open-source fonts (**IBM Plex Sans** & **Lilex**), **3-layer customizable Settings Tree**, full `Tab`/`Shift+Tab` keyboard focus rings, UI scale/zoom (`Mod+=`/`-`/`0`), dockable **Tab Icon Shelf**, and slim single-tab headers.
+- **Security, Auto-Updates & Extensibility**: Authenticated local secret vault (`credentials.vault` via SHA-256-CTR + HMAC-SHA256 backed by `0o600` `vault.key`), pre-flight destructive SQL confirmation (`DROP`, `TRUNCATE`, unfiltered `DELETE`/`UPDATE`), SHA-256-verified in-app **Auto-Updater** with progress & release notes, scrubbed crash diagnostics, Pure-Rust **Rhai** scripting (`100,000` ops cap), and out-of-process **JSON-RPC 2.0** driver plugins (`driver-plugin-sdk`).
+
+---
+
+## Install & Package Registries (`v0.5.4`)
+
+All official binaries and source archives are verified via [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.4/SHA256SUMS.txt) and [`https://kosh.cc.cd/release-manifest.json`](https://kosh.cc.cd/release-manifest.json).
+
+| Platform | Registry / Channel | Package ID | Status | Install / Build Command | Links |
+| --- | --- | --- | --- | --- | --- |
+| **macOS** | **Homebrew Cask Tap** | `koshdb/tap/kosh` | **Live** | `brew install --cask koshdb/tap/kosh` | [koshdb/homebrew-tap](https://github.com/koshdb/homebrew-tap) · [Casks/kosh.rb](packaging/macos/kosh.rb) |
+| **macOS** | **Universal DMG / PKG / tar.gz** | `Kosh.app` | **Live** | Open `Kosh-0.5.4-universal.dmg` or `Kosh-0.5.4-universal.pkg` | [GitHub Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
+| **Windows** | **Scoop Bucket** | `koshdb/kosh` | **Live** | `scoop bucket add koshdb https://github.com/koshdb/scoop-bucket && scoop install kosh` | [koshdb/scoop-bucket](https://github.com/koshdb/scoop-bucket) · [kosh.json](packaging/windows/scoop/kosh.json) |
+| **Windows** | **Chocolatey** | `kosh` | Submitted | `choco install kosh` *(moderation pending)* | [chocolatey.org/packages/kosh](https://community.chocolatey.org/packages/kosh) · [nuspec](packaging/windows/chocolatey/kosh.nuspec) |
+| **Windows** | **Winget (`winget-pkgs`)** | `cd.cc.kosh.Kosh` | PR Open | `winget install cd.cc.kosh.Kosh` *(pending CLA & review)* | [`microsoft/winget-pkgs#508348`](https://github.com/microsoft/winget-pkgs/pull/508348) · [Manifests](packaging/windows/winget/) |
+| **Windows** | **MSI / NSIS / ZIP / MSIX** | `cd.cc.kosh.Kosh` | **Live** | Run `Kosh-0.5.4-x86_64.msi` or `Add-AppxPackage .\Kosh-0.5.4-x86_64.msix` | [MSIX Manifest](packaging/windows/msix/AppxManifest.xml) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
+| **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-amd64.deb && sudo apt install ./Kosh-0.5.4-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
+| **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-x86_64.rpm && sudo dnf install ./Kosh-0.5.4-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
+| **Linux** | **Nix Flake** | `github:koshdb/kosh` | **Live** | `nix run github:koshdb/kosh` | [`flake.nix`](flake.nix) |
+| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Binary Live / PR Open | `chmod +x Kosh-0.5.4-x86_64.AppImage && ./Kosh-0.5.4-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
+| **Linux** | **Arch Linux AUR** | `kosh` / `kosh-bin` | Recipe Synced | `cd packaging/linux/arch/kosh-bin && makepkg -si` | [`packaging/linux/arch/`](packaging/linux/arch/) |
+| **Linux** | **Flatpak / Flathub** | `cd.cc.kosh.Kosh` | Offline Verified | `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml` | [`flathub#11653` Archive](https://github.com/flathub/flathub/pull/11653) · [Manifest](packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
+| **Linux** | **Snapcraft** | `kosh` | Recipe Ready | `snapcraft pack` *(from `packaging/linux/snap/`)* | [`snapcraft.yaml`](packaging/linux/snap/snapcraft.yaml) |
+| **All OS** | **Cargo (From Source)** | `desktop-application` | **Live** | `cargo install --git https://github.com/koshdb/kosh desktop-application --locked` | [Cargo.toml](Cargo.toml) |
+
+> **Checksum Verification**: Run `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash .\<file> -Algorithm SHA256` (Windows) and compare against [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.4/SHA256SUMS.txt).
+
+---
+
+## Supported Database Engines & Type Codecs
+
+Kosh builds **11 database backends** in [`crates/database-drivers`](crates/database-drivers/Cargo.toml) (`rustls` TLS everywhere, zero external OpenSSL/ODBC/JRE runtime deps):
+
+| Engine | Driver Crate | Spatial, Nested & Complex Types Decoded | Schema Explorer Structure |
+| --- | --- | --- | --- |
+| **PostgreSQL** | `tokio-postgres` + `tokio-postgres-rustls` | PostGIS `geometry`/`geography` EWKB -> WKT, `point`/`line`/`lseg`/`box`/`path`/`polygon`/`circle`, `numeric`, `inet`/`cidr`, `macaddr`/`macaddr8`, `time`/`timetz`/`interval`, `bit`/`varbit`, `ltree`, `hstore`, `tsvector`, `pg_vector`, multi-dim arrays, ranges, multiranges, composites, enums, domains | Schemas -> Tables, Views, Mat Views, Functions, Triggers, Sequences, Types, Extensions |
+| **MySQL** | `mysql_async` | `GEOMETRY`/`POINT`/`POLYGON` (`[4-byte LE SRID][WKB]` -> WKT), `JSON`, `BIT`, `DECIMAL`, `DATE`/`DATETIME`/`TIME` | Databases -> Tables, Views, Routines, Triggers, Events |
+| **MariaDB** | `mysql_async` | MySQL wire compatibility plus MariaDB sequences, routines, spatial, JSON & decimal types | Databases -> Tables, Views, Sequences, Routines, Triggers, Events |
+| **SQLite** | `rusqlite` (bundled) | Dynamic affinities, auto-detected JSON objects/arrays, spatial WKB blobs | Schemas (`main`/attached) -> Tables, Views, Indexes, Triggers |
+| **libSQL / Turso** | `libsql` | Local file & remote HRANA TLS, SQLite types, JSON & spatial WKB blobs | Schemas -> Tables, Views, Indexes |
+| **DuckDB** | `duckdb` (bundled) | `GEOMETRY` WKB -> WKT, `TIMESTAMP`, `DATE32`, `TIME64`, `INTERVAL`, `ENUM`, `LIST`, `ARRAY`, `STRUCT`, `MAP`, `UNION`, JSON, Parquet/CSV/JSON scanning | Catalogs / Schemas -> Tables, Views, Sequences |
+| **MongoDB** | `mongodb` | BSON inference (`ObjectId`, `Decimal128`, RFC3339 `DateTime`, `Timestamp`, Binary UUID, `RegExp`, nested `Document`/`Array`), relaxed JS/mongosh `.find()` / `.aggregate()` & `$jsonSchema` DDL | Databases -> Collections, Views, Indexes |
+| **Redis** | `redis` | Inline command execution, keyspace prefix grouping, structured JSON/scalar rendering | Keyspaces (`db0..`) -> Keys |
+| **Valkey** | `redis` | Linux Foundation Valkey wire & TLS keyspace/command compatibility | Keyspaces (`db0..`) -> Keys |
+| **ClickHouse** | `clickhouse` | `Int64`/`UInt64`/`Int128`, `UUID`, `Date`/`DateTime`, `Point`, `Array`, `Map`, `Tuple` | Databases -> Tables (MergeTree/Memory) & Views |
+| **SQL Server (MSSQL)** | `tiberius` | `UNIQUEIDENTIFIER`, `XML`, `NUMERIC`, `DATE`/`TIME`/`DATETIME`/`DATETIME2`/`DATETIMEOFFSET`, `[MS-SSCLRT]` spatial UDT (`geometry`/`geography`) | Databases -> Schemas -> Tables, Views, Routines |
+
+---
+
+## Essential Keyboard Shortcuts
+
+All defaults use lowercase keys with modifiers and can be rebound live in **UI & Theme Studio -> Shortcuts** (`Mod` = `Cmd` on macOS, `Ctrl` on Windows/Linux):
+
+| Action | Shortcut | Action | Shortcut |
+| --- | --- | --- | --- |
+| Search Everywhere | `Mod+k` | Execute at Cursor / Selection | `Mod+Enter` |
+| Quick Open (Tables / Files / Tabs) | `Mod+p` | Execute Entire Script | `Mod+Shift+Enter` |
+| Switch Dock Panel Tabs | `Mod+Shift+p` | Explain Execution Plan | `Mod+Shift+e` |
+| Find / Filter Active Panel | `Mod+f` | Format SQL / JSON | `Mod+Shift+f` |
+| New Database Connection | `Mod+Shift+o` | Save Query / Save As | `Mod+s` / `Mod+Shift+s` |
+| UI & Theme Studio | `Mod+,` | Edit Active Cell | `F2` |
+| Micro-Tools & Rhai Console | `Mod+Shift+m` | Jump FK Relation (`IN (...)`) | `F4`, `Mod+g`, or `Mod+Click` |
+| Transpose Grid (`Rows <-> Columns`) | `Mod+Shift+t` | Column Jumper / Top `WHERE` Bar | `Mod+Shift+l` / `Mod+Shift+w` |
+| Copy Selection (TSV / SQL INSERT) | `Mod+c` / `Mod+Shift+c` | Refresh Active Grid / Explorer | `Mod+r` |
+| Toggle Left / Bottom / Right Docks | `Mod+b` / `Mod+j` / `Mod+Shift+b` | UI Zoom Scale (+ / - / Reset) | `Mod+=` / `Mod+-` / `Mod+0` |
+
+Full shortcut list: [`docs/wiki/Keyboard-Shortcuts.md`](docs/wiki/Keyboard-Shortcuts.md).
+
+---
+
+## Architecture & Repository Layout
 
 ```mermaid
 flowchart LR
     subgraph App["Desktop IDE Layer"]
-        UI["crates/ui (ui-components + ui-assets) — Customized GPUI Kit + SQL/JSON"]
+        UI["crates/user-interface (components + assets) — Customized GPUI Kit + SQL/JSON"]
         IDE["crates/desktop-application (kosh binary) — Workspace, DataGrid, Modals, Auto-Updater"]
         UI --> IDE
     end
 
     subgraph Engine["Core & Data Layer"]
         CORE["crates/database-domain — Value, GridData, GridSelection, StagedChanges, DDL"]
-        EXT["crates/extension-runtime — Pure-Rust Rhai VM, Themes, Snippets, Prefs"]
-        DRV["crates/database-drivers — Async Session & ConnectionManager (rustls)"]
+        EXT["crates/extension-runtime — Pure-Rust Rhai VM, 19 Themes, Snippets, Prefs"]
+        DRV["crates/database-drivers — 11 Async Engines & ConnectionManager (rustls)"]
         SDK["crates/driver-plugin-sdk — JSON-RPC 2.0 Stdio ExternalDriver SDK"]
-    end
-
-    subgraph Targets["Database Targets"]
-        BUILTINS["PostgreSQL, MySQL, MariaDB, SQLite, libSQL, DuckDB, MongoDB, Redis, Valkey, ClickHouse, MSSQL"]
-        PLUGINS["Community External Driver Binaries"]
     end
 
     IDE --> CORE
     IDE --> EXT
     IDE --> DRV
     DRV --> CORE
-    DRV --> BUILTINS
     DRV --> SDK
-    SDK --> PLUGINS
     EXT --> CORE
 ```
 
-### Repository Structure
-
-```mermaid
-flowchart TD
-    ROOT["kosh/ (Workspace Root · Cargo.toml · Makefile · flake.nix · Packager.toml)"]
-    ROOT --> CRATES["crates/"]
-    ROOT --> PKG["packaging/"]
-    ROOT --> DIST["dist/ (Generated macOS/Windows/Linux bundles)"]
-    ROOT --> CI[".github/workflows/release.yml (Cross-platform CI)"]
-
-    CRATES --> C1["ui/assets & ui/core (Vendored gpui-kit UI, IBM Plex Sans + Lilex fonts, SVG icons)"]
-    CRATES --> C2["database-domain (Grid memory model, multi-cell diff, DDL synthesis, autocomplete)"]
-    CRATES --> C3["database-drivers (11 built-in async engines + external JSON-RPC bridge)"]
-    CRATES --> C4["driver-plugin-sdk (Out-of-process driver trait + stdio RPC + example)"]
-    CRATES --> C5["extension-runtime (Sandboxed pure-Rust Rhai script host, themes, preferences)"]
-    CRATES --> C6["desktop-application (Main GUI binary `kosh`, DataGrid, Editor, Updater, Diagnostics)"]
-
-    PKG --> P1["macos/ (Info.plist, entitlements, DMG/PKG script, Homebrew cask)"]
-    PKG --> P2["windows/ (WiX MSI, NSIS .exe, MSIX manifest, .rc icon, Winget YAML)"]
-    PKG --> P3["linux/ (.desktop, AppStream XML, Arch PKGBUILD, RPM spec, Flatpak, AppImage, Snap)"]
-    PKG --> P4["assets/ (Vector app icon kosh.svg)"]
-```
-
-| Path | Role |
+| Path | Responsibility |
 | --- | --- |
-| [`crates/user-interface/components`](crates/user-interface/components) & [`crates/user-interface/assets`](crates/user-interface/assets) | Customized GPUI components cloned from `longbridge/gpui-kit` (stripped of `webview`/`chart`/25+ unused grammars; tuned splitters, titlebar, IBM Plex Sans & Lilex fonts, SQL/JSON highlighting). |
-| [`crates/database-domain`](crates/database-domain) | Compact `Value`/`GridData` storage, multi-cell & multi-row `GridSelection`, `StagedChanges` SQL generator, DDL & routine templates, `sqlparser` autocomplete. |
-| [`crates/database-drivers`](crates/database-drivers) | Async drivers for PostgreSQL, MySQL, MariaDB, SQLite, libSQL, DuckDB, MongoDB, Redis, Valkey, ClickHouse, MSSQL (`rustls`, zero OpenSSL dependency, bounded pools & timeouts). |
-| [`crates/driver-plugin-sdk`](crates/driver-plugin-sdk) | JSON-RPC 2.0 stdio SDK (`ExternalDriver` trait + `serve_stdio`) and demo driver in `examples/community_driver.rs`. |
-| [`crates/extension-runtime`](crates/extension-runtime) | Sandboxed pure-Rust **Rhai** runtime (`100k` ops cap), `extension.toml` loader, themes, custom SQL snippets, and saved UI preferences. |
-| [`crates/desktop-application`](crates/desktop-application) | Native `kosh` desktop binary wiring workspace tabs, virtualized grid, Visual Table Designer, DDL inspector, auto-updater, diagnostics, and live Rhai console. |
-| [`packaging/`](packaging) | Native platform manifests & installer scripts for macOS, Windows, and Linux; [`flake.nix`](flake.nix) for Nix; [`Packager.toml`](Packager.toml) for `cargo-packager`. |
+| [`crates/user-interface/components`](crates/user-interface/components) & [`assets`](crates/user-interface/assets) | Custom GPUI component library (split/dock panel compositor, flared tab bars, adaptive controls, overlay scrollbars, SQL AST highlighting, SVG icons, bundled IBM Plex Sans & Lilex fonts). |
+| [`crates/database-domain`](crates/database-domain) | Compact `Value`/`GridData` representation, multi-cell selection, transactional `StagedChanges` SQL generator, DDL templates, `sqlparser` intelligence. |
+| [`crates/database-drivers`](crates/database-drivers) | 11 built-in async database drivers (`rustls`, strict timeouts, bounded pools) + shared OGC WKB/EWKB/WKT & complex type codecs + external JSON-RPC driver bridge. |
+| [`crates/driver-plugin-sdk`](crates/driver-plugin-sdk) | Out-of-process JSON-RPC 2.0 stdio SDK (`ExternalDriver` trait + `serve_stdio`) and example plugin (`examples/community_driver.rs`). |
+| [`crates/extension-runtime`](crates/extension-runtime) | Sandboxed pure-Rust **Rhai** engine (`100,000` ops cap), `extension.toml` manifest loader, 19 built-in themes, custom snippet packs, keymaps, and user preferences. |
+| [`crates/desktop-application`](crates/desktop-application) | Main `kosh` binary: Explorer, lazy SQL Console (`console_tabs.json`), Data Grid & Inspector, UI & Theme Studio, encrypted `credentials.vault`, Auto-Updater, and Diagnostics. |
+| [`packaging/`](packaging) & [`scripts/`](scripts) | Native macOS/Windows/Linux manifests, offline Flatpak (`cargo-sources.json`), Arch AUR, Nix [`flake.nix`](flake.nix), [`Packager.toml`](Packager.toml), and `update_registry_manifests.py`. |
+| [`.github/workflows/`](.github/workflows) | Cross-platform CI (`ci.yml`), automated multi-arch release builders (`release.yml`), and offline Flatpak CI verification (`flatpak-verify.yml`). |
 
 ---
 
 ## Dev Mode: Prerequisites, Build & Run
 
-- **Toolchain**: Rust (`stable`, tested on `1.94.1`) + Cargo (`rustup` from [rustup.rs](https://rustup.rs)).
-- **OS build deps**:
-  - **macOS**: Xcode Command Line Tools (`xcode-select --install`). *Uses GPUI `runtime_shaders` so optional Metal Toolchain download is not required.*
+- **Toolchain**: Stable Rust + Cargo via [rustup.rs](https://rustup.rs) (tested with Rust `1.94+`).
+- **OS Build Dependencies**:
+  - **macOS**: Xcode Command Line Tools (`xcode-select --install`). *Uses GPUI `runtime_shaders`; full Xcode Metal Toolchain download is not required.*
   - **Windows**: Visual Studio Build Tools (MSVC C++ + Windows SDK) + CMake.
   - **Linux (Debian/Ubuntu)**:
     ```bash
@@ -94,93 +141,53 @@ flowchart TD
     ```
 
 ```bash
-# 1. Type-check all crates, tests, and driver SDK examples
+# 1. Check all crates, tests, and driver SDK examples
 make check                      # cargo check --workspace --tests --examples
 
-# 2. Run unit & integration tests (core, SDK, SQLite/DuckDB drivers, Rhai extensions, UI)
+# 2. Run strict lints and workspace test suite
+cargo clippy --locked --workspace --all-targets -- -D warnings
 make test                       # cargo test --workspace
 
-# 3. Launch in Dev Mode (fast debug build + hot local iteration)
+# 3. Launch in Dev Mode
 make run                        # cargo run -p desktop-application
 
 # 4. Build optimized Release binary (outputs target/release/kosh)
 make build-release              # cargo build --release -p desktop-application
 
-# 5. Install locally into ~/.cargo/bin/kosh
-cargo install --path crates/desktop-application --locked
-
-# Optional: check pure-Rust network drivers only (excludes C/C++ SQLite/DuckDB)
+# 5. Optional: check pure-Rust network drivers only (excludes C/C++ SQLite/DuckDB)
 cargo check -p database-drivers --no-default-features --features pure-rust
 ```
 
 ---
 
-## Platform Builds, Installers & How to Open
+## Local Packaging & Release Automation
 
-### macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 11.0+)
+Every git tag `vX.Y.Z` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) across macOS Universal (`macos-15`), Windows `x64` & `ARM64` (MSI/MSIX/NSIS/ZIP/Chocolatey `.nupkg`), and Linux `x86_64` & `aarch64` (`ubuntu-22.04` / `ubuntu-22.04-arm` targeting `glibc 2.35+`). You can also build any package locally:
 
-| Task | Command / Action |
-| --- | --- |
-| **Build Universal `.app` / `.dmg` / `.pkg`** | `make bundle-macos-universal` *(runs `./packaging/macos/build_universal_dmg.sh universal`)* |
-| **Build Host-Arch Only** | `make bundle-macos-native` *(outputs in `dist/macos/`)* |
-| **Open `.app` directly** | `open dist/macos/Kosh.app` *(if Gatekeeper warns on ad-hoc builds: `xattr -dr com.apple.quarantine dist/macos/Kosh.app`)* |
-| **Open from `.dmg`** | `open dist/macos/Kosh-0.5.4-universal.dmg` -> drag **Kosh.app** into **Applications** |
-| **Install from `.pkg`** | `sudo installer -pkg dist/macos/Kosh-0.5.4-universal.pkg -target /` |
-| **Homebrew Tap** | `brew install --cask koshdb/tap/kosh` *(manifest in [`packaging/macos/kosh.rb`](packaging/macos/kosh.rb))* |
+- **macOS**: `make bundle-macos-universal` *(outputs Universal `.app`, `.dmg`, `.pkg`, and `.tar.gz` under `dist/macos/`)*
+- **Windows**:
+  ```powershell
+  wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.5.4-x86_64.msi
+  makensis packaging\windows\nsis\installer.nsi
+  ```
+- **Linux**:
+  - `.deb`: `cargo install cargo-deb && cargo deb -p desktop-application`
+  - `.rpm`: `cargo install cargo-generate-rpm && cargo build --release -p desktop-application && cargo generate-rpm -p crates/desktop-application`
+  - `.AppImage`: `make bundle-appimage` *(see [`packaging/linux/appimage/build_appimage.sh`](packaging/linux/appimage/build_appimage.sh))*
+  - Offline Flatpak: `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml`
+  - Arch AUR (`kosh` / `kosh-bin`): `cd packaging/linux/arch && makepkg -si`
 
-### Windows (`x64` & `ARM64`, Windows 10/11)
-
-- **Winget**: `winget install cd.cc.kosh.Kosh` *(manifests in [`packaging/windows/winget/`](packaging/windows/winget/))*
-- **Scoop**: `scoop bucket add kosh https://github.com/koshdb/scoop-bucket && scoop install kosh` *(manifest in [`packaging/windows/scoop/kosh.json`](packaging/windows/scoop/kosh.json))*
-- **Chocolatey**: `choco install kosh` *(package definition in [`packaging/windows/chocolatey/`](packaging/windows/chocolatey/))*
-
-```powershell
-# Dev / Release executable -> open directly
-cargo build --release -p desktop-application
-.\target\release\kosh.exe
-
-# Cross-compile ARM64 Windows release
-rustup target add aarch64-pc-windows-msvc
-cargo build --release --target aarch64-pc-windows-msvc -p desktop-application
-
-# Build WiX v5 MSI installer (requires `dotnet tool install --global wix`)
-wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.5.4-x86_64.msi
-
-# Build NSIS user installer (requires NSIS / makensis) -> outputs dist\windows\Kosh-Setup.exe
-makensis packaging\windows\nsis\installer.nsi
-```
-
-- **Open / Install**: Double-click `Kosh-0.5.4-x86_64.msi` (or `msiexec /i dist\windows\Kosh-0.5.4-x86_64.msi`), run `Kosh-0.5.4-x86_64-setup.exe`, or install `Kosh-0.5.4-x86_64.msix` (Microsoft Store / MSIX manifest in `packaging/windows/msix/AppxManifest.xml`).
-
-### Linux (`x86_64` & `aarch64`)
-
-| Distro / Format | Build Command | Install & Open Command |
-| --- | --- | --- |
-| **Debian / Ubuntu (`.deb`)** | `cargo install cargo-deb && cargo deb -p desktop-application` | `sudo apt install ./target/debian/kosh_*.deb && kosh` |
-| **Fedora / RHEL / openSUSE (`.rpm`)** | `cargo install cargo-generate-rpm && cargo build --release -p desktop-application && cargo generate-rpm -p crates/desktop-application` | `sudo dnf install ./target/generate-rpm/kosh-*.rpm && kosh` |
-| **Arch / Manjaro (`makepkg`)** | `cd packaging/linux/arch && makepkg -si` | Installed cleanly via `pacman`; run `kosh` |
-| **Nix / NixOS (`flake.nix`)** | `nix build` | Run directly with `nix run` or `./result/bin/kosh` (`nix develop` for dev shell) |
-| **AppImage** | `make bundle-appimage` *(uses `./packaging/linux/appimage/build_appimage.sh`)* | `chmod +x dist/linux/Kosh-*.AppImage && ./dist/linux/Kosh-*.AppImage` *(or `./dist/linux/Kosh.AppDir/AppRun`)* |
-| **Flatpak** | `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml` | `flatpak run cd.cc.kosh.Kosh` |
-| **Snap** | `snapcraft` *(from repo root using `packaging/linux/snap/snapcraft.yaml`)* | `sudo snap install kosh_*.snap --dangerous && kosh` |
-
-*(CI automation for macOS Universal, Windows MSI, and Linux `.deb`/`.rpm`/AppImage runs automatically on `v*` tags via [`.github/workflows/release.yml`](.github/workflows/release.yml).)*
+More details: [`docs/wiki/Package-Registries.md`](docs/wiki/Package-Registries.md) & [`docs/wiki/Packaging-and-Signing.md`](docs/wiki/Packaging-and-Signing.md).
 
 ---
 
-## Using & Extending Kosh
+## Security, Configuration & Extending Kosh
 
-```mermaid
-flowchart LR
-    A["Launch kosh (Seeds SQLite Playground + DuckDB Analytics)"] --> B["Connect Engine or Double-click Table/Routine"]
-    B --> C["Write SQL or Inspect JSON (Tree-Sitter Highlight + Autocomplete)"]
-    C --> D["Bottom Tabs: Grid, Plan, SqlDiff, History (Multi-cell edit -> Preview -> Commit)"]
-    B --> E["Right Panel: Inspector, Ddl, Customize, Extensions (Sliders + Rhai Console)"]
-```
-
-- **First Run Config & Starter Pack**: Automatically creates your OS config directory (`cd.cc.kosh.Kosh` / migrates prior config) containing `preferences.json` and `extensions/community-starter/{extension.toml, init.rhai}`.
-- **Safe Multi-Cell Edits**: Click/drag or Shift-select ranges in the DataGrid, edit inline or batch-stage changes, inspect generated transactional `UPDATE`/`INSERT`/`DELETE` statements in the **SqlDiff** tab, then commit.
-- **Extend with Pure-Rust Rhai (`init.rhai`)**: Edit live inside **Extensions -> PURE-RUST RHAI CONSOLE** or drop a folder under `<config_dir>/extensions/<my-ext>/`:
+- **Config & Vault Location**: Stored per OS under `cd.cc.kosh.Kosh` (`~/Library/Application Support/cd.cc.kosh.Kosh` on macOS, `%APPDATA%\cd.cc.kosh.Kosh` on Windows, `~/.config/cd.cc.kosh.Kosh` on Linux):
+  - `credentials.vault` + `0o600` `vault.key`: **SHA-256-CTR + HMAC-SHA256** authenticated credential storage (never plaintext JSON).
+  - `console_tabs.json`, `saved_queries.json`, `history.json`, `workspace_layout.json`, `preferences.json`: Crash-safe workspace & query persistence.
+  - `diagnostics/`: Scrubbed panic/fault logs ready for 1-click GitHub reporting.
+- **Extend with Pure-Rust Rhai (`init.rhai`)**: Edit live inside **Extensions -> PURE-RUST RHAI CONSOLE** or under `<config_dir>/extensions/<my-ext>/`:
   ```rhai
   // extension.toml: kind = "rust_script", entry_script = "init.rhai"
   kosh::log("Loaded custom extension!");
@@ -191,4 +198,4 @@ flowchart LR
   });
   kosh::ui_set_defaults(#{ theme: "darcula", font_size: 14.0, row_height: 28.0 });
   ```
-- **Add Community Database Drivers (`driver-plugin-sdk`)**: Implement `driver_plugin_sdk::ExternalDriver` (`serve_stdio`) in Rust (see [`community_driver.rs`](crates/driver-plugin-sdk/examples/community_driver.rs), test building with `cargo build -p driver-plugin-sdk --examples`) and register the binary under `[driver]` in `extension.toml`.
+- **Community Database Plugins (`driver-plugin-sdk`)**: Implement `driver_plugin_sdk::ExternalDriver` (`serve_stdio`) in Rust (see [`community_driver.rs`](crates/driver-plugin-sdk/examples/community_driver.rs)) and register the executable under `[driver]` in `extension.toml`.
