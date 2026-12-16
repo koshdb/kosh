@@ -12,7 +12,7 @@ cask "kosh" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "Kosh.app"
   binary "#{appdir}/Kosh.app/Contents/MacOS/kosh"
