@@ -68,8 +68,11 @@ rm -rf "$DMG_STAGE"
 mkdir -p "$DMG_STAGE"
 ditto "$APP_BUNDLE" "$DMG_STAGE/Kosh.app"
 ln -s /Applications "$DMG_STAGE/Applications"
+DMG_MB=$(( $(du -sm "$DMG_STAGE" | awk '{print $1}') + 64 ))
 hdiutil create -volname "Kosh $VERSION" \
     -srcfolder "$DMG_STAGE" \
+    -size "${DMG_MB}m" \
+    -fs HFS+ \
     -ov -format UDZO \
     "$DIST_DIR/Kosh-${VERSION}-universal.dmg"
 rm -rf "$DMG_STAGE"
