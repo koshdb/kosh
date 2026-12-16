@@ -7,7 +7,7 @@ Kosh ships natively across cross-platform package managers from immutable `v*` G
 | **macOS** | Homebrew Tap (`koshdb/homebrew-tap`) | `brew install --cask koshdb/tap/kosh` | [`packaging/macos/kosh.rb`](../../packaging/macos/kosh.rb) |
 | **macOS** | GitHub Releases (Universal `.dmg`/`.pkg`) | Download `Kosh-<ver>-universal.dmg` | [`packaging/macos/build_universal_dmg.sh`](../../packaging/macos/build_universal_dmg.sh) |
 | **Windows** | Winget (`microsoft/winget-pkgs`) | `winget install cd.cc.kosh.Kosh` | [`packaging/windows/winget/`](../../packaging/windows/winget/) |
-| **Windows** | Scoop Bucket (`koshdb/scoop-bucket`) | `scoop bucket add kosh https://github.com/koshdb/scoop-bucket && scoop install kosh` | [`packaging/windows/scoop/kosh.json`](../../packaging/windows/scoop/kosh.json) |
+| **Windows** | Scoop Bucket (`koshdb/scoop-bucket`) | `scoop bucket add koshdb https://github.com/koshdb/scoop-bucket && scoop install kosh` | [`packaging/windows/scoop/kosh.json`](../../packaging/windows/scoop/kosh.json) |
 | **Windows** | Chocolatey Community (`chocolatey.org`) | `choco install kosh` | [`packaging/windows/chocolatey/`](../../packaging/windows/chocolatey/) |
 | **Windows** | Microsoft Store / MSIX | Install via `.msix` or Microsoft Store | [`packaging/windows/msix/AppxManifest.xml`](../../packaging/windows/msix/AppxManifest.xml) |
 | **Linux** | Flathub (`cd.cc.kosh.Kosh`) | `flatpak install flathub cd.cc.kosh.Kosh` | [`packaging/linux/flatpak/cd.cc.kosh.Kosh.yml`](../../packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
