@@ -927,9 +927,10 @@ fn apply_mongosh_chain_modifiers(
 }
 
 fn normalize_extended_json_helpers(src: &str) -> String {
-    // Convert ObjectId("hex") -> {"$oid":"hex"} and ISODate("iso") -> {"$date":"iso"} cleanly.
+    // Strip comments/trailing commas, convert single-quoted strings & bare JS keys to strict JSON,
+    // and expand ObjectId("...") / ISODate("...") / UUID("...") / NumberInt/Long helpers.
     let mut out = src.to_string();
-    for (helper, ext_key) in [("ObjectId(", "$oid"), ("ISODate(", "$date")] {
+    for (helper, ext_key) in [("ObjectId(", "$oid"), ("ISODate(", "$date"), ("UUID(", "$uuid"), ("new Date(", "$date")] {
         while let Some(pos) = out.find(helper) {
             let after = &out[pos + helper.len()..];
             if let Some(close) = after.find(')') {
@@ -939,6 +940,165 @@ fn normalize_extended_json_helpers(src: &str) -> String {
             } else {
                 break;
             }
+        }
+    }
+    for helper in ["NumberInt(", "NumberLong("] {
+        while let Some(pos) = out.find(helper) {
+            let after = &out[pos + helper.len()..];
+            if let Some(close) = after.find(')') {
+                let inner = after[..close].trim().trim_matches(['"', '\'']).to_string();
+                out.replace_range(pos..pos + helper.len() + close + 1, &inner);
+            } else {
+                break;
+            }
+        }
+    }
+    relaxed_js_to_strict_json(&out)
+}
+
+fn relaxed_js_to_strict_json(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 32);
+    let mut i = 0;
+
+    while i < len {
+        let ch = bytes[i] as char;
+        // Double-quoted JSON string: copy verbatim respecting escapes
+        if ch == '"' {
+            out.push('"');
+            i += 1;
+            let mut esc = false;
+            while i < len {
+                let c = bytes[i] as char;
+                if c == '\\' && !esc {
+                    out.push('\\');
+                    esc = true;
+                    i += 1;
+                    continue;
+                }
+                if c == '"' && !esc {
+                    out.push('"');
+                    i += 1;
+                    break;
+                }
+                esc = false;
+                let rest = &src[i..];
+                if let Some(ch_u) = rest.chars().next() {
+                    out.push(ch_u);
+                    i += ch_u.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Single-quoted JS string: convert to double-quoted JSON string
+        if ch == '\'' {
+            out.push('"');
+            i += 1;
+            let mut esc = false;
+            while i < len {
+                let c = bytes[i] as char;
+                if c == '\\' && !esc {
+                    esc = true;
+                    i += 1;
+                    continue;
+                }
+                if esc {
+                    match c {
+                        '\'' => out.push('\''),
+                        '"' => out.push_str("\\\""),
+                        other => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                    }
+                    esc = false;
+                    i += 1;
+                    continue;
+                }
+                if c == '\'' {
+                    out.push('"');
+                    i += 1;
+                    break;
+                }
+                if c == '"' {
+                    out.push_str("\\\"");
+                    i += 1;
+                    continue;
+                }
+                let rest = &src[i..];
+                if let Some(ch_u) = rest.chars().next() {
+                    out.push(ch_u);
+                    i += ch_u.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Strip JS // line comments
+        if ch == '/' && i + 1 < len && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Strip JS /* block */ comments
+        if ch == '/' && i + 1 < len && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // Strip trailing commas directly preceding '}' or ']'
+        if ch == ',' {
+            let mut j = i + 1;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < len && matches!(bytes[j], b'}' | b']') {
+                i += 1;
+                continue;
+            }
+            out.push(',');
+            i += 1;
+            continue;
+        }
+        // Quote bare object keys directly after '{' or ',' (with optional whitespace) before ':'
+        if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
+            let prev_non_ws = out.trim_end().as_bytes().last().copied();
+            if matches!(prev_non_ws, Some(b'{') | Some(b',')) {
+                let mut end = i + 1;
+                while end < len
+                    && (bytes[end].is_ascii_alphanumeric()
+                        || matches!(bytes[end], b'_' | b'$' | b'.'))
+                {
+                    end += 1;
+                }
+                let mut k = end;
+                while k < len && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < len && bytes[k] == b':' {
+                    out.push('"');
+                    out.push_str(&src[i..end]);
+                    out.push('"');
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let rest = &src[i..];
+        if let Some(ch_u) = rest.chars().next() {
+            out.push(ch_u);
+            i += ch_u.len_utf8();
+        } else {
+            break;
         }
     }
     out
@@ -970,5 +1130,26 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
         assert_eq!(v["aggregate"], "orders");
         assert!(v["pipeline"].is_array());
+    }
+
+    #[test]
+    fn relaxed_js_normalizer_handles_unquoted_keys_single_quotes_comments_and_trailing_commas() {
+        let input = r#"{
+            // find active users
+            find: 'users',
+            filter: {
+                _id: ObjectId("65b000000000000000000001"),
+                count: NumberLong(42),
+                note: "keep 'inner: colons' and // untouched",
+            },
+            limit: 50,
+        }"#;
+        let out = translate_mongosh_or_relaxed_json(input).expect("relaxed json");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("strict valid json");
+        assert_eq!(v["find"], "users");
+        assert_eq!(v["limit"], 50);
+        assert_eq!(v["filter"]["_id"]["$oid"], "65b000000000000000000001");
+        assert_eq!(v["filter"]["count"], 42);
+        assert_eq!(v["filter"]["note"], "keep 'inner: colons' and // untouched");
     }
 }

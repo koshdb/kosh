@@ -1,6 +1,6 @@
 name: kosh
 base: core24
-version: '0.5.2'
+version: '0.5.3'
 summary: Native GPU-accelerated multi-database IDE
 description: |
   Kosh is a native, memory-efficient multi-database client built with Rust and GPUI.

@@ -972,10 +972,14 @@ mod tests {
     #[test]
     fn history_roundtrip_respects_max_limit() {
         let dir = std::env::temp_dir().join(format!("kosh_hist_test_{}", Uuid::new_v4()));
+        let cid = Uuid::new_v4();
         let entries: Vec<HistoryEntry> = (0..5)
             .map(|i| HistoryEntry {
                 timestamp: format!("10:00:0{i}"),
                 engine: "SQLite".to_string(),
+                connection_id: Some(cid),
+                connection_name: Some("Local DB".to_string()),
+                database_name: Some("main".to_string()),
                 sql_preview: format!("SELECT {i}"),
                 sql: format!("SELECT {i};"),
                 duration_ms: 1.5,
@@ -988,7 +992,16 @@ mod tests {
         let loaded = load_history(&dir, 3);
         assert_eq!(loaded.len(), 3);
         assert_eq!(loaded[0].sql, "SELECT 0;");
+        assert_eq!(loaded[0].connection_id, Some(cid));
+        assert_eq!(loaded[0].connection_name.as_deref(), Some("Local DB"));
+        assert_eq!(loaded[0].database_name.as_deref(), Some("main"));
         assert_eq!(loaded[2].sql, "SELECT 2;");
+
+        let legacy_json = r#"[{"timestamp":"09:00:00","engine":"PG","sql_preview":"SELECT 1","duration_ms":2.0,"rows":1,"ok":true,"error":null}]"#;
+        let parsed_legacy: Vec<HistoryEntry> =
+            serde_json::from_str(legacy_json).expect("legacy history deserializes");
+        assert_eq!(parsed_legacy.len(), 1);
+        assert_eq!(parsed_legacy[0].database_name, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -251,6 +251,23 @@ pub(super) struct WhereSuggestion {
     pub(super) data_type: String,
 }
 
+pub(crate) fn validate_sql_where_clause(clause: &str) -> Result<(), &'static str> {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    for bad_prefix in [
+        "= ", "!= ", "<> ", "> ", ">= ", "< ", "<= ", "LIKE ", "ILIKE ", "IN ", "AND ", "OR ",
+        "=", "!=", "<>",
+    ] {
+        if upper == bad_prefix.trim() || upper.starts_with(bad_prefix) {
+            return Err("WHERE clause cannot start with an operator; begin with a column name (e.g. id = 1) or ORDER BY.");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn build_where_suggestions(
     engine: &EngineKind,
     columns: &[ColumnMeta],
@@ -420,13 +437,32 @@ pub(super) fn build_where_suggestions(
         }
 
         let upper_last = last_token.to_ascii_uppercase();
+        if matches!(
+            upper_last.as_str(),
+            "LIKE" | "ILIKE" | "=" | "!=" | "<>" | ">" | ">=" | "<" | "<=" | "IN"
+        ) {
+            let val_hints: Vec<(&str, &str)> = match upper_last.as_str() {
+                "LIKE" | "ILIKE" => vec![
+                    ("'%'", "Pattern wildcard"),
+                    ("'%text%'", "Contains text"),
+                ],
+                "IN" => vec![("(1, 2)", "Numeric IN list"), ("('a', 'b')", "Text IN list")],
+                _ => vec![("''", "String literal"), ("0", "Numeric literal"), ("TRUE", "Boolean literal")],
+            };
+            for (ins, desc) in val_hints {
+                out.push(WhereSuggestion {
+                    label: ins.to_string(),
+                    detail: desc.to_string(),
+                    insert_text: format!("{ins} "),
+                    replace_tail_chars: 0,
+                    kind: WhereSuggestionKind::Operator,
+                    data_type: String::new(),
+                });
+            }
+            return out;
+        }
         let expects_column = matches!(upper_last.as_str(), "AND" | "OR" | "NOT" | "WHERE" | "(");
-        if !expects_column
-            && !matches!(
-                upper_last.as_str(),
-                "=" | "!=" | "<>" | ">" | ">=" | "<" | "<=" | "LIKE" | "ILIKE" | "IN" | "BETWEEN"
-            )
-        {
+        if !expects_column {
             for (kw, desc) in [
                 ("AND ", "Logical AND predicate"),
                 ("OR ", "Logical OR predicate"),
@@ -782,5 +818,20 @@ pub(super) fn format_ascii_box_table(
     }
     lines.push(border);
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod where_validation_tests {
+    use super::validate_sql_where_clause;
+
+    #[test]
+    fn rejects_leading_operator_fragments_while_allowing_valid_clauses() {
+        assert!(validate_sql_where_clause("").is_ok());
+        assert!(validate_sql_where_clause("id = 52").is_ok());
+        assert!(validate_sql_where_clause("ORDER BY id DESC").is_ok());
+        assert!(validate_sql_where_clause("= 52").is_err());
+        assert!(validate_sql_where_clause("LIKE '%rating%'").is_err());
+        assert!(validate_sql_where_clause("AND id = 1").is_err());
+    }
 }
 

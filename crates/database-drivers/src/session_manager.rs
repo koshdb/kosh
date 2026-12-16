@@ -514,6 +514,18 @@ mod tests {
             q1,
             "SELECT * FROM \"public\".\"orders\" WHERE status = 'paid' LIMIT 201 OFFSET 20"
         );
+        let q_ob = format_sql_table_page_query(
+            &EngineKind::MySql,
+            Some("galaxy"),
+            "order",
+            Some("ORDER BY id DESC"),
+            0,
+            500,
+        );
+        assert_eq!(
+            q_ob,
+            "SELECT * FROM `galaxy`.`order` ORDER BY id DESC LIMIT 501 OFFSET 0"
+        );
 
         let q2 = format_sql_table_page_query(
             &EngineKind::PostgreSql,

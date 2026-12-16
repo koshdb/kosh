@@ -432,6 +432,12 @@ impl KoshWorkspace {
                                     &h.sql_preview,
                                 )
                                 || ui_components::command_palette::fuzzy_matches(&hist_q, &h.engine)
+                                || h.database_name.as_deref().is_some_and(|d| {
+                                    ui_components::command_palette::fuzzy_matches(&hist_q, d)
+                                })
+                                || h.connection_name.as_deref().is_some_and(|c| {
+                                    ui_components::command_palette::fuzzy_matches(&hist_q, c)
+                                })
                                 || h.error.as_deref().is_some_and(|e| {
                                     ui_components::command_palette::fuzzy_matches(&hist_q, e)
                                 })
@@ -566,12 +572,28 @@ impl KoshWorkspace {
                                                         h.sql.clone()
                                                     };
                                                     let sql_copy = sql_to_load.clone();
+                                                    let sql_run = sql_to_load.clone();
                                                     let err_copy = h.error.clone();
+                                                    let hist_cid = h.connection_id;
+                                                    let hist_db = h.database_name.clone();
+                                                    let hist_cid_run = h.connection_id;
+                                                    let hist_db_run = h.database_name.clone();
+                                                    let target_badge = match (
+                                                        h.connection_name.as_deref(),
+                                                        h.database_name.as_deref(),
+                                                    ) {
+                                                        (Some(c), Some(d)) if !c.is_empty() && !d.is_empty() => {
+                                                            Some(format!("{c} · {d}"))
+                                                        }
+                                                        (_, Some(d)) if !d.is_empty() => Some(d.to_string()),
+                                                        (Some(c), _) if !c.is_empty() => Some(c.to_string()),
+                                                        _ => None,
+                                                    };
                                                     h_flex()
                                                         .id(("hist-entry", ix))
                                                         .w_full()
                                                         .min_w_full()
-                                                        .h(px(30.0))
+                                                        .h(px(32.0))
                                                         .px_2p5()
                                                         .gap_2()
                                                         .justify_between()
@@ -584,6 +606,21 @@ impl KoshWorkspace {
                                                         .hover(|s| s.bg(theme.bg_elevated))
                                                         .on_click(cx.listener(move |this, _, window, cx| {
                                                             this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
+                                                            if let Some(cid) = hist_cid
+                                                                && let Some(prof) = this.profiles.iter().find(|p| p.id == cid).cloned()
+                                                                && let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                                                            {
+                                                                tab.connection_id = Some(cid);
+                                                                tab.engine = prof.engine;
+                                                                this.active_connection_id = Some(cid);
+                                                                if let Some(ref dbn) = hist_db {
+                                                                    tab.database_name = Some(dbn.clone());
+                                                                }
+                                                            } else if let Some(ref dbn) = hist_db
+                                                                && let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                                                            {
+                                                                tab.database_name = Some(dbn.clone());
+                                                            }
                                                             if let Some(tab) = this.tabs.get(this.active_tab_idx)
                                                                 && let Some(editor) = &tab.editor
                                                             {
@@ -597,7 +634,7 @@ impl KoshWorkspace {
                                                                     cx,
                                                                 );
                                                                 this.status_notice =
-                                                                    "Loaded query from history into SQL Console."
+                                                                    "Loaded query & database target from history."
                                                                         .to_string();
                                                                 cx.notify();
                                                             }
@@ -622,6 +659,23 @@ impl KoshWorkspace {
                                                                         .text_color(theme.accent)
                                                                         .child(h.engine.clone()),
                                                                 )
+                                                                .when_some(target_badge, |row, lbl| {
+                                                                    row.child(
+                                                                        div()
+                                                                            .flex_none()
+                                                                            .max_w(px(190.0))
+                                                                            .px_1p5()
+                                                                            .py_0p5()
+                                                                            .rounded(r_b)
+                                                                            .bg(theme.bg_elevated)
+                                                                            .border_1()
+                                                                            .border_color(theme.border)
+                                                                            .text_size(rems(0.72))
+                                                                            .text_color(theme.text_secondary)
+                                                                            .truncate()
+                                                                            .child(lbl),
+                                                                    )
+                                                                })
                                                                 .child(
                                                                     div()
                                                                         .flex_1()
@@ -679,6 +733,37 @@ impl KoshWorkspace {
                                                                             })),
                                                                     )
                                                                 })
+                                                                .child(
+                                                                    Button::new(("hist-run-sql", ix))
+                                                                        .ghost()
+                                                                        .compact()
+                                                                        .with_size(btn_sz)
+                                                                        .icon(IconName::Play)
+                                                                        .tooltip("Load into SQL Console & Run against saved database")
+                                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                                            this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
+                                                                            if let Some(cid) = hist_cid_run
+                                                                                && let Some(prof) = this.profiles.iter().find(|p| p.id == cid).cloned()
+                                                                                && let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                                                                            {
+                                                                                tab.connection_id = Some(cid);
+                                                                                tab.engine = prof.engine;
+                                                                                this.active_connection_id = Some(cid);
+                                                                                if let Some(ref dbn) = hist_db_run {
+                                                                                    tab.database_name = Some(dbn.clone());
+                                                                                }
+                                                                            }
+                                                                            if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                                                                && let Some(editor) = &tab.editor
+                                                                            {
+                                                                                let val = sql_run.clone();
+                                                                                editor.update(cx, |ed, cx| {
+                                                                                    ed.set_value(val, window, cx);
+                                                                                });
+                                                                                this.run_active_query(window, cx);
+                                                                            }
+                                                                        })),
+                                                                )
                                                                 .child(
                                                                     Button::new(("hist-cp-sql", ix))
                                                                         .ghost()

@@ -335,7 +335,14 @@ impl KoshWorkspace {
                     );
                 }
                 DataGridEvent::RefreshRequested => {
-                    this.run_active_query(window, cx);
+                    if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
+                        && tab.table_context.is_some()
+                    {
+                        let clause = tab.active_table_where.clone().unwrap_or_default();
+                        this.apply_table_where_filter(tab_id, clause, window, cx);
+                    } else {
+                        this.run_active_query(window, cx);
+                    }
                 }
                 DataGridEvent::PageRequested(delta) => {
                     this.status_notice = if *delta > 0 {
@@ -799,14 +806,73 @@ impl KoshWorkspace {
         };
         let engine = session.engine().clone();
         self.close_all_modals(window, cx);
-        let max_rows = self.prefs.page_size;
-        self.loading_tabs.insert(tab_id);
+        let prof_info = self.profiles.iter().find(|p| p.id == conn_id);
+        let hist_conn_name = prof_info.map(|p| p.name.clone());
+        let profile_default_db = prof_info
+            .map(|p| p.database.trim().to_string())
+            .filter(|s| !s.is_empty());
         let tab_db = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
             .and_then(|t| t.database_name.clone());
-        let ctx_lbl = self.format_context_label(Some(conn_id), tab_db.as_deref(), None);
+        let hist_db_name = tab_db
+            .clone()
+            .or_else(|| session.active_database())
+            .or(profile_default_db);
+
+        // Pre-flight engine mismatch guard so Mongo JSON is never sent to SQL servers (or vice versa)
+        let trimmed_sql = sql.trim_start();
+        let trimmed_low = trimmed_sql.to_ascii_lowercase();
+        let mismatch_err = if engine.query_language() == database_domain::QueryLanguage::Sql
+            && (trimmed_sql.starts_with('{') || trimmed_low.starts_with("db."))
+        {
+            Some(format!(
+                "Query looks like MongoDB syntax, but this tab is targeting {} ({}). Switch connection or select a MongoDB profile.",
+                engine.display_name(),
+                hist_conn_name.as_deref().unwrap_or("active connection")
+            ))
+        } else if engine == EngineKind::MongoDb
+            && ["select ", "show tables", "describe ", "explain ", "create table", "alter table", "insert into "]
+                .iter()
+                .any(|kw| trimmed_low.starts_with(kw))
+        {
+            Some(format!(
+                "Query looks like SQL syntax, but this tab is targeting MongoDB ({}). Switch to a SQL connection or write a db.<collection>.find({{}}) / JSON command.",
+                hist_conn_name.as_deref().unwrap_or("active connection")
+            ))
+        } else {
+            None
+        };
+        if let Some(msg) = mismatch_err {
+            let preview: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+            let short_preview: String = preview.chars().take(90).collect();
+            let now = chrono::Local::now().format("%H:%M:%S").to_string();
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.last_error = Some(msg.clone());
+            }
+            self.record_history_entry(HistoryEntry {
+                timestamp: now,
+                engine: engine.short_badge().to_string(),
+                connection_id: Some(conn_id),
+                connection_name: hist_conn_name,
+                database_name: hist_db_name,
+                sql_preview: short_preview,
+                sql,
+                duration_ms: 0.0,
+                rows: 0,
+                ok: false,
+                error: Some(msg.clone()),
+            });
+            self.status_notice = msg.clone();
+            push_simple_toast("engine-mismatch", ToastLevel::Warning, "Engine Mismatch", msg, window, cx);
+            cx.notify();
+            return;
+        }
+
+        let max_rows = self.prefs.page_size;
+        self.loading_tabs.insert(tab_id);
+        let ctx_lbl = self.format_context_label(Some(conn_id), hist_db_name.as_deref(), None);
         let next_gen = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.active_table_where = None;
             tab.result_generation = tab.result_generation.wrapping_add(1);
@@ -835,6 +901,7 @@ impl KoshWorkspace {
         };
         cx.notify();
 
+        let sess_hist_db = hist_db_name.clone();
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
@@ -857,6 +924,7 @@ impl KoshWorkspace {
                 sess.execute(&sql_clone, max_rows).await
             })
             .await;
+            let live_db = sess_hist_db.or_else(|| session.active_database());
 
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
@@ -922,6 +990,9 @@ impl KoshWorkspace {
                         this.record_history_entry(HistoryEntry {
                             timestamp: now,
                             engine: engine.short_badge().to_string(),
+                            connection_id: Some(conn_id),
+                            connection_name: hist_conn_name.clone(),
+                            database_name: live_db.clone(),
                             sql_preview: short_preview,
                             sql: sql.clone(),
                             duration_ms: elapsed,
@@ -943,6 +1014,9 @@ impl KoshWorkspace {
                         this.record_history_entry(HistoryEntry {
                             timestamp: now,
                             engine: engine.short_badge().to_string(),
+                            connection_id: Some(conn_id),
+                            connection_name: hist_conn_name.clone(),
+                            database_name: live_db.clone(),
                             sql_preview: short_preview,
                             sql: sql.clone(),
                             duration_ms: 0.0,
@@ -1530,6 +1604,7 @@ impl KoshWorkspace {
                 cx,
             );
             new_tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
+            new_tab.database_name = schema.clone().or_else(|| session.active_database());
             self.tabs.push(new_tab);
             let new_ix = self.tabs.len() - 1;
             if !self.prefs.link_active_panels_only {
@@ -1637,6 +1712,21 @@ impl KoshWorkspace {
             return;
         };
         let engine = session.engine().clone();
+        if engine.query_language() == database_domain::QueryLanguage::Sql
+            && let Err(reason) = crate::data_grid::validate_sql_where_clause(&trimmed)
+        {
+            self.status_notice = reason.to_string();
+            push_simple_toast(
+                "where-invalid",
+                ToastLevel::Warning,
+                "Invalid WHERE Clause",
+                reason,
+                window,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
         let fks = self.tabs[tab_ix]
             .grid
             .as_ref()
@@ -1699,6 +1789,12 @@ impl KoshWorkspace {
         cx.notify();
 
         let cache_key = (conn_id, schema.clone(), tname.clone());
+        let conn_name_hist = self
+            .profiles
+            .iter()
+            .find(|p| p.id == conn_id)
+            .map(|p| p.name.clone());
+        let db_name_hist = schema.clone().or_else(|| session.active_database());
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
@@ -1717,7 +1813,7 @@ impl KoshWorkspace {
                 {
                     let _ = sess.set_active_database(sc_name).await;
                 }
-                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), page_size, 0)
+                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), 0, page_size)
                     .await
             })
             .await;
@@ -1726,8 +1822,38 @@ impl KoshWorkspace {
                 this.loading_tabs.remove(&tab_id);
                 trim_allocator_caches();
                 this.rss_mb = read_process_rss_mb();
+                let filter_sql = where_clause.as_deref().filter(|s| !s.trim().is_empty()).map(|w| {
+                    if engine == EngineKind::MongoDb {
+                        format!("db.{tname}.find({w}).limit({page_size})")
+                    } else {
+                        database_drivers::session_manager::format_sql_table_page_query(
+                            &engine,
+                            schema.as_deref(),
+                            &tname,
+                            Some(w),
+                            0,
+                            page_size,
+                        )
+                    }
+                });
                 match page {
                     Ok(mut res) => {
+                        if let Some(fsql) = filter_sql {
+                            let short_p: String = fsql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+                            this.record_history_entry(HistoryEntry {
+                                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                                engine: engine.short_badge().to_string(),
+                                connection_id: Some(conn_id),
+                                connection_name: conn_name_hist.clone(),
+                                database_name: db_name_hist.clone(),
+                                sql_preview: short_p,
+                                sql: fsql,
+                                duration_ms: res.execution_time_ms,
+                                rows: res.grid.row_count,
+                                ok: true,
+                                error: None,
+                            });
+                        }
                         if let Some(cat) = this.catalogs.get(&conn_id)
                             && let Some(tinfo) = cat.find_table(schema.as_deref(), &tname)
                         {
@@ -1802,6 +1928,22 @@ impl KoshWorkspace {
                             }
                         }
                         record_diag_error("query", format!("Filter / load {tname} failed: {err_msg}"), None);
+                        if let Some(fsql) = filter_sql {
+                            let short_p: String = fsql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
+                            this.record_history_entry(HistoryEntry {
+                                timestamp: chrono::Local::now().format("%H:%M:%S").to_string(),
+                                engine: engine.short_badge().to_string(),
+                                connection_id: Some(conn_id),
+                                connection_name: conn_name_hist.clone(),
+                                database_name: db_name_hist.clone(),
+                                sql_preview: short_p,
+                                sql: fsql,
+                                duration_ms: 0.0,
+                                rows: 0,
+                                ok: false,
+                                error: Some(err_msg.clone()),
+                            });
+                        }
                         this.status_notice = format!("Failed loading {tname}: {err_msg}");
                         push_simple_toast(
                             "table-where-err",
@@ -1881,7 +2023,7 @@ impl KoshWorkspace {
                 {
                     let _ = sess.set_active_database(sc_name).await;
                 }
-                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), page_size, next_offset)
+                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), next_offset, page_size)
                     .await
             })
             .await;

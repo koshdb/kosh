@@ -72,11 +72,17 @@ fn extract_use_database_target(stmt: &str) -> Option<String> {
 fn is_mysql_reconnectable_error(err: &mysql_async::Error) -> bool {
     let msg = err.to_string().to_ascii_lowercase();
     msg.contains("connection closed")
+        || msg.contains("server is closed")
+        || msg.contains("connection to the server is closed")
         || msg.contains("broken pipe")
         || msg.contains("unexpected eof")
         || msg.contains("connection reset")
         || msg.contains("server has gone away")
         || msg.contains("lost connection")
+        || msg.contains("can't assign requested address")
+        || msg.contains("os error 49")
+        || msg.contains("os error 54")
+        || msg.contains("os error 32")
         || msg.contains("error 2006")
         || msg.contains("error 2013")
         || msg.contains("error 4031")
@@ -161,9 +167,19 @@ impl MysqlSession {
             opts = Opts::from(b);
         }
 
-        let mut conn = tokio::time::timeout(self.conn_timeout, Conn::new(opts))
+        let mut conn = match tokio::time::timeout(self.conn_timeout, Conn::new(opts.clone()))
             .await
-            .context("MySQL/MariaDB connection timed out")??;
+            .context("MySQL/MariaDB connection timed out")?
+        {
+            Ok(c) => c,
+            Err(err) if err.to_string().contains("1040") || err.to_string().to_ascii_lowercase().contains("too many connections") => {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                tokio::time::timeout(self.conn_timeout, Conn::new(opts))
+                    .await
+                    .context("MySQL/MariaDB connection timed out")??
+            }
+            Err(err) => return Err(err.into()),
+        };
 
         let exec_ms = (self.query_timeout.as_millis() as u64).min(600_000);
         let _ = tokio::time::timeout(
@@ -745,70 +761,112 @@ impl MysqlSession {
             } else {
                 self.open_fresh_conn(guard).await?;
             }
-            let conn = guard.conn.as_mut().expect("connection ready");
-            let iter_res = tokio::time::timeout(self.query_timeout, conn.query_iter(stmt))
-                .await
-                .context("MySQL query execution timed out")?;
-            let mut res = match iter_res {
-                Ok(r) => r,
-                Err(err) if attempt == 0 && (is_mysql_reconnectable_error(&err) || (self.active_db.read().is_some() && err.to_string().contains("1046"))) => {
+            match self.run_single_stmt_on_state(guard, stmt, max_rows, started).await {
+                Ok(res) => return Ok(res),
+                Err(err)
+                    if attempt == 0
+                        && (is_anyhow_mysql_reconnectable(&err)
+                            || (self.active_db.read().is_some()
+                                && err.to_string().contains("1046"))) =>
+                {
                     continue;
                 }
-                Err(err) => return Err(err.into()),
-            };
-
-            let cols_ref = res.columns_ref();
-            if cols_ref.is_empty() {
-                let affected = res.affected_rows();
-                return Ok(QueryResult::command_ok(
-                    affected,
-                    started.elapsed().as_secs_f64() * 1000.0,
-                    "MySQL statement executed",
-                ));
+                Err(err) => return Err(err),
             }
-
-            let col_types: Vec<ColumnType> = cols_ref.iter().map(|c| c.column_type()).collect();
-            let columns: Vec<ColumnMeta> = cols_ref
-                .iter()
-                .map(|c| ColumnMeta::simple(c.name_str().to_string(), format_mysql_column_type(c.column_type())))
-                .collect();
-
-            let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
-            let mut has_more = false;
-            let col_len = columns.len();
-            tokio::time::timeout(
-                self.query_timeout,
-                res.for_each(|row| {
-                    if grid.row_count >= max_rows {
-                        has_more = true;
-                        return;
-                    }
-                    let mut vals = Vec::with_capacity(col_len);
-                    for (i, &col_ty) in col_types.iter().enumerate() {
-                        vals.push(decode_mysql_value(row.as_ref(i), col_ty));
-                    }
-                    grid.push_row(vals);
-                }),
-            )
-            .await
-            .context("MySQL result stream timed out")??;
-
-            return Ok(QueryResult {
-                columns,
-                grid,
-                affected_rows: None,
-                execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
-                total_estimated_rows: None,
-                page_offset: 0,
-                has_more,
-                source_table: None,
-                warnings: Vec::new(),
-                messages: Vec::new(),
-                explain_plan: None,
-            });
         }
         anyhow::bail!("MySQL query failed after reconnect retry")
     }
+
+    async fn run_single_stmt_on_state(
+        &self,
+        guard: &mut MysqlConnState,
+        stmt: &str,
+        max_rows: usize,
+        started: Instant,
+    ) -> Result<QueryResult> {
+        let conn = guard.conn.as_mut().expect("connection ready");
+        let mut res = tokio::time::timeout(self.query_timeout, conn.query_iter(stmt))
+            .await
+            .context("MySQL query execution timed out")??;
+
+        let cols_ref = res.columns_ref();
+        if cols_ref.is_empty() {
+            let affected = res.affected_rows();
+            return Ok(QueryResult::command_ok(
+                affected,
+                started.elapsed().as_secs_f64() * 1000.0,
+                "MySQL statement executed",
+            ));
+        }
+
+        let col_types: Vec<ColumnType> = cols_ref.iter().map(|c| c.column_type()).collect();
+        let columns: Vec<ColumnMeta> = cols_ref
+            .iter()
+            .map(|c| {
+                ColumnMeta::simple(
+                    c.name_str().to_string(),
+                    format_mysql_column_type(c.column_type()),
+                )
+            })
+            .collect();
+
+        let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
+        let mut has_more = false;
+        let col_len = columns.len();
+        tokio::time::timeout(
+            self.query_timeout,
+            res.for_each(|row| {
+                if grid.row_count >= max_rows {
+                    has_more = true;
+                    return;
+                }
+                let mut vals = Vec::with_capacity(col_len);
+                for (i, &col_ty) in col_types.iter().enumerate() {
+                    vals.push(decode_mysql_value(row.as_ref(i), col_ty));
+                }
+                grid.push_row(vals);
+            }),
+        )
+        .await
+        .context("MySQL result stream timed out")??;
+
+        Ok(QueryResult {
+            columns,
+            grid,
+            affected_rows: None,
+            execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
+            total_estimated_rows: None,
+            page_offset: 0,
+            has_more,
+            source_table: None,
+            warnings: Vec::new(),
+            messages: Vec::new(),
+            explain_plan: None,
+        })
+    }
+}
+
+fn is_anyhow_mysql_reconnectable(err: &anyhow::Error) -> bool {
+    if let Some(me) = err.downcast_ref::<mysql_async::Error>()
+        && is_mysql_reconnectable_error(me)
+    {
+        return true;
+    }
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("connection closed")
+        || msg.contains("server is closed")
+        || msg.contains("connection to the server is closed")
+        || msg.contains("broken pipe")
+        || msg.contains("unexpected eof")
+        || msg.contains("connection reset")
+        || msg.contains("server has gone away")
+        || msg.contains("lost connection")
+        || msg.contains("can't assign requested address")
+        || msg.contains("os error 49")
+        || msg.contains("os error 54")
+        || msg.contains("os error 32")
+        || msg.contains("error 2006")
+        || msg.contains("error 2013")
 }
 
 fn format_mysql_column_type(col_ty: ColumnType) -> &'static str {

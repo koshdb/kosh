@@ -33,6 +33,12 @@ pub(crate) fn desktop_application_icon_badge(size_px: f32) -> impl IntoElement {
 pub(crate) struct HistoryEntry {
     pub(crate) timestamp: String,
     pub(crate) engine: String,
+    #[serde(default)]
+    pub(crate) connection_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) connection_name: Option<String>,
+    #[serde(default)]
+    pub(crate) database_name: Option<String>,
     pub(crate) sql_preview: String,
     #[serde(default)]
     pub(crate) sql: String,

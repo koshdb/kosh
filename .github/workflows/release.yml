@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.2)"
+        description: "Release tag to build and publish (e.g. v0.5.3)"
         required: true
-        default: "v0.5.2"
+        default: "v0.5.3"
 
 permissions:
   contents: write
@@ -256,10 +256,10 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Schema-Aware `WHERE` Assist (`Ctrl+Space`), Table Presets & Column Freezing**: Context-aware `WHERE` / MongoDB filter suggestions (columns, PK/FK hints, typed operators incl. PostgreSQL `ILIKE`, recent filter history), right-click column header context menu (`Sort`, `Auto-Fit`, `Copy Column Name`, `Freeze First 1..6 Columns`), table style presets (`Kosh Modern`, `Kosh Classic`, `DBeaver`, `DataGrip`), Boolean Checkbox/Pill styles, custom `NULL` text, configurable grid rules, zebra striping, and Status Bar selection aggregates (`Sum`, `Avg`, `Min..Max`, `Distinct`).
-            - **Smart Slim Single-Tab Headers & Clean Auto Tab Shelf**: Single-tab dock panels render an 8px draggable grip pill that expands cleanly to a 22px header on hover (`slim` default, or `compact` / `always`), reclaiming 24px of workspace height while preserving drag-and-drop and minimize/zoom controls; Tab Icon Shelf defaults to `"auto"` (appearing only when panels/tabs are minimized) and excludes active SQL Console tabs unless opted in.
-            - **Interactive Transposed Resizing, Active-Only Linking & Destructive SQL Guard**: Drag `Field \ Row` and `#N` record column borders directly in Transposed view (or use inline steppers / Studio sliders) to customize Field width (`120..520 px`), Record width (`100..640 px`), and Row height (`22..96 px`); prevent background events from stealing tabs or expanding hidden panels unless active and open; confirm `DROP`, `TRUNCATE`, `FLUSHALL`/`FLUSHDB`, and `DELETE`/`UPDATE` without `WHERE` before execution.
-            - **Hardened Reliability & Footprint**: Eliminated slider min/max clamping panic on startup, zero `clippy -- -D warnings` diagnostics, 165 passing workspace tests, and ~59 MB clean `footprint -s` macOS physical memory footprint.
+            - **Fixed Data Grid Row Rendering, Page Parameters & Empty-State Feedback**: Fixed flex layout collapse on the virtualized Data Grid body (`v_flex()` + `size_full()` across normal, transposed, and JSON/Text viewers) and fixed the swapped `fetch_table_page_where(offset, limit)` arguments that skipped the first 200 rows; added native `Refresh` (`Cmd/Ctrl+R`), `Server WHERE IS NULL` / `IS NOT NULL`, and clear empty-result indicators.
+            - **Single-Tab Hidden Panel Actions & Native `WHERE` Typography**: Stabilized slim single-tab panel headers (`19px` borderless grip with non-shifting, always-clickable `Minimize`, `Fullscreen/Zoom`, and `Close` buttons); matched the `WHERE` bar font family and proportional scale natively to the rest of the IDE toolbar.
+            - **Database-Aware Query History & Driver Reliability**: Persisted `connection_id`, `connection_name`, and `database_name` in Query History (`history.json`) with `[Connection · Database]` badges, search filtering, 1-click Re-run, and automatic connection/DB switching; fixed MySQL `Connection to the server is closed.` mid-stream reconnects and `1040` retry backoff, added relaxed JS/mongosh object parsing (`{ find: 'users', // comments }`) for MongoDB, and added pre-flight cross-engine syntax guards.
+            - **Verified Low-RAM Footprint & CI**: Lazy console tab hydration (`40 MB` clean / `69 MB` on 5-connection, 102-tab real workspace macOS `footprint -s`), `0` Clippy warnings, and `169` passing workspace tests across macOS, Windows, and Linux.
 
             ### Downloads
             | Platform | Architecture | Packages |

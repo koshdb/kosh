@@ -834,7 +834,8 @@ impl TabPanel {
             if should_use_single_tab_smart_handle(self.collapsed, header_mode) {
                 let is_compact_bar = header_mode == "compact";
                 let revealed = is_compact_bar || self.single_header_hovered;
-                let bar_h = if revealed { px(22.) } else { px(9.) };
+                // Keep slim height stable so right-side Close/Zoom/Minimize controls never jump away on hover.
+                let bar_h = if is_compact_bar { px(22.) } else { px(19.) };
                 let drag_panel = panel.clone();
                 let drop_view = view.clone();
                 let dock_hover_bg = cx.theme().accent.opacity(0.08);
@@ -855,7 +856,7 @@ impl TabPanel {
                     .flex_none()
                     .items_center()
                     .justify_between()
-                    .px_2()
+                    .px_1p5()
                     .gap_1()
                     .rounded_tl(bar_r)
                     .rounded_tr(bar_r)
@@ -895,13 +896,26 @@ impl TabPanel {
 
                 let title_el = revealed.then(|| panel.title(window, cx));
                 let suffix_el = revealed.then(|| panel.title_suffix(window, cx)).flatten();
-                let toolbar_el = revealed.then(|| self.render_toolbar(state, window, cx));
+                let active_panel_name = SharedString::from(panel.panel_name(cx).to_string());
+                let is_closable_native = state.closable && panel.closable(cx);
+                let has_other_panels = dock_area
+                    .read(cx)
+                    .has_other_panels(cx.entity().entity_id(), cx);
+                let can_close_or_hide = is_closable_native
+                    || self.zoomed
+                    || (has_other_panels && !active_panel_name.is_empty());
+                let dock_area_close = self.dock_area.clone();
+                let panel_name_close = active_panel_name.clone();
+                let is_zoomed_now = self.zoomed;
+                let toolbar_el = self.render_toolbar(state, window, cx);
 
-                if revealed && has_extend_dock_button {
+                if has_extend_dock_button {
                     root = root.child(
                         h_flex()
+                            .occlude()
                             .flex_shrink_0()
                             .gap_1()
+                            .opacity(if revealed { 1.0 } else { 0.45 })
                             .children(left_dock_button)
                             .children(bottom_dock_button),
                     );
@@ -957,18 +971,53 @@ impl TabPanel {
                     );
                 }
 
-                root = root.child(grip_center);
-
-                if revealed {
-                    root = root.children(suffix_el).child(
+                root = root
+                    .child(grip_center)
+                    .children(suffix_el)
+                    .child(
                         h_flex()
+                            .occlude()
                             .flex_shrink_0()
                             .gap_0p5()
                             .items_center()
-                            .children(toolbar_el)
+                            .opacity(if revealed { 1.0 } else { 0.55 })
+                            .child(toolbar_el)
+                            .when(can_close_or_hide, |bar| {
+                                bar.child(
+                                    Button::new("single-panel-close")
+                                        .icon(IconName::Close)
+                                        .xsmall()
+                                        .ghost()
+                                        .tab_stop(false)
+                                        .tooltip(if is_closable_native {
+                                            "Close Panel"
+                                        } else if is_zoomed_now {
+                                            "Exit Fullscreen & Hide Panel"
+                                        } else {
+                                            "Hide Panel to Tab Shelf"
+                                        })
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            if view.closable(cx) {
+                                                view.on_action_close_panel(&ClosePanel, window, cx);
+                                                return;
+                                            }
+                                            if view.zoomed {
+                                                view.on_action_toggle_zoom(&ToggleZoom, window, cx);
+                                            }
+                                            if !panel_name_close.is_empty()
+                                                && let Some(da) = dock_area_close.upgrade()
+                                            {
+                                                da.update(cx, |_, cx| {
+                                                    cx.emit(DockEvent::MinimizePanel(
+                                                        panel_name_close.clone(),
+                                                    ));
+                                                });
+                                            }
+                                        })),
+                                )
+                            })
                             .children(right_dock_button),
                     );
-                }
 
                 return root.into_any_element();
             }

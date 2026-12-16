@@ -1976,6 +1976,39 @@ impl DataGridView {
         self.submit_where_clause(clause, cx);
     }
 
+    pub fn filter_where_is_null(
+        &mut self,
+        is_null: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cm) = self.context_menu else {
+            return;
+        };
+        let Some(meta) = self.result.columns.get(cm.coord.col) else {
+            return;
+        };
+        let q_col = self.engine.quote_identifier(&meta.name);
+        let clause = if self.engine == EngineKind::MongoDb {
+            if is_null {
+                format!("{{ \"{}\": null }}", meta.name)
+            } else {
+                format!("{{ \"{}\": {{ \"$ne\": null }} }}", meta.name)
+            }
+        } else if is_null {
+            format!("{q_col} IS NULL")
+        } else {
+            format!("{q_col} IS NOT NULL")
+        };
+        if !self.show_where_bar {
+            self.show_where_bar = true;
+        }
+        self.where_input.update(cx, |inp, cx| {
+            inp.set_value(clause.clone(), window, cx);
+        });
+        self.submit_where_clause(clause, cx);
+    }
+
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
@@ -2375,6 +2408,15 @@ impl DataGridView {
             || shortcut_matches(cx, "find_in_tab", &ev.keystroke)
         {
             self.focus_filter(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if ev.keystroke.key.as_str() == "r"
+            && (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control)
+            && !ev.keystroke.modifiers.alt
+            && !ev.keystroke.modifiers.shift
+        {
+            cx.emit(DataGridEvent::RefreshRequested);
             cx.stop_propagation();
             return;
         }
@@ -3208,6 +3250,28 @@ impl DataGridView {
                             false,
                             Box::new(move |this, window, cx| {
                                 this.filter_where_by_cell_value(cm.coord, true, window, cx);
+                            }),
+                        ))
+                        .child(item_row(
+                            "ctx-where-is-null",
+                            "Server WHERE IS NULL".into(),
+                            String::new(),
+                            false,
+                            Box::new(move |this, window, cx| {
+                                this.context_menu = Some(cm);
+                                this.filter_where_is_null(true, window, cx);
+                                this.context_menu = None;
+                            }),
+                        ))
+                        .child(item_row(
+                            "ctx-where-not-null",
+                            "Server WHERE IS NOT NULL".into(),
+                            String::new(),
+                            false,
+                            Box::new(move |this, window, cx| {
+                                this.context_menu = Some(cm);
+                                this.filter_where_is_null(false, window, cx);
+                                this.context_menu = None;
                             }),
                         ))
                     })
@@ -4838,20 +4902,25 @@ impl Render for DataGridView {
                                             .absolute()
                                             .size_full(),
                                         )
-                                        .child(
+                                        .child({
+                                            let where_text_sz = match btn_sz {
+                                                Size::XSmall => rems(0.76),
+                                                Size::Small => rems(0.80),
+                                                Size::Medium => rems(0.86),
+                                                _ => rems(0.92),
+                                            };
                                             Input::new(&self.where_input)
                                                 .with_size(btn_sz)
-                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_size(where_text_sz)
                                                 .prefix(
                                                     div()
                                                         .px_1()
                                                         .py_0p5()
                                                         .rounded(r_xs(cx))
                                                         .bg(theme.accent_muted)
-                                                        .text_size(rems(0.72))
+                                                        .text_size(rems(0.68))
                                                         .line_height(rems(1.0))
-                                                        .font_family(cx.theme().mono_font_family.clone())
-                                                        .font_weight(gpui::FontWeight::BOLD)
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(theme.accent)
                                                         .child(if self.engine == EngineKind::MongoDb {
                                                             "FILTER"
@@ -4859,8 +4928,8 @@ impl Render for DataGridView {
                                                             "WHERE"
                                                         }),
                                                 )
-                                                .cleanable(true),
-                                        ),
+                                                .cleanable(true)
+                                        }),
                                 )
                                 .child({
                                     let ge_assist = cx.entity().clone();
@@ -5022,7 +5091,19 @@ impl Render for DataGridView {
                                         this.set_filter_enabled(!this.filter_enabled, cx);
                                     })),
                                 )
-                            }),
+                            })
+                            .child(
+                                Button::new("grid-refresh-btn")
+                                    .ghost()
+                                    .compact()
+                                    .with_size(btn_sz)
+                                    .icon(IconName::Redo)
+                                    .when(full_btn_text, |b| b.label("Refresh"))
+                                    .tooltip("Reload current table/query from server (Cmd/Ctrl+R)")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(DataGridEvent::RefreshRequested);
+                                    })),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -5673,7 +5754,7 @@ impl Render for DataGridView {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .track_scroll(self.viewer_scroll.clone())
                 .flex_1()
-                .w_full();
+                .size_full();
 
                 this.child(
                     div()
@@ -6099,7 +6180,7 @@ impl Render for DataGridView {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .track_scroll(self.scroll_handle.clone())
                 .flex_1()
-                .w_full();
+                .size_full();
 
                 let ge_bounds = cx.entity().clone();
                 let ge_scroll = cx.entity().clone();
@@ -6213,12 +6294,33 @@ impl Render for DataGridView {
                                         .overflow_hidden()
                                         .child(header_row)
                                         .child(
-                                            div()
+                                            v_flex()
+                                                .relative()
                                                 .flex_1()
                                                 .min_h_0()
                                                 .w_full()
                                                 .overflow_hidden()
-                                                .child(list),
+                                                .child(list)
+                                                .when(vis_row_count == 0 && self.loading_status.is_none(), |col| {
+                                                    col.child(
+                                                        v_flex()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(theme.text_muted)
+                                                                    .child(if !self.applied_where.is_empty() || filter_has_text {
+                                                                        "No rows match the active filter."
+                                                                    } else {
+                                                                        "Table or query returned 0 rows."
+                                                                    }),
+                                                            ),
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .child(
@@ -6624,7 +6726,7 @@ impl Render for DataGridView {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .track_scroll(self.scroll_handle.clone())
                 .flex_1()
-                .w_full();
+                .size_full();
 
                 let ge_bounds = cx.entity().clone();
                 let ge_scroll = cx.entity().clone();
@@ -6739,12 +6841,33 @@ impl Render for DataGridView {
                                         .overflow_hidden()
                                         .child(header_row)
                                         .child(
-                                            div()
+                                            v_flex()
+                                                .relative()
                                                 .flex_1()
                                                 .min_h_0()
                                                 .w_full()
                                                 .overflow_hidden()
-                                                .child(list),
+                                                .child(list)
+                                                .when(vis_row_count == 0 && self.loading_status.is_none(), |col| {
+                                                    col.child(
+                                                        v_flex()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(theme.text_muted)
+                                                                    .child(if !self.applied_where.is_empty() || filter_has_text {
+                                                                        "No rows match the active filter."
+                                                                    } else {
+                                                                        "Table or query returned 0 rows."
+                                                                    }),
+                                                            ),
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .child(
