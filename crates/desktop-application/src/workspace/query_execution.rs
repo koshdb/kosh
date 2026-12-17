@@ -36,6 +36,17 @@ use super::state::*;
 
 use super::KoshWorkspace;
 
+// Manual queries can contain joins, expressions, filters or an explicit order.
+// An inferred table name is never enough to reconstruct their next page.
+fn finish_console_preview(result: &mut database_domain::QueryResult) {
+    if std::mem::take(&mut result.has_more) {
+        result.warnings.push(format!(
+            "Showing the first {} rows. Narrow the query or adjust the row limit.",
+            result.grid.row_count
+        ));
+    }
+}
+
 impl KoshWorkspace {
     pub(super) fn grid_metrics_from(
         theme: &ResolvedKoshTheme,
@@ -939,6 +950,10 @@ impl KoshWorkspace {
 
                 match res {
                     Ok(mut query_result) => {
+                        finish_console_preview(&mut query_result);
+                        if let Some(msg) = query_result.warnings.first() {
+                            push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
+                        }
                         if query_result.source_table.is_none()
                             && engine.query_language() == database_domain::QueryLanguage::Sql
                         {
@@ -1808,6 +1823,9 @@ impl KoshWorkspace {
                 });
                 match page {
                     Ok(mut res) => {
+                        if let Some(msg) = res.warnings.first() {
+                            push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
+                        }
                         if let Some(fsql) = filter_sql {
                             let short_p: String = fsql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
                             this.record_history_entry(HistoryEntry {
@@ -2520,6 +2538,21 @@ fn strip_sql_strings_and_comments(sql: &str) -> String {
 #[cfg(test)]
 mod destructive_sql_tests {
     use super::*;
+
+    #[test]
+    fn console_results_never_request_an_unfiltered_table_page() {
+        let mut result = database_domain::QueryResult {
+            source_table: Some(TableRef::new(None, "orders")),
+            has_more: true,
+            ..database_domain::QueryResult::empty()
+        };
+        finish_console_preview(&mut result);
+        assert!(!result.has_more);
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.source_table.is_some());
+        finish_console_preview(&mut result);
+        assert_eq!(result.warnings.len(), 1);
+    }
 
     #[test]
     fn detects_unfiltered_mutations_and_ignores_comments_or_safe_where() {

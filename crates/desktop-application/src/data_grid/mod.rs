@@ -703,9 +703,13 @@ impl DataGridView {
             self.set_loading_more(false, cx);
             return Err("Finish inserted rows before loading more data");
         }
-        if self.result.grid.approx_mem_bytes().saturating_add(next_page.grid.approx_mem_bytes()) > 4 * 1024 * 1024 {
+        if !next_page.warnings.is_empty() || self.result.grid.approx_mem_bytes()
+            .saturating_add(next_page.grid.approx_mem_bytes()) > database_domain::PREVIEW_BYTES
+        {
+            self.result.warnings.push(database_domain::PREVIEW_NOTICE.into());
             self.stop_paging(cx);
-            return Err("Grid reached 4 MiB. Narrow the filter or select fewer columns.");
+            cx.notify();
+            return Err(database_domain::PREVIEW_NOTICE);
         }
         self.loading_more = false;
         let same_shape = next_page.columns.len() == self.result.columns.len()
@@ -4816,6 +4820,10 @@ impl Render for DataGridView {
                 if self.pinned_data_cols > 0 {
                     ctx_tooltip.push_str(&format!("\nPinned first {} data column(s)", self.pinned_data_cols));
                 }
+                if let Some(message) = self.result.warnings.first() {
+                    ctx_tooltip.push('\n');
+                    ctx_tooltip.push_str(message);
+                }
                 let filter_badge = if self.loading_more {
                     Some("Fetching...".to_string())
                 } else if filter_has_text || !self.filter_enabled {
@@ -4867,6 +4875,11 @@ impl Render for DataGridView {
                                         ),
                                 ),
                         )
+                        .when_some(self.result.warnings.first().cloned(), |strip, message| {
+                            strip.child(div().id("grid-partial").text_xs().text_color(theme.warning)
+                                .child("Partial result")
+                                .tooltip(move |w, cx| ui_components::tooltip::Tooltip::new(message.clone()).build(w, cx)))
+                        })
                         .when(self.show_where_bar && has_where_source, |strip| {
                             strip
                                 .child(

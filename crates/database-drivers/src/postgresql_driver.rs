@@ -1016,6 +1016,7 @@ impl PostgresSession {
             };
             futures::pin_mut!(stream);
 
+            let mut budget = database_domain::PreviewBudget::default();
             let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
             let mut has_more = false;
             loop {
@@ -1037,7 +1038,9 @@ impl PostgresSession {
                 for i in 0..columns.len() {
                     vals.push(decode_pg_value(&row, i));
                 }
-                grid.push_row(vals);
+                if !budget.push(&mut grid, vals) {
+                    break;
+                }
             }
 
             return Ok(QueryResult {
@@ -1047,9 +1050,9 @@ impl PostgresSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: None,
                 page_offset: 0,
-                has_more,
+                has_more: has_more && !budget.full(),
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             });

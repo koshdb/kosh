@@ -42,6 +42,13 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
         )
         .await?;
         assert!(pages.iter().all(|p| p.grid.row_count == 1));
+        let wide = session
+            .execute("SELECT REPEAT('x', 1048576) FROM sample a CROSS JOIN sample b", 10)
+            .await?;
+        assert_eq!(wide.grid.row_count, 3);
+        assert!(!wide.has_more);
+        assert_eq!(wide.warnings, vec![database_domain::PREVIEW_NOTICE]);
+        drop(wide);
         let after = manager
             .get_session(profile.id)
             .unwrap()

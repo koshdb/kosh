@@ -52,6 +52,16 @@ async fn packaged_sqlite_preserves_filters_and_rolls_back_failed_batch() -> anyh
         )
         .await?;
     assert_eq!(count.grid.get(0, 0), Some(&Value::I64(0)));
+    let large = session.execute("SELECT zeroblob(4194305)", 1).await?;
+    assert_eq!(large.grid.row_count, 0);
+    assert_eq!(large.warnings, vec![database_domain::PREVIEW_NOTICE]);
+    assert!(!large.has_more);
+    let first = session.fetch_table_page(Some("main"), "customers", 0, 5).await?;
+    assert!(first.has_more);
+    assert_eq!(first.total_estimated_rows, None);
+    let last = session.fetch_table_page(Some("main"), "customers", 5, 5).await?;
+    assert!(!last.has_more);
+    assert_eq!(last.total_estimated_rows, Some(8));
     session.close().await?;
     Ok(())
 }

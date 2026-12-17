@@ -536,11 +536,6 @@ impl DatabaseSession for MongoSession {
         };
         let eff_limit = limit.max(1);
         let coll = self.client.database(&db_name).collection::<Document>(table);
-        let total = if filter.is_empty() {
-            coll.estimated_document_count().await.ok()
-        } else {
-            None
-        };
         let mut cursor = coll
             .find(filter)
             .skip(offset as u64)
@@ -561,9 +556,9 @@ impl DatabaseSession for MongoSession {
             Some(TableRef::new(Some(db_name), table)),
         );
         res.page_offset = offset;
-        res.total_estimated_rows = total;
-        res.has_more = fetched_more
-            || total.is_some_and(|t| (offset + res.grid.row_count) < t as usize);
+        res.total_estimated_rows = (!fetched_more && (offset == 0 || res.grid.row_count > 0))
+            .then_some(offset.saturating_add(res.grid.row_count) as u64);
+        res.has_more = fetched_more;
         Ok(res)
     }
 

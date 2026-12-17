@@ -305,6 +305,7 @@ impl DatabaseSession for DuckDbSession {
                 })
                 .collect();
 
+            let mut budget = database_domain::PreviewBudget::default();
             let mut grid = GridData::with_capacity(col_count, max_rows.min(1024));
             let mut has_more = false;
             while let Some(row) = rows.next()? {
@@ -316,7 +317,9 @@ impl DatabaseSession for DuckDbSession {
                 for c in 0..col_count {
                     vals.push(decode_duckdb_value(row.get_ref(c)?));
                 }
-                grid.push_row(vals);
+                if !budget.push(&mut grid, vals) {
+                    break;
+                }
             }
 
             Ok(QueryResult {
@@ -326,9 +329,9 @@ impl DatabaseSession for DuckDbSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: None,
                 page_offset: 0,
-                has_more,
+                has_more: has_more && !budget.full(),
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             })

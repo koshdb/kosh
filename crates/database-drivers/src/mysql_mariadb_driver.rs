@@ -842,12 +842,14 @@ impl MysqlSession {
             })
             .collect();
 
+        let mut budget = database_domain::PreviewBudget::default();
         let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
         let mut has_more = false;
         let col_len = columns.len();
         tokio::time::timeout(
             self.query_timeout,
             res.for_each(|row| {
+                if budget.full() { return; }
                 if grid.row_count >= max_rows {
                     has_more = true;
                     return;
@@ -856,7 +858,7 @@ impl MysqlSession {
                 for (i, &col_ty) in col_types.iter().enumerate() {
                     vals.push(decode_mysql_value(row.as_ref(i), col_ty));
                 }
-                grid.push_row(vals);
+                budget.push(&mut grid, vals);
             }),
         )
         .await
@@ -869,9 +871,9 @@ impl MysqlSession {
             execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
             total_estimated_rows: None,
             page_offset: 0,
-            has_more,
+            has_more: has_more && !budget.full(),
             source_table: None,
-            warnings: Vec::new(),
+            warnings: budget.warnings(),
             messages: Vec::new(),
             explain_plan: None,
         })
