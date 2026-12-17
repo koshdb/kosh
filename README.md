@@ -1,13 +1,13 @@
 # Kosh
 
 [![CI](https://github.com/koshdb/kosh/actions/workflows/ci.yml/badge.svg)](https://github.com/koshdb/kosh/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases/tag/v0.5.4)
+[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases/tag/v0.5.7)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 **Native, GPU-accelerated multi-database IDE** built in **Rust** and **GPUI** — compiled to a single lightweight binary (Metal 3 on macOS, Vulkan 1.3 on Linux, DirectX 12 on Windows) without Electron, Chromium, or JVM overhead.
 
 - **Website & Downloads**: [kosh.cc.cd](https://kosh.cc.cd) · **Registries Directory**: [kosh.cc.cd/download#registries](https://kosh.cc.cd/download#registries)
-- **Latest Release**: [`v0.5.4`](https://github.com/koshdb/kosh/releases/tag/v0.5.4) · [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.4/SHA256SUMS.txt)
+- **Latest Release**: [`v0.5.7`](https://github.com/koshdb/kosh/releases/tag/v0.5.7) · [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.7/SHA256SUMS.txt)
 - **Documentation & Wiki**: [`docs/wiki/Home.md`](docs/wiki/Home.md) · **Discussions**: [GitHub Discussions](https://github.com/koshdb/kosh/discussions)
 - **Contributing & Security**: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md) · **License**: [`LICENSE`](LICENSE) (Apache-2.0)
 
@@ -25,28 +25,28 @@
 
 ---
 
-## Install & Package Registries (`v0.5.4`)
+## Install & Package Registries (`v0.5.7`)
 
-All official binaries and source archives are verified via [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.4/SHA256SUMS.txt) and [`https://kosh.cc.cd/release-manifest.json`](https://kosh.cc.cd/release-manifest.json).
+All official binaries and source archives are verified via [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.7/SHA256SUMS.txt) and [`https://kosh.cc.cd/release-manifest.json`](https://kosh.cc.cd/release-manifest.json).
 
 | Platform | Registry / Channel | Package ID | Status | Install / Build Command | Links |
 | --- | --- | --- | --- | --- | --- |
 | **macOS** | **Homebrew Cask Tap** | `koshdb/tap/kosh` | **Live** | `brew install --cask koshdb/tap/kosh` | [koshdb/homebrew-tap](https://github.com/koshdb/homebrew-tap) · [Casks/kosh.rb](packaging/macos/kosh.rb) |
-| **macOS** | **Universal DMG / PKG / tar.gz** | `Kosh.app` | **Live** | Open `Kosh-0.5.4-universal.dmg` or `Kosh-0.5.4-universal.pkg` | [GitHub Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
+| **macOS** | **Universal DMG / PKG / tar.gz** | `Kosh.app` | **Live** | Open `Kosh-0.5.7-universal.dmg` or `Kosh-0.5.7-universal.pkg` | [GitHub Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.7) |
 | **Windows** | **Scoop Bucket** | `koshdb/kosh` | **Live** | `scoop bucket add koshdb https://github.com/koshdb/scoop-bucket && scoop install kosh` | [koshdb/scoop-bucket](https://github.com/koshdb/scoop-bucket) · [kosh.json](packaging/windows/scoop/kosh.json) |
 | **Windows** | **Chocolatey** | `kosh` | Submitted | `choco install kosh` *(moderation pending)* | [chocolatey.org/packages/kosh](https://community.chocolatey.org/packages/kosh) · [nuspec](packaging/windows/chocolatey/kosh.nuspec) |
 | **Windows** | **Winget (`winget-pkgs`)** | `cd.cc.kosh.Kosh` | PR Open | `winget install cd.cc.kosh.Kosh` *(pending CLA & review)* | [`microsoft/winget-pkgs#508348`](https://github.com/microsoft/winget-pkgs/pull/508348) · [Manifests](packaging/windows/winget/) |
-| **Windows** | **MSI / NSIS / ZIP / MSIX** | `cd.cc.kosh.Kosh` | **Live** | Run `Kosh-0.5.4-x86_64.msi` or `Add-AppxPackage .\Kosh-0.5.4-x86_64.msix` | [MSIX Manifest](packaging/windows/msix/AppxManifest.xml) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
-| **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-amd64.deb && sudo apt install ./Kosh-0.5.4-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
-| **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.4/Kosh-0.5.4-x86_64.rpm && sudo dnf install ./Kosh-0.5.4-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.4) |
+| **Windows** | **MSI / NSIS / ZIP / MSIX** | `cd.cc.kosh.Kosh` | **Live** | Run `Kosh-0.5.7-x86_64.msi` or `Add-AppxPackage .\Kosh-0.5.7-x86_64.msix` | [MSIX Manifest](packaging/windows/msix/AppxManifest.xml) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.7) |
+| **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.7/Kosh-0.5.7-amd64.deb && sudo apt install ./Kosh-0.5.7-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.5.7) |
+| **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.7/Kosh-0.5.7-x86_64.rpm && sudo dnf install ./Kosh-0.5.7-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.7) |
 | **Linux** | **Nix Flake** | `github:koshdb/kosh` | **Live** | `nix run github:koshdb/kosh` | [`flake.nix`](flake.nix) |
-| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Binary Live / PR Open | `chmod +x Kosh-0.5.4-x86_64.AppImage && ./Kosh-0.5.4-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
+| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Binary Live / PR Open | `chmod +x Kosh-0.5.7-x86_64.AppImage && ./Kosh-0.5.7-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
 | **Linux** | **Arch Linux AUR** | `kosh` / `kosh-bin` | Recipe Synced | `cd packaging/linux/arch/kosh-bin && makepkg -si` | [`packaging/linux/arch/`](packaging/linux/arch/) |
 | **Linux** | **Flatpak / Flathub** | `cd.cc.kosh.Kosh` | Offline Verified | `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml` | [`flathub#11653` Archive](https://github.com/flathub/flathub/pull/11653) · [Manifest](packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
 | **Linux** | **Snapcraft** | `kosh` | Recipe Ready | `snapcraft pack` *(from `packaging/linux/snap/`)* | [`snapcraft.yaml`](packaging/linux/snap/snapcraft.yaml) |
 | **All OS** | **Cargo (From Source)** | `desktop-application` | **Live** | `cargo install --git https://github.com/koshdb/kosh desktop-application --locked` | [Cargo.toml](Cargo.toml) |
 
-> **Checksum Verification**: Run `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash .\<file> -Algorithm SHA256` (Windows) and compare against [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.4/SHA256SUMS.txt).
+> **Checksum Verification**: Run `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash .\<file> -Algorithm SHA256` (Windows) and compare against [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.7/SHA256SUMS.txt).
 
 ---
 
@@ -169,7 +169,7 @@ Every git tag `vX.Y.Z` triggers [`.github/workflows/release.yml`](.github/workfl
 - **macOS**: `make bundle-macos-universal` *(outputs Universal `.app`, `.dmg`, `.pkg`, and `.tar.gz` under `dist/macos/`)*
 - **Windows**:
   ```powershell
-  wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.5.4-x86_64.msi
+  wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.5.7-x86_64.msi
   makensis packaging\windows\nsis\installer.nsi
   ```
 - **Linux**:

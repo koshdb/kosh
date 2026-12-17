@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.5)"
+        description: "Release tag to build and publish (e.g. v0.5.7)"
         required: true
-        default: "v0.5.5"
+        default: "v0.5.7"
 
 permissions:
   contents: write
@@ -350,6 +350,8 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
+            - Linux AppImages include XKB libraries for minimal X11 installations.
+            - MySQL and MariaDB keep the selected transport instead of opening a second connection to probe a local socket. Reconnect no longer replays user SQL after a lost connection.
             - Restore tabs and browse cached schemas without opening remote connections. Open a table or run a query to connect.
             - Reuse one session per profile across concurrent requests and schema refreshes. MySQL and MariaDB release browsing sockets after two idle minutes. Custom SQL keeps the session open to preserve state.
             - Share cached grid cells until edited and allocate wide results as rows arrive. Redis and Valkey previews show collection sizes and up to 4 KiB of each string.

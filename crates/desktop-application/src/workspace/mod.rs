@@ -73,7 +73,8 @@ mod state;
 use persistence_helpers::*;
 use state::*;
 
-enum PendingRead {
+enum PendingOperation {
+    Query(Uuid, String, bool),
     Table(Option<String>, String),
     Filter(Uuid, String),
 }
@@ -219,7 +220,7 @@ pub struct KoshWorkspace {
     pub(crate) rss_mb: f64,
     pub(crate) console_save_gen: u64,
     pub(crate) tab_use_seq: u64,
-    pending_reads: HashMap<Uuid, PendingRead>,
+    pending_operations: HashMap<Uuid, PendingOperation>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -1020,7 +1021,7 @@ impl KoshWorkspace {
             rss_mb: read_process_rss_mb(),
             console_save_gen: 0,
             tab_use_seq: 1,
-            pending_reads: HashMap::new(),
+            pending_operations: HashMap::new(),
             _subscriptions: subs,
         };
 

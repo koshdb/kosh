@@ -1603,7 +1603,7 @@ impl KoshWorkspace {
                                                 .label("Reconnect")
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     if let Some(cid) = err_conn_id {
-                                                        this.connect_profile(cid, true, window, cx);
+                                                        this.connect_profile(cid, false, window, cx);
                                                     }
                                                 })),
                                         )

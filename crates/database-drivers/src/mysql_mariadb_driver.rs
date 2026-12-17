@@ -131,7 +131,10 @@ impl MysqlSession {
             opts_builder = opts_builder.ssl_opts(Some(ssl));
         }
 
-        let opts = Opts::from(opts_builder);
+        // mysql_async otherwise opens TCP, reads @@socket, then attempts a
+        // second login on the local machine. Keep the requested transport.
+        // An explicit socket path still goes straight to that socket.
+        let opts = Opts::from(opts_builder.prefer_socket(false));
         let session = Self {
             opts,
             conn_state: Arc::new(Mutex::new(MysqlConnState {
@@ -787,11 +790,18 @@ impl MysqlSession {
                 Ok(res) => return Ok(res),
                 Err(err)
                     if attempt == 0
+                        && !guard.pinned
                         && (is_anyhow_mysql_reconnectable(&err)
                             || (self.active_db.read().is_some()
                                 && err.to_string().contains("1046"))) =>
                 {
                     continue;
+                }
+                Err(err) if is_anyhow_mysql_reconnectable(&err) => {
+                    // A write may have reached the server. Never replay arbitrary SQL.
+                    guard.conn.take();
+                    guard.applied_database = None;
+                    return Err(err.context("MySQL connection lost. Check the result before retrying. Session state was lost."));
                 }
                 Err(err) => return Err(err),
             }
@@ -1013,6 +1023,7 @@ mod tests {
         profile.username = "root".into();
         profile.database = "kosh".into();
         let session = MysqlSession::connect(&profile).await?;
+        assert!(!session.opts.prefer_socket());
         session.fetch_table_page(None, "sample", 0, 1).await?;
         let idle = Duration::from_millis(50);
         MysqlSession::release_idle_browser(&session.conn_state, idle);
