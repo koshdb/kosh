@@ -15,7 +15,7 @@ use database_domain::{
 use crate::session_manager::{DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider};
 
 pub struct RedisValkeySession {
-    conn: Mutex<MultiplexedConnection>,
+    conn: Mutex<Option<MultiplexedConnection>>,
     engine: EngineKind,
     database: String,
     read_only: bool,
@@ -72,7 +72,7 @@ impl RedisValkeySession {
         .context("Redis/Valkey PING timed out")??;
 
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Mutex::new(Some(conn)),
             engine: profile.engine.clone(),
             database: profile.database.clone(),
             read_only: profile.read_only,
@@ -87,22 +87,24 @@ impl DatabaseSession for RedisValkeySession {
     }
 
     async fn ping(&self) -> Result<()> {
-        let mut conn = self.conn.lock().await;
-        let _: String = redis::cmd("PING").query_async(&mut *conn).await?;
+        let mut guard = self.conn.lock().await;
+        let conn = guard.as_mut().context("Redis session disconnected")?;
+        let _: String = redis::cmd("PING").query_async(conn).await?;
         Ok(())
     }
 
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot> {
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard.as_mut().context("Redis session disconnected")?;
         let info_str: String = redis::cmd("INFO")
             .arg("server")
-            .query_async(&mut *conn)
+            .query_async(conn)
             .await
             .unwrap_or_default();
 
         let info_ks: String = redis::cmd("INFO")
             .arg("keyspace")
-            .query_async(&mut *conn)
+            .query_async(conn)
             .await
             .unwrap_or_default();
 
@@ -120,7 +122,7 @@ impl DatabaseSession for RedisValkeySession {
             .arg("*")
             .arg("COUNT")
             .arg(250)
-            .query_async(&mut *conn)
+            .query_async(conn)
             .await
             .unwrap_or((0, Vec::new()));
 
@@ -130,7 +132,7 @@ impl DatabaseSession for RedisValkeySession {
             types_pipe.cmd("TYPE").arg(key);
         }
         let key_types_res: Vec<String> = if typed_count > 0 {
-            types_pipe.query_async(&mut *conn).await.unwrap_or_default()
+            types_pipe.query_async(conn).await.unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -260,8 +262,9 @@ impl DatabaseSession for RedisValkeySession {
             cmd.arg(arg);
         }
 
-        let mut conn = self.conn.lock().await;
-        let reply: RedisValue = cmd.query_async(&mut *conn).await?;
+        let mut guard = self.conn.lock().await;
+        let conn = guard.as_mut().context("Redis session disconnected")?;
+        let reply: RedisValue = cmd.query_async(conn).await?;
         Ok(redis_value_to_result(
             reply,
             max_rows,
@@ -297,14 +300,15 @@ impl DatabaseSession for RedisValkeySession {
             format!("{table}*")
         };
         let started = Instant::now();
-        let mut conn = self.conn.lock().await;
+        let mut guard = self.conn.lock().await;
+        let conn = guard.as_mut().context("Redis session disconnected")?;
         let (_, keys): (u64, Vec<String>) = redis::cmd("SCAN")
             .arg(0)
             .arg("MATCH")
             .arg(&pattern)
             .arg("COUNT")
             .arg(limit.min(500))
-            .query_async(&mut *conn)
+            .query_async(conn)
             .await?;
 
         let columns = vec![
@@ -313,51 +317,40 @@ impl DatabaseSession for RedisValkeySession {
             ColumnMeta::simple("ttl_sec", "INT"),
             ColumnMeta::simple("value", "TEXT"),
         ];
+        let keys: Vec<_> = keys.into_iter().take(limit.min(500)).collect();
         let mut grid = GridData::with_capacity(4, keys.len());
-        for key in keys.into_iter().take(limit) {
-            let ktype: String = redis::cmd("TYPE")
-                .arg(&key)
-                .query_async(&mut *conn)
-                .await
-                .unwrap_or_else(|_| "unknown".into());
-            let ttl: i64 = redis::cmd("TTL")
-                .arg(&key)
-                .query_async(&mut *conn)
-                .await
-                .unwrap_or(-1);
-            let preview: String = match ktype.as_str() {
-                "string" => redis::cmd("GET")
-                    .arg(&key)
-                    .query_async::<Option<String>>(&mut *conn)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-                "hash" => {
-                    let entries: BTreeMap<String, String> = redis::cmd("HGETALL")
-                        .arg(&key)
-                        .query_async(&mut *conn)
-                        .await
-                        .unwrap_or_default();
-                    serde_json::to_string(&entries).unwrap_or_default()
+        let mut metadata = redis::pipe();
+        for key in &keys {
+            metadata.cmd("TYPE").arg(key).cmd("TTL").arg(key);
+        }
+        let types: Vec<(String, i64)> = if keys.is_empty() {
+            Vec::new()
+        } else {
+            metadata.query_async(conn).await?
+        };
+        for (key, (ktype, ttl)) in keys.into_iter().zip(types) {
+            // Never download entire collections or large values to paint a preview.
+            let preview = match ktype.as_str() {
+                "string" => {
+                    let bytes: Vec<u8> = redis::cmd("GETRANGE").arg(&key).arg(0).arg(4096)
+                        .query_async(conn).await.unwrap_or_default();
+                    let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
+                    if bytes.len() > 4096 {
+                        text.push('…');
+                    }
+                    text
                 }
-                "list" => {
-                    let items: Vec<String> = redis::cmd("LRANGE")
-                        .arg(&key)
-                        .arg(0)
-                        .arg(50)
-                        .query_async(&mut *conn)
-                        .await
-                        .unwrap_or_default();
-                    serde_json::to_string(&items).unwrap_or_default()
-                }
-                "set" => {
-                    let items: Vec<String> = redis::cmd("SMEMBERS")
-                        .arg(&key)
-                        .query_async(&mut *conn)
-                        .await
-                        .unwrap_or_default();
-                    serde_json::to_string(&items).unwrap_or_default()
+                "hash" | "list" | "set" | "zset" => {
+                    let command = match ktype.as_str() {
+                        "hash" => "HLEN",
+                        "list" => "LLEN",
+                        "set" => "SCARD",
+                        _ => "ZCARD",
+                    };
+                    match redis::cmd(command).arg(&key).query_async::<u64>(conn).await {
+                        Ok(n) => format!("<{ktype}: {n} items>"),
+                        Err(_) => format!("<{ktype}>"),
+                    }
                 }
                 _ => format!("<{ktype}>"),
             };
@@ -408,6 +401,7 @@ impl DatabaseSession for RedisValkeySession {
     }
 
     async fn close(&self) -> Result<()> {
+        self.conn.lock().await.take();
         Ok(())
     }
 }

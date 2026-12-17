@@ -43,13 +43,19 @@ impl Value {
     }
 
     pub fn display_inline(&self, max_chars: usize) -> String {
-        let full = self.display_full();
-        if full.chars().count() <= max_chars {
-            full
-        } else {
-            let truncated: String = full.chars().take(max_chars.saturating_sub(1)).collect();
-            format!("{truncated}…")
+        use std::borrow::Cow;
+        let text: Cow<'_, str> = match self {
+            Value::Text(s) | Value::Decimal(s) | Value::DateTime(s) => Cow::Borrowed(s),
+            Value::Json(s) => Cow::Borrowed(s),
+            _ => Cow::Owned(self.display_full()),
+        };
+        let mut chars = text.char_indices();
+        if let Some((end, _)) = chars.nth(max_chars.saturating_sub(1))
+            && (max_chars == 0 || chars.next().is_some())
+        {
+            return format!("{}…", &text[..end]);
         }
+        text.into_owned()
     }
 
     pub fn display_full(&self) -> String {

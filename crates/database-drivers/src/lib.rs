@@ -33,6 +33,21 @@ mod tests {
     use database_domain::{ConnectionProfile, EngineKind};
 
     #[tokio::test]
+    async fn cancelled_catalog_cannot_replace_a_new_session() {
+        let manager = std::sync::Arc::new(ConnectionManager::new().unwrap());
+        let profile = ConnectionProfile::new("local", EngineKind::Sqlite);
+        let pending = manager.load_catalog(profile.clone(), None);
+        manager.disconnect(profile.id).await.unwrap();
+        let current = manager.connect(&profile).await.unwrap();
+        assert!(pending.await.is_err());
+        manager.load_catalog(profile.clone(), None).await.unwrap();
+        let again = manager.get_session(profile.id).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&current, &again));
+        manager.close_all().await;
+        assert_eq!(manager.active_connection_count(), 0);
+    }
+
+    #[tokio::test]
     async fn sqlite_sample_playground_connects_introspects_and_queries() {
         let mut profile = ConnectionProfile::new("Playground SQLite", EngineKind::Sqlite);
         profile

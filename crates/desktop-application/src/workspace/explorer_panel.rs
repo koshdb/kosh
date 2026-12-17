@@ -1638,7 +1638,7 @@ impl KoshWorkspace {
         let row_h = scaled_px(24.0, &self.prefs);
         let is_hidden_prof = prof.hidden;
         let is_connected = self.manager.is_connected(cid);
-        let is_connecting = self.connecting_ids.contains(&cid);
+        let is_connecting = self.connecting_ids.contains_key(&cid);
         let is_active = self.active_connection_id == Some(cid);
         let is_hovered_row = self.hovered_connection_id == Some(cid);
         let conn_key = format!("conn:{cid}");
@@ -1711,7 +1711,7 @@ impl KoshWorkspace {
             .on_click(cx.listener(move |this, _, window, cx| {
                 window.focus(&conn_fh_click);
                 this.ensure_catalog_loaded(cid);
-                if this.manager.is_connected(cid) {
+                if this.manager.is_connected(cid) || this.catalogs.contains_key(&cid) {
                     this.active_connection_id = Some(cid);
                     if !this.expanded_nodes.insert(conn_key.clone()) {
                         this.expanded_nodes.remove(&conn_key);

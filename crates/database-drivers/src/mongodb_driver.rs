@@ -597,6 +597,7 @@ impl DatabaseSession for MongoSession {
     }
 
     async fn close(&self) -> Result<()> {
+        self.client.clone().shutdown().await;
         Ok(())
     }
 }

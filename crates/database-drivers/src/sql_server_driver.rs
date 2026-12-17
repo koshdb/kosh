@@ -21,6 +21,7 @@ use crate::session_manager::{
 };
 
 struct MssqlConnHolder {
+    closed: bool,
     client: Option<Client<Compat<TcpStream>>>,
     applied_database: Option<String>,
 }
@@ -73,6 +74,7 @@ impl MssqlSession {
         Ok(Self {
             profile: profile.clone(),
             conn: Mutex::new(MssqlConnHolder {
+                closed: false,
                 client: Some(client),
                 applied_database: initial_db.clone(),
             }),
@@ -136,6 +138,7 @@ impl MssqlSession {
         holder: &'a mut MssqlConnHolder,
     ) -> Result<&'a mut Client<Compat<TcpStream>>> {
         let desired_db = self.active_db.read().clone();
+        anyhow::ensure!(!holder.closed, "SQL Server session disconnected");
         if holder.client.is_none() {
             let client = Self::open_raw_client(&self.profile, desired_db.as_deref()).await?;
             holder.applied_database = desired_db;
@@ -477,6 +480,7 @@ impl DatabaseSession for MssqlSession {
 
     async fn close(&self) -> Result<()> {
         let mut guard = self.conn.lock().await;
+        guard.closed = true;
         guard.applied_database = None;
         guard.client.take();
         Ok(())

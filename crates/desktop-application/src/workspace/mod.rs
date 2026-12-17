@@ -73,6 +73,11 @@ mod state;
 use persistence_helpers::*;
 use state::*;
 
+enum PendingRead {
+    Table(Option<String>, String),
+    Filter(Uuid, String),
+}
+
 pub struct KoshWorkspace {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) manager: Arc<ConnectionManager>,
@@ -94,7 +99,7 @@ pub struct KoshWorkspace {
     pub(crate) table_cache: HashMap<(Uuid, Option<String>, String), CachedTablePage>,
     pub(crate) loading_tabs: HashSet<Uuid>,
     pub(crate) paging_tabs: HashSet<Uuid>,
-    pub(crate) connecting_ids: HashSet<Uuid>,
+    pub(crate) connecting_ids: HashMap<Uuid, Uuid>,
     pub(crate) expanded_nodes: HashSet<String>,
     pub(crate) explorer_filter: Entity<InputState>,
     pub(crate) explorer_scroll: UniformListScrollHandle,
@@ -214,7 +219,7 @@ pub struct KoshWorkspace {
     pub(crate) rss_mb: f64,
     pub(crate) console_save_gen: u64,
     pub(crate) tab_use_seq: u64,
-    pub(crate) pending_where_on_connect: Option<(Uuid, Uuid, String)>,
+    pending_reads: HashMap<Uuid, PendingRead>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -301,8 +306,10 @@ impl KoshWorkspace {
         }));
         let completion_provider = Rc::new(KoshCompletionProvider::new(completion_snapshot.clone()));
 
+        let saved_session = load_console_session(extensions.config_dir());
+        let first_launch = saved_session.is_none();
         let (restored_tabs, restored_active_idx) =
-            if let Some(session) = load_console_session(extensions.config_dir()) {
+            if let Some(session) = saved_session {
                 let target_idx = session.active_idx.min(session.tabs.len().saturating_sub(1));
                 let built: Vec<QueryTab> = session
                     .tabs
@@ -903,7 +910,7 @@ impl KoshWorkspace {
             table_cache: HashMap::new(),
             loading_tabs: HashSet::new(),
             paging_tabs: HashSet::new(),
-            connecting_ids: HashSet::new(),
+            connecting_ids: HashMap::new(),
             expanded_nodes: HashSet::new(),
             explorer_filter,
             explorer_scroll: UniformListScrollHandle::new(),
@@ -1009,26 +1016,23 @@ impl KoshWorkspace {
             color_picker: None,
             previous_focus: None,
             history: load_history(extensions.config_dir(), max_history_limit),
-            status_notice: "Connecting to Kosh Sample SQLite...".to_string(),
+            status_notice: "Ready · Connect or run a query to start".to_string(),
             rss_mb: read_process_rss_mb(),
             console_save_gen: 0,
             tab_use_seq: 1,
-            pending_where_on_connect: None,
+            pending_reads: HashMap::new(),
             _subscriptions: subs,
         };
 
         ws.expanded_nodes.insert("exp:saved-queries".to_string());
-        if let Some(id) = initial_conn_id {
-            ws.expanded_nodes.insert(format!("conn:{id}"));
-            if ws.prefs.explorer_detailed {
-                ws.expand_default_detailed_nodes(id);
-            }
-            let is_sample_sqlite = ws
-                .profiles
-                .iter()
-                .find(|p| p.id == id)
-                .is_some_and(|p| p.engine == EngineKind::Sqlite && p.name.contains("Sample"));
-            ws.connect_profile(id, is_sample_sqlite, window, cx);
+        ws.sync_completion_context();
+        // Never run restored SQL or open a remote connection on startup.
+        if first_launch
+            && let Some(profile) = ws.profiles.iter().find(|p| Some(p.id) == initial_conn_id)
+            && profile.engine == EngineKind::Sqlite
+            && profile.options.get("seed_sample").is_some_and(|v| v == "true")
+        {
+            ws.connect_profile(profile.id, true, window, cx);
         }
 
         if auto_check_on_launch {

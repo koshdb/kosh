@@ -113,6 +113,7 @@ pub(crate) struct CellInspectorState {
 pub(crate) struct CachedTablePage {
     pub(crate) result: QueryResult,
     pub(crate) fks: Vec<ForeignKeyInfo>,
+    pub(crate) bytes: usize,
     pub(crate) cached_at: std::time::Instant,
 }
 

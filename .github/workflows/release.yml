@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.4)"
+        description: "Release tag to build and publish (e.g. v0.5.5)"
         required: true
-        default: "v0.5.4"
+        default: "v0.5.5"
 
 permissions:
   contents: write
@@ -350,15 +350,16 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - **Ubuntu 22.04 LTS Baseline (`glibc 2.35+`)**: Linux `.AppImage`, `.deb`, `.rpm`, and standalone tarballs are compiled on `ubuntu-22.04` / `ubuntu-22.04-arm` so they run across Ubuntu 22.04+, Debian 12+, Fedora, Arch, and enterprise distros.
-            - **Flathub & AppStream 1.0 Ready**: Full `<developer>`, OARS `1.1` content rating, brand colors, live high-resolution UI screenshots, offline `cargo-sources.json` Rust vendor manifest, and Freedesktop `25.08` runtime validation.
-            - **Windows MSIX, Chocolatey, Winget & Scoop**: Automated Windows SDK `makeappx.exe` `.msix` packages for Microsoft Store / sideloading, multi-file Winget `1.10.0` manifests with extracted MSI `ProductCode` GUIDs, Chocolatey `.nupkg` packaging, and custom Scoop bucket + Homebrew Tap sync.
+            - Restore tabs and browse cached schemas without opening remote connections. Open a table or run a query to connect.
+            - Reuse one session per profile across concurrent requests and schema refreshes. MySQL and MariaDB release browsing sockets after two idle minutes. Custom SQL keeps the session open to preserve state.
+            - Share cached grid cells until edited and allocate wide results as rows arrive. Redis and Valkey previews show collection sizes and up to 4 KiB of each string.
+            - Disconnect in the background and prevent late connection results from reopening a disconnected profile.
 
             ### Package Managers & Downloads
             | Channel / Platform | Install Command / Package |
             | --- | --- |
             | **macOS (Homebrew Tap)** | `brew install --cask koshdb/tap/kosh` (`.dmg`, `.pkg`, `.tar.gz`) |
-            | **Windows (Winget / Scoop / Choco)** | `winget install cd.cc.kosh.Kosh` · `scoop install kosh` · `choco install kosh` (`.msi`, `.msix`, `-setup.exe`, `.zip`) |
+            | **Windows (Scoop / Choco)** | `scoop install kosh` · `choco install kosh` (`.msi`, `.msix`, `-setup.exe`, `.zip`) |
             | **Linux (Flatpak / AppImage / DEB / RPM / AUR / Nix)** | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `cd.cc.kosh.Kosh.yml`, `PKGBUILD` |
 
             Documentation & Guides: [`docs/wiki/Home.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · Security Policy: [`SECURITY.md`](https://github.com/koshdb/kosh/blob/main/SECURITY.md)
@@ -421,6 +422,7 @@ jobs:
               git commit -m "chore(cask): update kosh to v${KOSH_VERSION}"
               git push origin HEAD
             fi
+            cd "$GITHUB_WORKSPACE"
           fi
 
           if gh repo view koshdb/scoop-bucket >/dev/null 2>&1; then

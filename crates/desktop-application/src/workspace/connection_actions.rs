@@ -1,5 +1,4 @@
 use gpui::{Context, Window};
-use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::crash_diagnostics::{
@@ -60,7 +59,7 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.connecting_ids.contains(&profile_id) {
+        if self.connecting_ids.contains_key(&profile_id) {
             return;
         }
         let Some(mut profile) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
@@ -70,7 +69,9 @@ impl KoshWorkspace {
             profile.query_timeout_secs = self.prefs.query_timeout_secs.max(5);
         }
         self.active_connection_id = Some(profile_id);
-        self.connecting_ids.insert(profile_id);
+        let attempt = Uuid::new_v4();
+        self.connecting_ids.insert(profile_id, attempt);
+        let run_tab = run_active_tab_after.then(|| self.tabs.get(self.active_tab_idx).map(|t| t.id)).flatten();
         self.expanded_nodes.insert(format!("conn:{profile_id}"));
         self.status_notice = format!("Connecting to {}...", profile.name);
         set_diag_active_engine(Some(profile.engine.display_name()));
@@ -78,25 +79,30 @@ impl KoshWorkspace {
         cx.notify();
 
         let manager = self.manager.clone();
+        let cached = if run_active_tab_after || self.pending_reads.contains_key(&profile_id) {
+            self.catalogs.get(&profile_id).cloned()
+        } else {
+            None
+        };
+        let refresh = cached.is_none();
+        let catalog = manager.load_catalog(profile.clone(), cached);
         cx.spawn_in(window, async move |this, cx| {
-            let mgr = manager.clone();
-            let prof = profile.clone();
-            let outcome = run_on_tokio(manager.runtime(), async move {
-                let session = mgr.connect(&prof).await?;
-                let catalog = session.introspect_catalog().await?;
-                Ok::<_, anyhow::Error>(catalog)
-            })
-            .await;
-
+            let outcome = run_on_tokio(manager.runtime(), catalog).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.connecting_ids.get(&profile_id) != Some(&attempt) {
+                    return;
+                }
                 this.connecting_ids.remove(&profile_id);
+                let pending = this.pending_reads.remove(&profile_id);
                 match outcome {
                     Ok(catalog) => {
                         let summary_product = catalog.server_product.clone();
                         let summary_version = catalog.server_version.clone();
-                        let arc_cat = Arc::new(catalog);
-                        this.catalogs.insert(profile_id, arc_cat.clone());
-                        save_single_cached_catalog(this.extensions.config_dir(), profile_id, &arc_cat);
+                        let arc_cat = catalog;
+                        if refresh {
+                            this.catalogs.insert(profile_id, arc_cat.clone());
+                            save_single_cached_catalog(this.extensions.config_dir(), profile_id, &arc_cat);
+                        }
                         this.prune_idle_catalogs();
                         if let Some(db) = arc_cat.databases.first() {
                             this.expanded_nodes.insert(format!("db:{profile_id}:{}", db.name));
@@ -123,13 +129,21 @@ impl KoshWorkspace {
                             window,
                             cx,
                         );
-                        if run_active_tab_after {
-                            this.run_active_query(window, cx);
-                        } else if let Some((pending_tab_id, pending_cid, pending_clause)) =
-                            this.pending_where_on_connect.take()
-                            && pending_cid == profile_id
+                        if let Some(tab_id) = run_tab
+                            && this.tabs.get(this.active_tab_idx).is_some_and(|t| t.id == tab_id && t.connection_id.or(this.active_connection_id) == Some(profile_id))
                         {
-                            this.apply_table_where_filter(pending_tab_id, pending_clause, window, cx);
+                            this.run_active_query(window, cx);
+                        } else if let Some(read) = pending {
+                            match read {
+                                super::PendingRead::Filter(tab, clause) => {
+                                    this.apply_table_where_filter(tab, clause, window, cx);
+                                }
+                                super::PendingRead::Table(schema, name) => {
+                                    if let Some(table) = arc_cat.find_table(schema.as_deref(), &name) {
+                                        this.open_table_data(profile_id, table, window, cx);
+                                    }
+                                }
+                            }
                         }
                     }
                     Err(err) => {
@@ -245,6 +259,20 @@ impl KoshWorkspace {
             || self.destructive_sql_modal.is_some()
     }
 
+    pub(super) fn disconnect_profile(&mut self, id: Uuid) {
+        self.connecting_ids.remove(&id);
+        self.table_cache.retain(|(cid, _, _), _| *cid != id);
+        self.pending_reads.remove(&id);
+        let close = self.manager.disconnect(id);
+        self.manager.runtime().spawn(async move {
+            if let Err(err) = close.await {
+                tracing::warn!("Error closing database session: {err}");
+            }
+        });
+        self.catalogs.remove(&id);
+        self.sync_completion_context();
+    }
+
     pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(m) = self.connection_modal.take() {
             let is_edit = m.editing_profile_id.is_some();
@@ -252,12 +280,7 @@ impl KoshWorkspace {
             let id = profile.id;
             if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == id) {
                 *existing = profile;
-                let mgr = self.manager.clone();
-                let mgr_async = mgr.clone();
-                mgr.block_on(async move {
-                    let _ = mgr_async.disconnect(id).await;
-                });
-                self.catalogs.remove(&id);
+                self.disconnect_profile(id);
                 remove_single_cached_catalog(self.extensions.config_dir(), id);
             } else {
                 self.profiles.push(profile);
@@ -343,13 +366,7 @@ impl KoshWorkspace {
             return;
         };
         let removed = self.profiles.remove(idx);
-        let mgr = self.manager.clone();
-        let mgr_async = mgr.clone();
-        mgr.block_on(async move {
-            let _ = mgr_async.disconnect(profile_id).await;
-        });
-        self.connecting_ids.remove(&profile_id);
-        self.catalogs.remove(&profile_id);
+        self.disconnect_profile(profile_id);
         self.expanded_nodes.remove(&format!("conn:{profile_id}"));
         remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
         save_profiles(self.extensions.config_dir(), &self.profiles);

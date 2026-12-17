@@ -103,10 +103,12 @@ pub trait DatabaseSession: Send + Sync {
     async fn close(&self) -> Result<()>;
 }
 
+type SessionSlot = Arc<tokio::sync::OnceCell<Arc<dyn DatabaseSession>>>;
+
 /// Manages active database sessions, external driver manifests, and the shared Tokio runtime.
 pub struct ConnectionManager {
     runtime: Option<Runtime>,
-    sessions: RwLock<HashMap<Uuid, Arc<dyn DatabaseSession>>>,
+    sessions: RwLock<HashMap<Uuid, SessionSlot>>,
     external_drivers: RwLock<HashMap<String, DriverManifest>>,
 }
 
@@ -151,22 +153,69 @@ impl ConnectionManager {
     }
 
     pub fn get_session(&self, id: Uuid) -> Option<Arc<dyn DatabaseSession>> {
-        self.sessions.read().get(&id).cloned()
+        self.sessions.read().get(&id)?.get().cloned()
     }
 
     pub fn is_connected(&self, id: Uuid) -> bool {
-        self.sessions.read().contains_key(&id)
+        self.sessions.read().get(&id).is_some_and(|s| s.initialized())
     }
 
-    pub async fn connect(&self, profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
-        ensure_tls_crypto_provider();
-        // Close any existing session for this profile before opening a replacement so
-        // remote servers never accumulate leaked idle sockets/pools on reconnect.
-        let prev = self.sessions.write().remove(&profile.id);
-        if let Some(old_session) = prev {
-            let _ = tokio::time::timeout(Duration::from_secs(3), old_session.close()).await;
-        }
+    fn reserve(&self, id: Uuid) -> SessionSlot {
+        self.sessions.write().entry(id).or_default().clone()
+    }
 
+    /// Reuse a profile until explicit disconnect. Profile edits must disconnect first.
+    pub async fn connect(&self, profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
+        let slot = self.reserve(profile.id);
+        let session = slot.get_or_try_init(|| self.open_session(profile)).await?;
+        self.check_current(profile.id, &slot)?;
+        Ok(session.clone())
+    }
+
+    fn check_current(&self, id: Uuid, slot: &SessionSlot) -> Result<()> {
+        if !self.sessions.read().get(&id).is_some_and(|s| Arc::ptr_eq(s, slot)) {
+            bail!("Connection cancelled");
+        }
+        Ok(())
+    }
+
+    /// Reserve synchronously so a disconnect can invalidate even a queued UI task.
+    /// Publish new sessions only after successful introspection.
+    pub fn load_catalog(
+        self: &Arc<Self>,
+        profile: ConnectionProfile,
+        cached: Option<Arc<CatalogSnapshot>>,
+    ) -> impl std::future::Future<Output = Result<Arc<CatalogSnapshot>>> + Send + 'static {
+        let slot = self.reserve(profile.id);
+        let manager = self.clone();
+        async move {
+            let mut initial = cached;
+            let session = slot.get_or_try_init(|| async {
+                manager.check_current(profile.id, &slot)?;
+                let session = manager.open_session(&profile).await?;
+                manager.check_current(profile.id, &slot)?;
+                if initial.is_some() {
+                    return Ok(session);
+                }
+                match session.introspect_catalog().await {
+                    Ok(cat) => initial = Some(Arc::new(cat)),
+                    Err(err) => {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
+                        return Err(err);
+                    }
+                }
+                Ok(session)
+            }).await?;
+            manager.check_current(profile.id, &slot)?;
+            match initial {
+                Some(cat) => Ok(cat),
+                None => session.introspect_catalog().await.map(Arc::new),
+            }
+        }
+    }
+
+    async fn open_session(&self, profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
+        ensure_tls_crypto_provider();
         let fut = async {
             let session: Arc<dyn DatabaseSession> = match &profile.engine {
                 #[cfg(feature = "driver-sqlite")]
@@ -249,32 +298,29 @@ impl ConnectionManager {
             }
         };
 
-        self.sessions.write().insert(profile.id, session.clone());
         Ok(session)
     }
 
-    pub async fn disconnect(&self, id: Uuid) -> Result<()> {
+    pub fn disconnect(&self, id: Uuid) -> impl std::future::Future<Output = Result<()>> + Send + 'static {
         let removed = self.sessions.write().remove(&id);
-        if let Some(session) = removed {
-            session.close().await?;
+        async move {
+            if let Some(slot) = removed
+                && let Some(session) = slot.get()
+            {
+                session.close().await?;
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     pub fn active_connection_count(&self) -> usize {
-        self.sessions.read().len()
+        self.sessions.read().values().filter(|s| s.initialized()).count()
     }
 
-    /// Gracefully disconnects all open database sessions (called on app quit so remote servers
-    /// never retain orphaned sleeping connections toward `max_connections` limits).
     pub async fn close_all(&self) {
-        let drained: Vec<Arc<dyn DatabaseSession>> = {
-            let mut guard = self.sessions.write();
-            guard.drain().map(|(_, s)| s).collect()
-        };
-        for session in drained {
-            let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
-        }
+        let slots: Vec<_> = self.sessions.write().drain().map(|(_, s)| s).collect();
+        let closes = slots.iter().filter_map(|s| s.get()).map(|s| s.close());
+        let _ = tokio::time::timeout(Duration::from_secs(2), futures::future::join_all(closes)).await;
     }
 
     pub fn block_on<F: std::future::Future>(&self, fut: F) -> F::Output {

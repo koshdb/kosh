@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::engine::EngineKind;
 use crate::value::Value;
@@ -57,7 +58,7 @@ impl ColumnMeta {
 pub struct GridData {
     pub col_count: usize,
     pub row_count: usize,
-    pub cells: Vec<Value>,
+    pub cells: Arc<Vec<Value>>,
 }
 
 impl GridData {
@@ -65,7 +66,7 @@ impl GridData {
         Self {
             col_count,
             row_count: 0,
-            cells: Vec::new(),
+            cells: Arc::default(),
         }
     }
 
@@ -73,7 +74,8 @@ impl GridData {
         Self {
             col_count,
             row_count: 0,
-            cells: Vec::with_capacity(col_count.saturating_mul(row_capacity)),
+            // A wide query may return only one row. Grow with actual data.
+            cells: Arc::new(Vec::with_capacity(col_count.saturating_mul(row_capacity).min(4096))),
         }
     }
 
@@ -82,7 +84,7 @@ impl GridData {
             self.col_count = row.len();
         }
         row.resize(self.col_count, Value::Null);
-        self.cells.extend(row);
+        Arc::make_mut(&mut self.cells).extend(row);
         self.row_count += 1;
     }
 
@@ -98,7 +100,7 @@ impl GridData {
     #[inline]
     pub fn get_mut(&mut self, row: usize, col: usize) -> Option<&mut Value> {
         if row < self.row_count && col < self.col_count {
-            self.cells.get_mut(row * self.col_count + col)
+            Arc::make_mut(&mut self.cells).get_mut(row * self.col_count + col)
         } else {
             None
         }
@@ -290,5 +292,30 @@ fn push_csv_field(out: &mut String, field: &str) {
         out.push('"');
     } else {
         out.push_str(field);
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::*;
+
+    #[test]
+    fn cached_rows_share_storage_until_edited() {
+        let mut grid = GridData::with_capacity(1000, 1024);
+        assert!(grid.cells.capacity() <= 4096);
+        grid.push_row(vec![Value::I64(1)]);
+        let snapshot = grid.clone();
+        assert!(Arc::ptr_eq(&snapshot.cells, &grid.cells));
+        *grid.get_mut(0, 0).unwrap() = Value::I64(2);
+        assert_eq!(snapshot.get(0, 0), Some(&Value::I64(1)));
+        assert_eq!(grid.get(0, 0), Some(&Value::I64(2)));
+    }
+
+    #[test]
+    fn previews_respect_unicode_boundaries() {
+        let value = Value::Json("你好abc".into());
+        assert_eq!(value.display_inline(3), "你好…");
+        assert_eq!(value.display_inline(5), "你好abc");
+        assert_eq!(value.display_inline(0), "…");
     }
 }

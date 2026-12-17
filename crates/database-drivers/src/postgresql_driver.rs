@@ -167,9 +167,8 @@ impl PostgresSession {
 
     async fn ensure_client(&self) -> Result<Arc<Client>> {
         let mut guard = self.client_slot.lock().await;
-        if let Some(existing) = guard.as_ref()
-            && !existing.is_closed()
-        {
+        let existing = guard.as_ref().context("PostgreSQL session disconnected")?;
+        if !existing.is_closed() {
             return Ok(existing.clone());
         }
         let schema = self.active_schema.read().clone();
@@ -180,16 +179,6 @@ impl PostgresSession {
         Ok(arc)
     }
 
-    async fn reconnect_client(&self) -> Result<Arc<Client>> {
-        let mut guard = self.client_slot.lock().await;
-        guard.take();
-        let schema = self.active_schema.read().clone();
-        let (client, _) =
-            Self::open_raw_client(&self.profile, self.query_timeout, schema.as_deref()).await?;
-        let arc = Arc::new(client);
-        *guard = Some(arc.clone());
-        Ok(arc)
-    }
 }
 
 fn pg_fk_action_label(code: &str) -> Option<String> {
@@ -237,7 +226,7 @@ impl DatabaseSession for PostgresSession {
         let client = self.ensure_client().await?;
         if let Err(err) = client.simple_query("SELECT 1").await {
             if err.is_closed() {
-                let fresh = self.reconnect_client().await?;
+                let fresh = self.ensure_client().await?;
                 fresh.simple_query("SELECT 1").await?;
                 return Ok(());
             }
@@ -959,14 +948,8 @@ impl DatabaseSession for PostgresSession {
         }
         let client = self.ensure_client().await?;
         let batch = format!("BEGIN;\n{}\nCOMMIT;", statements.join("\n"));
-        if let Err(err) = client.batch_execute(&batch).await {
-            if err.is_closed() {
-                let fresh = self.reconnect_client().await?;
-                fresh.batch_execute(&batch).await?;
-            } else {
-                return Err(err.into());
-            }
-        }
+        // The server may have committed before the connection was lost.
+        client.batch_execute(&batch).await?;
         Ok(statements.len() as u64)
     }
 
@@ -981,21 +964,13 @@ impl PostgresSession {
     async fn execute_single_with_retry(&self, sql: &str, max_rows: usize) -> Result<QueryResult> {
         for attempt in 0..2 {
             let started = Instant::now();
-            let client = if attempt == 0 {
-                self.ensure_client().await?
-            } else {
-                self.reconnect_client().await?
-            };
+            let client = self.ensure_client().await?;
 
             let stmt = match tokio::time::timeout(self.query_timeout, client.prepare(sql)).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(err)) if attempt == 0 && err.is_closed() => continue,
                 Ok(Err(err)) => return Err(err.into()),
                 Err(_) => {
-                    self.client_slot.lock().await.take();
-                    if attempt == 0 {
-                        continue;
-                    }
                     anyhow::bail!("PostgreSQL query prepare timed out");
                 }
             };
@@ -1008,10 +983,8 @@ impl PostgresSession {
                 .await
                 {
                     Ok(Ok(a)) => a,
-                    Ok(Err(err)) if attempt == 0 && err.is_closed() => continue,
                     Ok(Err(err)) => return Err(err.into()),
                     Err(_) => {
-                        self.client_slot.lock().await.take();
                         anyhow::bail!("PostgreSQL statement timed out");
                     }
                 };
@@ -1036,10 +1009,8 @@ impl PostgresSession {
             .await
             {
                 Ok(Ok(s)) => s,
-                Ok(Err(err)) if attempt == 0 && err.is_closed() => continue,
                 Ok(Err(err)) => return Err(err.into()),
                 Err(_) => {
-                    self.client_slot.lock().await.take();
                     anyhow::bail!("PostgreSQL query execution timed out");
                 }
             };
@@ -1051,7 +1022,6 @@ impl PostgresSession {
                 let next_res = match tokio::time::timeout(self.query_timeout, stream.next()).await {
                     Ok(item) => item,
                     Err(_) => {
-                        self.client_slot.lock().await.take();
                         anyhow::bail!("PostgreSQL result stream timed out");
                     }
                 };

@@ -695,7 +695,8 @@ impl DataGridView {
             if self.result.grid.col_count == 0 {
                 self.result.grid.col_count = next_page.grid.col_count;
             }
-            self.result.grid.cells.extend(next_page.grid.cells);
+            std::sync::Arc::make_mut(&mut self.result.grid.cells)
+                .extend(std::sync::Arc::unwrap_or_clone(next_page.grid.cells));
             self.result.grid.row_count += next_page.grid.row_count;
             self.result.has_more = next_page.has_more;
             self.result.page_offset = next_page.page_offset;

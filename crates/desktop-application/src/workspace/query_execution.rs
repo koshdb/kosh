@@ -570,7 +570,7 @@ impl KoshWorkspace {
     }
 
     pub(super) fn prune_idle_tabs(&mut self, cx: &mut App) {
-        const MAX_HYDRATED_BG_TABS: usize = 4;
+        const MAX_HYDRATED_BG_TABS: usize = 2;
         let mut hydrated_bg: Vec<(usize, u64)> = self
             .tabs
             .iter()
@@ -1504,54 +1504,21 @@ impl KoshWorkspace {
     ) {
         let schema = table.schema.clone();
         let tname = table.name.clone();
+        if let Some(ix) = self.find_table_tab_ix(conn_id, &schema, &tname)
+            && (self.loading_tabs.contains(&self.tabs[ix].id)
+                || self.paging_tabs.contains(&self.tabs[ix].id)
+                || self.tabs[ix].grid.as_ref().is_some_and(|g| g.read(cx).staged_change_count() > 0))
+        {
+            self.activate_console_tab(ix, true, window, cx);
+            return;
+        }
         let fks = table.foreign_keys.clone();
         let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
         let cache_key = (conn_id, schema.clone(), tname.clone());
         let cached = self.table_cache.remove(&cache_key);
 
         let Some(session) = self.manager.get_session(conn_id) else {
-            if let Some(entry) = cached {
-                let eng = self
-                    .profiles
-                    .iter()
-                    .find(|p| p.id == conn_id)
-                    .map(|p| p.engine.clone())
-                    .unwrap_or(EngineKind::Sqlite);
-                self.status_notice = format!("Showing cached {tname} while connecting...");
-                let target_ix = if let Some(ix) = self.find_table_tab_ix(conn_id, &schema, &tname) {
-                    ix
-                } else {
-                    let mut tab = Self::build_tab(
-                        format!("{} ({})", tname, eng.short_badge()),
-                        Some(conn_id),
-                        eng.clone(),
-                        "",
-                        &self.theme,
-                        &self.prefs,
-                        &self.completion_provider,
-                        window,
-                        cx,
-                    );
-                    tab.table_context = Some(cache_key);
-                    self.tabs.push(tab);
-                    self.tabs.len() - 1
-                };
-                self.tabs[target_ix].minimized = false;
-                self.ensure_tab_hydrated(target_ix, window, cx);
-                let ctx_lbl = self.format_context_label(
-                    Some(conn_id),
-                    self.tabs[target_ix].database_name.as_deref(),
-                    Some((&schema, tname.as_str())),
-                );
-                if let Some(grid) = &self.tabs[target_ix].grid {
-                    grid.update(cx, |g, cx| {
-                        g.set_context_label(ctx_lbl, cx);
-                        g.set_result_with_fks(eng, entry.result, entry.fks, cx);
-                    });
-                }
-                self.activate_console_tab(target_ix, true, window, cx);
-                self.reveal_grid_if_allowed(window, cx);
-            }
+            self.pending_reads.insert(conn_id, super::PendingRead::Table(schema, tname));
             self.connect_profile(conn_id, false, window, cx);
             return;
         };
@@ -1706,7 +1673,7 @@ impl KoshWorkspace {
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.pending_where_on_connect = Some((tab_id, conn_id, trimmed.clone()));
+            self.pending_reads.insert(conn_id, super::PendingRead::Filter(tab_id, trimmed.clone()));
             self.status_notice = format!("Reconnecting to filter {tname}...");
             self.connect_profile(conn_id, false, window, cx);
             return;
@@ -1874,7 +1841,7 @@ impl KoshWorkspace {
                                 let total_cached: usize = this
                                     .table_cache
                                     .values()
-                                    .map(|c| c.result.grid.approx_mem_bytes())
+                                    .map(|c| c.bytes)
                                     .sum();
                                 let mut cur_bytes = total_cached;
                                 while (this.table_cache.len() >= 3
@@ -1889,7 +1856,7 @@ impl KoshWorkspace {
                                     {
                                         if let Some(removed) = this.table_cache.remove(&oldest_k) {
                                             cur_bytes = cur_bytes
-                                                .saturating_sub(removed.result.grid.approx_mem_bytes());
+                                                .saturating_sub(removed.bytes);
                                         }
                                     } else {
                                         break;
@@ -1898,6 +1865,7 @@ impl KoshWorkspace {
                                 this.table_cache.insert(
                                     cache_key.clone(),
                                     CachedTablePage {
+                                        bytes: entry_bytes,
                                         result: res.clone(),
                                         fks: fks.clone(),
                                         cached_at: std::time::Instant::now(),

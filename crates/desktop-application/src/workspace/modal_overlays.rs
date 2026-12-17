@@ -701,12 +701,7 @@ impl KoshWorkspace {
                         String::new(),
                         true,
                         Box::new(move |this, _, cx| {
-                            let mgr = this.manager.clone();
-                            let mgr_async = mgr.clone();
-                            mgr.block_on(async move {
-                                let _ = mgr_async.disconnect(cid).await;
-                            });
-                            this.catalogs.remove(&cid);
+                            this.disconnect_profile(cid);
                             this.expanded_nodes.remove(&format!("conn:{cid}"));
                             this.status_notice = "Disconnected session.".to_string();
                             cx.notify();
@@ -881,13 +876,10 @@ impl KoshWorkspace {
                                         });
                                     }
                                 }
-                                if !this.manager.is_connected(cid) {
-                                    this.connect_profile(cid, false, window, cx);
-                                } else {
-                                    this.sync_completion_context();
-                                    this.status_notice =
-                                        format!("Bound console to {}", prof.name);
-                                }
+                                let name = prof.name.clone();
+                                this.ensure_catalog_loaded(cid);
+                                this.sync_completion_context();
+                                this.status_notice = format!("Bound console to {name}");
                                 this.schedule_console_save(window, cx);
                                 cx.notify();
                             }),

@@ -63,6 +63,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.5" date="2026-12-17">
+      <description>
+        <p>Restore tabs offline, reuse sessions across schema refreshes and release idle MySQL and MariaDB browsing connections. Cached results now share memory until edited.</p>
+      </description>
+    </release>
     <release version="0.5.4" date="2026-12-16">
       <description>
         <ul>

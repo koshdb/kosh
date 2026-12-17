@@ -21,6 +21,9 @@ use crate::session_manager::{
 };
 
 struct MysqlConnState {
+    closed: bool,
+    pinned: bool,
+    last_used: Instant,
     conn: Option<Conn>,
     applied_database: Option<String>,
 }
@@ -33,7 +36,7 @@ struct MysqlConnState {
 /// OS app switches, and keeps `USE <db>` synchronized across queries.
 pub struct MysqlSession {
     opts: Opts,
-    conn_state: Mutex<MysqlConnState>,
+    conn_state: Arc<Mutex<MysqlConnState>>,
     engine: EngineKind,
     active_db: RwLock<Option<String>>,
     read_only: bool,
@@ -131,10 +134,13 @@ impl MysqlSession {
         let opts = Opts::from(opts_builder);
         let session = Self {
             opts,
-            conn_state: Mutex::new(MysqlConnState {
+            conn_state: Arc::new(Mutex::new(MysqlConnState {
+                closed: false,
+                pinned: false,
+                last_used: Instant::now(),
                 conn: None,
                 applied_database: None,
-            }),
+            })),
             engine: profile.engine.clone(),
             active_db: RwLock::new(initial_db),
             read_only: profile.read_only,
@@ -144,16 +150,40 @@ impl MysqlSession {
 
         {
             let mut guard = session.conn_state.lock().await;
-            let conn = session.open_fresh_conn(&mut guard).await?;
-            tokio::time::timeout(conn_timeout, conn.query_drop("SELECT 1"))
-                .await
-                .context("MySQL/MariaDB initial ping timed out")??;
+            session.open_fresh_conn(&mut guard).await?;
         }
-
+        Self::release_idle_browser(&session.conn_state, Duration::from_secs(120));
         Ok(session)
     }
 
+    // Only catalog and generated table reads are stateless. Once the user
+    // runs SQL, preserve temporary tables, transactions and session variables.
+    fn release_idle_browser(state: &Arc<Mutex<MysqlConnState>>, idle: Duration) {
+        let weak = Arc::downgrade(state);
+        tokio::spawn(async move {
+            let mut delay = idle;
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(state) = weak.upgrade() else { return };
+                let mut guard = state.lock().await;
+                if guard.closed || guard.pinned {
+                    return;
+                }
+                delay = idle.saturating_sub(guard.last_used.elapsed());
+                if delay.is_zero() {
+                    if let Some(conn) = guard.conn.take() {
+                        guard.applied_database = None;
+                        let _ = tokio::time::timeout(Duration::from_secs(2), conn.disconnect()).await;
+                    }
+                    delay = idle;
+                }
+            }
+        });
+    }
+
     async fn open_fresh_conn<'a>(&self, state: &'a mut MysqlConnState) -> Result<&'a mut Conn> {
+        anyhow::ensure!(!state.closed, "MySQL session disconnected");
+        state.last_used = Instant::now();
         if let Some(old) = state.conn.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), old.disconnect()).await;
         }
@@ -167,19 +197,10 @@ impl MysqlSession {
             opts = Opts::from(b);
         }
 
-        let mut conn = match tokio::time::timeout(self.conn_timeout, Conn::new(opts.clone()))
+        // Respect server capacity errors. Retrying 1040 adds load at saturation.
+        let mut conn = tokio::time::timeout(self.conn_timeout, Conn::new(opts))
             .await
-            .context("MySQL/MariaDB connection timed out")?
-        {
-            Ok(c) => c,
-            Err(err) if err.to_string().contains("1040") || err.to_string().to_ascii_lowercase().contains("too many connections") => {
-                tokio::time::sleep(Duration::from_millis(180)).await;
-                tokio::time::timeout(self.conn_timeout, Conn::new(opts))
-                    .await
-                    .context("MySQL/MariaDB connection timed out")??
-            }
-            Err(err) => return Err(err.into()),
-        };
+            .context("MySQL/MariaDB connection timed out")??;
 
         let exec_ms = (self.query_timeout.as_millis() as u64).min(600_000);
         let _ = tokio::time::timeout(
@@ -188,20 +209,13 @@ impl MysqlSession {
         )
         .await;
 
-        if let Some(db) = &target_db {
-            let use_sql = format!("USE {}", quote_mysql_ident(db));
-            tokio::time::timeout(self.conn_timeout, conn.query_drop(&use_sql))
-                .await
-                .context("MySQL USE database timed out")??;
-            state.applied_database = Some(db.clone());
-        } else {
-            state.applied_database = None;
-        }
-
+        // The handshake selected db_name already.
+        state.applied_database = target_db;
         Ok(state.conn.insert(conn))
     }
 
     async fn ensure_ready_conn<'a>(&self, state: &'a mut MysqlConnState) -> Result<&'a mut Conn> {
+        state.last_used = Instant::now();
         if state.conn.is_none() {
             return self.open_fresh_conn(state).await;
         }
@@ -609,6 +623,7 @@ impl DatabaseSession for MysqlSession {
         }
 
         let mut guard = self.conn_state.lock().await;
+        guard.pinned = true;
         let mut last_result: Option<QueryResult> = None;
 
         for stmt in &statements {
@@ -679,7 +694,12 @@ impl DatabaseSession for MysqlSession {
             offset,
             limit,
         );
-        let mut res = self.execute(&sql, limit.max(1)).await?;
+        let mut res = if where_clause.is_some() {
+            self.execute(&sql, limit.max(1)).await?
+        } else {
+            let mut guard = self.conn_state.lock().await;
+            self.execute_single_with_retry(&mut guard, &sql, limit.max(1)).await?
+        };
         res.page_offset = offset;
         res.source_table = Some(TableRef::new(schema.map(ToString::to_string), table));
         Ok(res)
@@ -728,6 +748,7 @@ impl DatabaseSession for MysqlSession {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
         let mut guard = self.conn_state.lock().await;
+        guard.pinned = true;
         let conn = self.ensure_ready_conn(&mut guard).await?;
         let mut tx = conn.start_transaction(Default::default()).await?;
         for stmt in statements {
@@ -739,6 +760,7 @@ impl DatabaseSession for MysqlSession {
 
     async fn close(&self) -> Result<()> {
         let mut guard = self.conn_state.lock().await;
+        guard.closed = true;
         guard.applied_database = None;
         if let Some(conn) = guard.conn.take() {
             conn.disconnect().await?;
@@ -981,6 +1003,27 @@ fn decode_mysql_value(val: Option<&MyValue>, col_ty: ColumnType) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL with kosh.sample"]
+    async fn mysql_idle_browser_releases_socket_and_preserves_user_sql() -> Result<()> {
+        let mut profile = ConnectionProfile::new("local", EngineKind::MySql);
+        profile.host = "127.0.0.1".into();
+        profile.port = Some(33789);
+        profile.username = "root".into();
+        profile.database = "kosh".into();
+        let session = MysqlSession::connect(&profile).await?;
+        session.fetch_table_page(None, "sample", 0, 1).await?;
+        let idle = Duration::from_millis(50);
+        MysqlSession::release_idle_browser(&session.conn_state, idle);
+        tokio::time::sleep(idle * 4).await;
+        assert!(session.conn_state.lock().await.conn.is_none());
+        session.execute("SET @kosh_test = 42", 1).await?;
+        tokio::time::sleep(idle * 4).await;
+        let result = session.execute("SELECT @kosh_test", 1).await?;
+        assert_eq!(result.grid.get(0, 0).unwrap().display_full(), "42");
+        session.close().await
+    }
 
     #[test]
     fn extracts_use_database_targets() {
