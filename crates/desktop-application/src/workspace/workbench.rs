@@ -1,3 +1,4 @@
+use super::schema_view::{Diagram, Relationship};
 use super::*;
 use crate::dialog_states::{modal_backdrop, modal_card};
 use crate::driver_store::package;
@@ -20,7 +21,6 @@ enum Choice {
     Driver(EngineKind),
     Theme(String),
     Snippets(Option<bool>),
-    Table(Uuid, String, String),
     Cancel,
 }
 
@@ -35,33 +35,13 @@ pub(super) struct Sheet {
     page: Page,
     selected: usize,
     rows: Vec<Row>,
+    graph: Option<Diagram>,
 }
 
-fn relationships(catalog: &CatalogSnapshot, id: Uuid) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for database in &catalog.databases {
-        for schema in &database.schemas {
-            for table in &schema.tables {
-                for fk in &table.foreign_keys {
-                    let target = fk.ref_schema.as_deref().unwrap_or(&schema.name);
-                    let qualify = |s: &str, t: &str| {
-                        if s.is_empty() {
-                            t.into()
-                        } else {
-                            format!("{s}.{t}")
-                        }
-                    };
-                    rows.push(Row {
-                        title: format!("{} · {}", qualify(&schema.name, &table.name), fk.column),
-                        detail: format!("{} · {}", qualify(target, &fk.ref_table), fk.ref_column),
-                        icon: IconName::Link2,
-                        action: Choice::Table(id, schema.name.clone(), table.name.clone()),
-                    });
-                }
-            }
-        }
+impl Sheet {
+    fn len(&self) -> usize {
+        self.graph.as_ref().map_or(self.rows.len(), Diagram::len)
     }
-    rows
 }
 
 impl KoshWorkspace {
@@ -151,10 +131,7 @@ impl KoshWorkspace {
                     action: Choice::Theme(t.id),
                 })
                 .collect(),
-            Page::Diagram => self
-                .active_connection_id
-                .and_then(|id| self.catalogs.get(&id).map(|c| relationships(c, id)))
-                .unwrap_or_default(),
+            Page::Diagram => Vec::new(),
             Page::Install(id, _) => {
                 let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
                     return;
@@ -179,7 +156,14 @@ impl KoshWorkspace {
                 ]
             }
         };
+        let graph = if page == Page::Diagram {
+            self.active_connection_id
+                .and_then(|id| self.catalogs.get(&id).map(|c| Diagram::new(id, c.clone())))
+        } else {
+            None
+        };
         self.sheet = Some(Sheet {
+            graph,
             page,
             selected: 0,
             rows,
@@ -190,10 +174,11 @@ impl KoshWorkspace {
 
     fn copy_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self
-            .active_connection_id
-            .and_then(|id| self.catalogs.get(&id))
+            .sheet
+            .as_ref()
+            .and_then(|s| s.graph.as_ref().map(|g| g.snapshot.as_ref()))
             .ok_or_else(|| anyhow::anyhow!("Connect to load a schema"))
-            .and_then(|c| database_domain::schema_dot(c));
+            .and_then(database_domain::schema_dot);
         let (level, message) = match graph {
             Ok(dot) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(dot));
@@ -217,15 +202,16 @@ impl KoshWorkspace {
         }
     }
 
-    fn page_size(window: &Window) -> usize {
+    fn page_size(window: &Window, page: Page) -> usize {
         let height: f32 = window.viewport_size().height.into();
-        (((height - 210.0) / 46.0) as usize).clamp(1, 9)
+        let reserved = if page == Page::Diagram { 365.0 } else { 210.0 };
+        (((height.min(700.0) - reserved) / 46.0) as usize).clamp(1, 9)
     }
 
     pub(super) fn sheet_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = &mut self.sheet else { return };
-        let size = Self::page_size(window);
-        let last = sheet.rows.len().saturating_sub(1);
+        let size = Self::page_size(window, sheet.page);
+        let last = sheet.len().saturating_sub(1);
         let index = sheet.selected;
         match key {
             "down" | "tab" => sheet.selected = if index == last { 0 } else { index + 1 },
@@ -234,6 +220,10 @@ impl KoshWorkspace {
             "left" | "pageup" => sheet.selected = index.saturating_sub(size),
             "home" => sheet.selected = 0,
             "end" => sheet.selected = last,
+            "enter" | "space" if sheet.page == Page::Diagram => {
+                self.show_relation_ddl(false, window, cx)
+            }
+            "r" if sheet.page == Page::Diagram => self.show_relation_ddl(true, window, cx),
             "enter" | "space" => self.choose_sheet_row(index, window, cx),
             "escape" => self.close_all_modals(window, cx),
             "c" if sheet.page == Page::Diagram => self.copy_diagram(window, cx),
@@ -329,22 +319,159 @@ impl KoshWorkspace {
                         format!("{} is unavailable in this build", engine.display_name());
                 }
             }
-            Choice::Table(id, schema, table) => {
-                if let Some(catalog) = self.catalogs.get(&id).cloned()
-                    && let Some(t) = catalog.find_table(Some(&schema), &table)
-                    && let Some(profile) = self.profiles.iter().find(|p| p.id == id)
-                {
-                    let ddl = t.ddl.clone().unwrap_or_else(|| {
-                        database_domain::synthesize_table_ddl(&profile.engine, t)
-                    });
-                    self.ddl_editor
-                        .update(cx, |e, cx| e.set_value(ddl, window, cx));
-                    self.reveal_section(WorkspaceSection::Ddl, window, cx);
-                }
-            }
             Choice::Cancel => {}
         }
         cx.notify();
+    }
+
+    fn show_relation_ddl(&mut self, target: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = &self.sheet else { return };
+        let Some(graph) = &sheet.graph else { return };
+        let Some(link) = graph.get(sheet.selected) else {
+            return;
+        };
+        let table = if target {
+            let Some(t) = link.target() else { return };
+            t
+        } else {
+            link.table
+        };
+        let Some(profile) = self.profiles.iter().find(|p| p.id == graph.connection) else {
+            return;
+        };
+        let ddl = table
+            .ddl
+            .clone()
+            .unwrap_or_else(|| database_domain::synthesize_table_ddl(&profile.engine, table));
+        self.close_all_modals(window, cx);
+        self.ddl_editor
+            .update(cx, |e, cx| e.set_value(ddl, window, cx));
+        self.reveal_section(WorkspaceSection::Ddl, window, cx);
+    }
+
+    fn relationship_preview(
+        &self,
+        link: Relationship<'_>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let node =
+            |label: String,
+             table: Option<&database_domain::TableInfo>,
+             key: Option<&str>,
+             target: bool| {
+                let mut card = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .rounded(r_md(cx))
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .bg(theme.bg_surface)
+                    .child(
+                        h_flex()
+                            .bg(theme.bg_header)
+                            .h(px(30.))
+                            .px_2()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::Table2)
+                                    .size(px(14.))
+                                    .text_color(theme.accent),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(label),
+                            ),
+                    );
+                if let Some(table) = table {
+                    let focus = key.and_then(|name| table.columns.iter().find(|c| c.name == name));
+                    let others = table
+                        .columns
+                        .iter()
+                        .filter(|c| Some(c.name.as_str()) != key);
+                    for col in focus.into_iter().chain(others).take(3) {
+                        let selected = Some(col.name.as_str()) == key;
+                        let kind = if col.is_primary_key {
+                            "PK"
+                        } else if selected && !target {
+                            "FK"
+                        } else {
+                            ""
+                        };
+                        card = card.child(
+                            h_flex()
+                                .gap_2()
+                                .h(px(21.))
+                                .px_2()
+                                .text_xs()
+                                .items_center()
+                                .when(selected, |r| r.bg(theme.accent.opacity(0.12)))
+                                .child(div().w(px(19.)).text_color(theme.accent).child(kind))
+                                .child(div().flex_1().truncate().child(col.name.clone()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_color(theme.text_muted)
+                                        .child(col.data_type.clone()),
+                                ),
+                        );
+                    }
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.text_secondary)
+                            .px_2()
+                            .py_1()
+                            .child(format!(
+                                "{} columns · {}",
+                                table.columns.len(),
+                                if target {
+                                    "Referenced DDL · R"
+                                } else {
+                                    "Open DDL · Enter"
+                                }
+                            )),
+                    );
+                } else {
+                    card = card.child(div().text_xs().p_2().child("Table outside loaded schema"));
+                }
+                card.id(("schema-node", usize::from(target)))
+                    .when(table.is_some(), |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.border_color(theme.accent))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.show_relation_ddl(target, w, cx)
+                            }))
+                    })
+            };
+        let mut preview = h_flex().items_center().gap_2().child(node(
+            link.source_label(),
+            Some(link.table),
+            link.key.map(|k| k.column.as_str()),
+            false,
+        ));
+        if let Some(key) = link.key {
+            preview = preview
+                .child(
+                    Icon::new(IconName::ArrowRight)
+                        .size(px(22.))
+                        .text_color(theme.accent),
+                )
+                .child(node(
+                    link.target_label(key),
+                    link.target(),
+                    Some(&key.ref_column),
+                    true,
+                ));
+        }
+        preview
     }
 
     pub(super) fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -369,16 +496,16 @@ impl KoshWorkspace {
             ),
             Page::Diagram => (
                 "Schema diagram",
-                "Foreign keys → referenced columns. Select a relationship for the source table’s DDL.",
+                "Select a table or relationship below. Open a table card to inspect its DDL.",
             ),
             Page::Install(..) => (
                 "Install driver and connect?",
                 "This official GitHub release runs with your permissions and receives this connection’s credentials. Kosh verifies the download first.",
             ),
         };
-        let size = Self::page_size(window);
+        let size = Self::page_size(window, sheet.page);
         let start = sheet.selected / size * size;
-        let count = sheet.rows.len();
+        let count = sheet.len();
         let diagram = sheet.page == Page::Diagram;
         let mut content = v_flex()
             .gap_2()
@@ -428,9 +555,45 @@ impl KoshWorkspace {
                     .child(message),
             );
         if count == 0 {
-            content = content.child(div().py_4().text_sm().child("No foreign keys in this catalog. Connect or refresh the schema to load relationships."));
+            content = content.child(
+                div()
+                    .py_4()
+                    .text_sm()
+                    .child("No tables loaded. Connect or refresh the schema."),
+            );
         }
-        for (i, row) in sheet.rows.iter().enumerate().skip(start).take(size) {
+        if let Some(graph) = &sheet.graph
+            && let Some(link) = graph.get(sheet.selected)
+        {
+            content = content.child(self.relationship_preview(link, cx));
+        }
+        for i in start..(start + size).min(count) {
+            let (title, detail, icon, linked) =
+                if let Some(link) = sheet.graph.as_ref().and_then(|g| g.get(i)) {
+                    if let Some(fk) = link.key {
+                        (
+                            format!("{} · {}", link.source_label(), fk.column),
+                            format!("{} · {}", link.target_label(fk), fk.ref_column),
+                            IconName::Link2,
+                            true,
+                        )
+                    } else {
+                        (
+                            link.source_label(),
+                            format!("{} columns", link.table.columns.len()),
+                            IconName::Table2,
+                            false,
+                        )
+                    }
+                } else {
+                    let row = &sheet.rows[i];
+                    (
+                        row.title.clone(),
+                        row.detail.clone(),
+                        row.icon.clone(),
+                        false,
+                    )
+                };
             let selected = i == sheet.selected;
             content = content.child(
                 h_flex()
@@ -448,20 +611,9 @@ impl KoshWorkspace {
                     .border_color(if selected { theme.accent } else { theme.border })
                     .hover(|s| s.border_color(theme.accent))
                     .cursor_pointer()
-                    .child(
-                        Icon::new(row.icon.clone())
-                            .size(px(15.))
-                            .text_color(theme.accent),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(row.title.clone()),
-                    )
-                    .when(diagram, |c| {
+                    .child(Icon::new(icon).size(px(15.)).text_color(theme.accent))
+                    .child(div().text_sm().flex_1().min_w_0().truncate().child(title))
+                    .when(linked, |c| {
                         c.child(
                             Icon::new(IconName::ArrowRight)
                                 .size(px(15.))
@@ -475,9 +627,18 @@ impl KoshWorkspace {
                             .truncate()
                             .when(diagram, |el| el.flex_1())
                             .text_color(theme.text_secondary)
-                            .child(row.detail.clone()),
+                            .child(detail),
                     )
-                    .on_click(cx.listener(move |this, _, w, cx| this.choose_sheet_row(i, w, cx))),
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if diagram {
+                            if let Some(sheet) = &mut this.sheet {
+                                sheet.selected = i;
+                                cx.notify();
+                            }
+                        } else {
+                            this.choose_sheet_row(i, w, cx);
+                        }
+                    })),
             );
         }
         content = content.child(
@@ -505,12 +666,13 @@ impl KoshWorkspace {
                         )
                     },
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .child("↑ ↓  Select     ↵  Open     Esc  Close"),
-                )
+                .child(div().flex_1().truncate().child(
+                    if sheet.graph.as_ref().is_some_and(|g| g.truncated) {
+                        "Showing the first 8,192 entries"
+                    } else {
+                        "↑ ↓  Select     ↵  Open     Esc  Close"
+                    },
+                ))
                 .when(count > size, |el| {
                     el.child(
                         Button::new("sheet-back")

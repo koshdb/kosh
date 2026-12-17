@@ -69,6 +69,7 @@ mod query_execution;
 mod scripting_tools_panel;
 mod state;
 mod workbench;
+mod schema_view;
 use workbench::{Page, Sheet};
 
 use persistence_helpers::*;
@@ -2657,8 +2658,8 @@ impl Render for KoshWorkspace {
                                 div()
                                     .id("sb-ram-pill")
                                     .text_color(theme.text_muted)
-                                    .tooltip(|w, cx| Tooltip::new("Current Kosh process physical RAM footprint").build(w, cx))
-                                    .child(format!("RAM {:.0} MB", read_process_rss_mb())),
+                                    .tooltip(|w, cx| Tooltip::new("Desktop memory at the last sample. Driver processes are separate.").build(w, cx))
+                                    .child(format!("App {:.0} MiB", self.rss_mb)),
                             ),
                     ),
             )

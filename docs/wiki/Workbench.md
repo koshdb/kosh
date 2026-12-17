@@ -6,7 +6,7 @@ This branch is in development. The download links in the repository point to the
 
 The default desktop build includes the MySQL driver. MariaDB uses the same client. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
 
-The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
+The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
 
 | Driver package | Engines |
 | --- | --- |
@@ -40,13 +40,15 @@ Mod means Command on macOS and Control on Windows and Linux. First launch offers
 
 In Marketplace, D opens drivers, E opens extensions and T opens themes. Use arrows, Page Up, Page Down, Home, End and Enter to choose an entry. Escape closes the panel. SQL Essentials adds `sample_rows`, `duplicate_keys` and `group_counts` completions. Change the example identifiers before execution. The extension can be disabled from the same panel.
 
-The schema view draws a link for each reported foreign-key column. Select a link to inspect the source table DDL. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition. Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
+The schema view shows the source and referenced tables side by side, with the linking columns highlighted. Select a row with the mouse or arrow keys. Click a table card to inspect its DDL, or press Enter for the source and R for the reference. Tables without foreign keys have a single card. The list shows up to 8,192 entries, using the catalog snapshot from when the view opened. Close and reopen after refreshing the schema. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition. Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
 
 ## Editing and recovery
 
 Matching selection compares typed values, including NULLs, within visible loaded rows. It includes pending values. Filtering a page locally never fetches more pages to fill the viewport. Automatic paging pauses during inserts so new data cannot change staged row indices. An append stops if the grid estimate plus the incoming page exceeds 4 MiB or if the columns changed. A large first page can exceed this budget. Narrow the projection or filter in SQL.
 
 Grid updates and deletes require a non-null primary key. Duplicate rows can make a value-only match ambiguous. Review the generated statements and the target database before committing. Undo covers staged changes. A failed transactional batch can roll back on engines that support it. Committed SQL, DDL, external writes and non-transactional operations have no general undo. Verify backups and the engine’s transaction semantics before destructive work. If a driver times out, check database state before submitting a write again.
+
+The status bar shows the last memory sample for the desktop alone. macOS reports physical footprint, Linux reports resident pages and Windows reports working set. Optional drivers run in separate processes, so the status bar cannot be used to verify a total memory limit.
 
 ## Local tools for editors and agents
 
