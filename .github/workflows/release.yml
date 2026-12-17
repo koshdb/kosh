@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.5)"
+        description: "Release tag to build and publish (e.g. v0.5.6)"
         required: true
-        default: "v0.5.5"
+        default: "v0.5.6"
 
 permissions:
   contents: write
@@ -350,6 +350,7 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
+            - Linux AppImages include XKB libraries for minimal X11 installations.
             - Restore tabs and browse cached schemas without opening remote connections. Open a table or run a query to connect.
             - Reuse one session per profile across concurrent requests and schema refreshes. MySQL and MariaDB release browsing sockets after two idle minutes. Custom SQL keeps the session open to preserve state.
             - Share cached grid cells until edited and allocate wide results as rows arrive. Redis and Valkey previews show collection sizes and up to 4 KiB of each string.
