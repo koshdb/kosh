@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import uuid
-from build_drivers import FAMILIES
+from build_drivers import FAMILIES, package_version
 
 
 def check(name, path):
@@ -35,10 +35,14 @@ def check(name, path):
 def main():
     target = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
     root = Path("dist/drivers")
-    packages = json.loads((root / (target + ".json")).read_text())
+    version = package_version()
+    packages = json.loads((root / f"kosh-drivers-{version}-{target}.json").read_text())
     if set(packages) != set(FAMILIES):
         raise ValueError("Incomplete driver catalog")
     for name, entry in packages.items():
+        suffix = ".exe" if "windows" in target else ""
+        if entry["asset"] != f"kosh-driver-{name}-{version}-{target}{suffix}":
+            raise ValueError(f"{name}: incorrect release asset")
         path = root / entry["asset"]
         with path.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()

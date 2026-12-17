@@ -5,7 +5,8 @@ fn main() {
     let target = env::var("TARGET").unwrap();
     println!("cargo:rustc-env=KOSH_TARGET={target}");
     if let Some(dir) = env::var_os("KOSH_DRIVER_DIR") {
-        let index = PathBuf::from(dir).join(format!("{target}.json"));
+        let version = env!("CARGO_PKG_VERSION");
+        let index = PathBuf::from(dir).join(format!("kosh-drivers-{version}-{target}.json"));
         println!("cargo:rerun-if-changed={}", index.display());
         fs::copy(&index, output).expect("Build the target's drivers before packaging Kosh");
     } else {

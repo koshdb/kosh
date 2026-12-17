@@ -128,6 +128,34 @@ pub trait ExternalDriver: Send + Sync {
 
 pub const MAX_FRAME: u64 = 16 * 1024 * 1024;
 
+// Reject oversized frames during serialization, before writing anything to the
+// pipe. Escaped strings and binary values can be much bigger than the source.
+struct FrameWriter {
+    data: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for FrameWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.data.len()) {
+            return Err(std::io::Error::other("Driver message exceeds the frame limit"));
+        }
+        self.data.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn encode_frame(message: &impl Serialize) -> Result<Vec<u8>> {
+    let mut frame = FrameWriter { data: Vec::new(), limit: MAX_FRAME as usize - 1 };
+    serde_json::to_writer(&mut frame, message)?;
+    frame.data.push(b'\n');
+    Ok(frame.data)
+}
+
 pub async fn read_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Option<String>> {
     use tokio::io::AsyncReadExt;
     let mut line = String::new();
@@ -157,13 +185,14 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
                     result: None,
                     error: Some(format!("Invalid RPC envelope: {err}")),
                 };
-                let encoded = serde_json::to_string(&resp)? + "\n";
-                stdout.write_all(encoded.as_bytes()).await?;
+                let encoded = encode_frame(&resp)?;
+                stdout.write_all(&encoded).await?;
                 stdout.flush().await?;
                 continue;
             }
         };
 
+        drop(line);
         let should_exit = matches!(envelope.request, DriverRpcRequest::Disconnect);
         let outcome = dispatch(&driver, envelope.request).await;
         let resp = match outcome {
@@ -181,14 +210,12 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
             },
         };
 
-        let mut encoded = serde_json::to_string(&resp)? + "\n";
-        if encoded.len() as u64 > MAX_FRAME {
-            encoded = serde_json::to_string(&RpcResponse {
-                id: resp.id, ok: false, result: None,
-                error: Some("Result exceeds 16 MiB. Reduce the page size or select fewer columns. Check transaction state before retrying.".into()),
-            })? + "\n";
-        }
-        stdout.write_all(encoded.as_bytes()).await?;
+        let encoded = encode_frame(&resp).or_else(|_| encode_frame(&RpcResponse {
+            id: resp.id, ok: false, result: None,
+            error: Some("Cannot encode result within 16 MiB. Select fewer rows or columns. Check transaction state before retrying.".into()),
+        }))?;
+        drop(resp);
+        stdout.write_all(&encoded).await?;
         stdout.flush().await?;
 
         if should_exit {
@@ -255,6 +282,21 @@ mod tests {
     use database_domain::{ColumnMeta, EngineKind, GridData, Value};
 
     struct TestDriver;
+
+    #[test]
+    fn frame_limit_includes_json_escapes() {
+        let mut frame = FrameWriter { data: Vec::new(), limit: 8 };
+        assert!(serde_json::to_writer(&mut frame, "\n\n\n\n").is_err());
+        assert!(frame.data.len() <= frame.limit);
+        assert_eq!(encode_frame(&"line\n").unwrap(), b"\"line\\n\"\n");
+    }
+
+    #[tokio::test]
+    async fn accepts_exactly_one_complete_frame() {
+        let mut input = &b"{}\ntruncated"[..];
+        assert_eq!(read_frame(&mut input).await.unwrap().as_deref(), Some("{}\n"));
+        assert!(read_frame(&mut input).await.is_err());
+    }
 
     #[async_trait]
     impl ExternalDriver for TestDriver {

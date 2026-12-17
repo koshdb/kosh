@@ -16,6 +16,7 @@ struct RpcIo {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    awaiting_reply: bool,
 }
 
 /// Hosts a community-authored native database driver binary via stdio JSON-RPC 2.0.
@@ -61,6 +62,7 @@ impl ExternalProcessSession {
                 child,
                 stdin,
                 stdout,
+                awaiting_reply: false,
             }),
             timeout: crate::session_manager::query_timeout_for(profile),
             next_id: AtomicU64::new(1),
@@ -79,16 +81,19 @@ impl ExternalProcessSession {
 
     async fn call(&self, request: DriverRpcRequest) -> Result<DriverRpcResult> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let env = RpcEnvelope { id, request };
-        let line = serde_json::to_string(&env)? + "\n";
-
-        anyhow::ensure!(
-            line.len() as u64 <= driver_plugin_sdk::MAX_FRAME,
-            "Request exceeds 16 MiB"
-        );
         let mut io = self.io.lock().await;
+        // Cancellation can drop a future between a write and its reply. Never
+        // send a subsequent statement into a stream that is out of sync.
+        if io.awaiting_reply {
+            let _ = io.child.start_kill();
+            bail!("Previous driver call was interrupted. Reconnect and verify any writes.");
+        }
+        let line = driver_plugin_sdk::encode_frame(&RpcEnvelope { id, request })
+            .context("Cannot encode a driver request within 16 MiB")?;
+        io.awaiting_reply = true;
         let exchange = async {
-            io.stdin.write_all(line.as_bytes()).await?;
+            io.stdin.write_all(&line).await?;
+            drop(line);
             io.stdin.flush().await?;
             let resp_line = driver_plugin_sdk::read_frame(&mut io.stdout)
                 .await?
@@ -108,6 +113,7 @@ impl ExternalProcessSession {
                 bail!("{reason}. Reconnect and verify any writes before retrying.");
             }
         };
+        io.awaiting_reply = false;
         if !resp.ok {
             bail!(
                 resp.error

@@ -19,6 +19,10 @@ FAMILIES = {
 }
 
 
+def package_version():
+    return tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target")
@@ -29,19 +33,19 @@ def main():
     out = Path("dist/drivers")
     out.mkdir(parents=True, exist_ok=True)
     entries = {}
-    version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
+    version = package_version()
     suffix = ".exe" if "windows" in target else ""
     for name in args.only or FAMILIES:
         flags = ["--target", target] if args.target else []
         subprocess.run(["cargo", "build", "--locked", "--release", "-p", "database-drivers",
                         "--bin", "kosh-driver", "--no-default-features", "--features", FAMILIES[name],
                         *flags], check=True)
-        asset = out / f"kosh-{name}-{version}-{target}{suffix}"
+        asset = out / f"kosh-driver-{name}-{version}-{target}{suffix}"
         shutil.copy2(Path("target") / (args.target or "") / "release" / f"kosh-driver{suffix}", asset)
         with asset.open("rb") as driver:
             digest = hashlib.file_digest(driver, "sha256").hexdigest()
         entries[name] = {"sha256": digest, "bytes": asset.stat().st_size, "asset": asset.name}
-    (out / f"{target}.json").write_text(json.dumps(entries, indent=2) + "\n")
+    (out / f"kosh-drivers-{version}-{target}.json").write_text(json.dumps(entries, indent=2) + "\n")
 
 
 if __name__ == "__main__":
