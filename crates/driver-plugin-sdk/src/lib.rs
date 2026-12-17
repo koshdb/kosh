@@ -30,6 +30,8 @@ pub enum DriverRpcRequest {
         profile: Box<ConnectionProfile>,
     },
     Ping,
+    SetActiveDatabase { database: String },
+    FetchFilteredPage { schema: Option<String>, table: String, filter: String, offset: usize, limit: usize },
     IntrospectCatalog,
     ExecuteQuery {
         query: String,
@@ -94,6 +96,12 @@ pub trait ExternalDriver: Send + Sync {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult>;
+    async fn set_active_database(&self, _database: &str) -> Result<()> {
+        anyhow::bail!("This driver does not support switching databases")
+    }
+    async fn fetch_filtered_page(&self, _schema: Option<&str>, _table: &str, _filter: &str, _offset: usize, _limit: usize) -> Result<QueryResult> {
+        anyhow::bail!("This driver does not support filtered pages")
+    }
     async fn explain_query(&self, _query: &str) -> Result<String> {
         Ok("EXPLAIN not implemented by this driver".to_string())
     }
@@ -118,13 +126,25 @@ pub trait ExternalDriver: Send + Sync {
     }
 }
 
+pub const MAX_FRAME: u64 = 16 * 1024 * 1024;
+
+pub async fn read_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Option<String>> {
+    use tokio::io::AsyncReadExt;
+    let mut line = String::new();
+    if reader.take(MAX_FRAME).read_line(&mut line).await? == 0 {
+        return Ok(None);
+    }
+    anyhow::ensure!(line.ends_with('\n'), "Truncated driver message or response larger than 16 MiB");
+    Ok(Some(line))
+}
+
 /// Serves an `ExternalDriver` over newline-delimited JSON-RPC on stdin/stdout.
 pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut lines = BufReader::new(stdin).lines();
+    let mut lines = BufReader::new(stdin);
 
-    while let Some(line) = lines.next_line().await.context("Failed reading stdin")? {
+    while let Some(line) = read_frame(&mut lines).await.context("Failed reading stdin")? {
         if line.trim().is_empty() {
             continue;
         }
@@ -161,7 +181,13 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
             },
         };
 
-        let encoded = serde_json::to_string(&resp)? + "\n";
+        let mut encoded = serde_json::to_string(&resp)? + "\n";
+        if encoded.len() as u64 > MAX_FRAME {
+            encoded = serde_json::to_string(&RpcResponse {
+                id: resp.id, ok: false, result: None,
+                error: Some("Result exceeds 16 MiB. Reduce the page size or select fewer columns. Check transaction state before retrying.".into()),
+            })? + "\n";
+        }
         stdout.write_all(encoded.as_bytes()).await?;
         stdout.flush().await?;
 
@@ -177,6 +203,13 @@ async fn dispatch<D: ExternalDriver>(driver: &D, req: DriverRpcRequest) -> Resul
         DriverRpcRequest::Connect { profile } => {
             driver.connect(*profile).await?;
             Ok(DriverRpcResult::Ack)
+        }
+        DriverRpcRequest::SetActiveDatabase { database } => {
+            driver.set_active_database(&database).await?;
+            Ok(DriverRpcResult::Ack)
+        }
+        DriverRpcRequest::FetchFilteredPage { schema, table, filter, offset, limit } => {
+            Ok(DriverRpcResult::QueryResult(driver.fetch_filtered_page(schema.as_deref(), &table, &filter, offset, limit).await?))
         }
         DriverRpcRequest::Ping => {
             driver.ping().await?;

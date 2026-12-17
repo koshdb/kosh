@@ -23,18 +23,6 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn ensure_all_cached_catalogs_loaded(&mut self) {
-        let dir = self.extensions.config_dir();
-        let ids: Vec<Uuid> = self.profiles.iter().map(|p| p.id).collect();
-        for cid in ids {
-            if !self.catalogs.contains_key(&cid)
-                && let Some(cat) = load_single_cached_catalog(dir, cid)
-            {
-                self.catalogs.insert(cid, cat);
-            }
-        }
-    }
-
     pub(super) fn sync_keymap(&mut self, cx: &mut Context<Self>) {
         cx.set_global(GlobalKeymap(self.keymap.clone()));
         let _ = self.extensions.save_keymap(&self.keymap);
@@ -59,12 +47,25 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.connect_with_consent(profile_id, run_active_tab_after, false, window, cx);
+    }
+
+    pub(super) fn connect_with_consent(
+        &mut self, profile_id: Uuid, run_active_tab_after: bool, consent: bool,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
         if self.connecting_ids.contains_key(&profile_id) {
             return;
         }
         let Some(mut profile) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
             return;
         };
+        let package = crate::driver_store::package(&profile.engine);
+        let root = self.extensions.config_dir().to_owned();
+        if !consent && package.is_some_and(|pkg| !pkg.path(&root).exists()) {
+            self.open_sheet(super::Page::Install(profile_id, run_active_tab_after), window, cx);
+            return;
+        }
         if profile.query_timeout_secs == 0 {
             profile.query_timeout_secs = self.prefs.query_timeout_secs.max(5);
         }
@@ -87,7 +88,15 @@ impl KoshWorkspace {
         let refresh = cached.is_none();
         let catalog = manager.load_catalog(profile.clone(), cached);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = run_on_tokio(manager.runtime(), catalog).await;
+            let register = manager.clone();
+            let engine = profile.engine.clone();
+            let outcome = run_on_tokio(manager.runtime(), async move {
+                if let Some(pkg) = package {
+                    let driver = pkg.prepare(&root, &engine, consent).await?;
+                    register.register_packaged_driver(engine, driver);
+                }
+                catalog.await
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.connecting_ids.get(&profile_id) != Some(&attempt) {
                     return;
@@ -256,7 +265,8 @@ impl KoshWorkspace {
     }
 
     pub(super) fn has_modal_open(&self) -> bool {
-        self.show_search_everywhere
+        self.sheet.is_some()
+            || self.show_search_everywhere
             || self.show_shortcuts_modal
             || self.show_updates_modal
             || self.post_update_notes_modal.is_some()

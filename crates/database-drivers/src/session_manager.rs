@@ -103,12 +103,87 @@ pub trait DatabaseSession: Send + Sync {
     async fn close(&self) -> Result<()>;
 }
 
+pub fn is_builtin(engine: &EngineKind) -> bool {
+    match engine {
+        EngineKind::MySql | EngineKind::MariaDb => cfg!(feature = "driver-mysql"),
+        EngineKind::Sqlite => cfg!(feature = "driver-sqlite"),
+        EngineKind::LibSql => cfg!(feature = "driver-libsql"),
+        EngineKind::DuckDb => cfg!(feature = "driver-duckdb"),
+        EngineKind::PostgreSql => cfg!(feature = "driver-postgres"),
+        EngineKind::MongoDb => cfg!(feature = "driver-mongodb"),
+        EngineKind::Redis | EngineKind::Valkey => cfg!(feature = "driver-redis"),
+        EngineKind::ClickHouse => cfg!(feature = "driver-clickhouse"),
+        EngineKind::SqlServer => cfg!(feature = "driver-mssql"),
+        EngineKind::External(_) => false,
+    }
+}
+
+pub async fn open_native_session(profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
+    ensure_tls_crypto_provider();
+    let session: Arc<dyn DatabaseSession> = match &profile.engine {
+        #[cfg(feature = "driver-sqlite")]
+        EngineKind::Sqlite => Arc::new(crate::sqlite_driver::SqliteSession::connect(profile).await?),
+        #[cfg(feature = "driver-libsql")]
+        EngineKind::LibSql => {
+            if crate::libsql_driver::LibSqlSession::remote_target(profile).is_some() {
+                Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?)
+            } else {
+                #[cfg(feature = "driver-sqlite")]
+                {
+                    Arc::new(
+                        crate::sqlite_driver::SqliteSession::connect_with_engine(
+                            profile,
+                            EngineKind::LibSql,
+                        )
+                        .await?,
+                    )
+                }
+                #[cfg(not(feature = "driver-sqlite"))]
+                {
+                    Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?)
+                }
+            }
+        }
+        #[cfg(feature = "driver-duckdb")]
+        EngineKind::DuckDb => {
+            Arc::new(crate::duckdb_driver::DuckDbSession::connect(profile).await?)
+        }
+        #[cfg(feature = "driver-postgres")]
+        EngineKind::PostgreSql => {
+            Arc::new(crate::postgresql_driver::PostgresSession::connect(profile).await?)
+        }
+        #[cfg(feature = "driver-mysql")]
+        EngineKind::MySql | EngineKind::MariaDb => {
+            Arc::new(crate::mysql_mariadb_driver::MysqlSession::connect(profile).await?)
+        }
+        #[cfg(feature = "driver-mongodb")]
+        EngineKind::MongoDb => {
+            Arc::new(crate::mongodb_driver::MongoSession::connect(profile).await?)
+        }
+        #[cfg(feature = "driver-redis")]
+        EngineKind::Redis | EngineKind::Valkey => {
+            Arc::new(crate::redis_valkey_driver::RedisValkeySession::connect(profile).await?)
+        }
+        #[cfg(feature = "driver-clickhouse")]
+        EngineKind::ClickHouse => {
+            Arc::new(crate::clickhouse_driver::ClickHouseSession::connect(profile).await?)
+        }
+        #[cfg(feature = "driver-mssql")]
+        EngineKind::SqlServer => {
+            Arc::new(crate::sql_server_driver::MssqlSession::connect(profile).await?)
+        }
+        other => bail!("{} is not included in this driver", other.display_name()),
+    };
+    Ok(session)
+}
+
 type SessionSlot = Arc<tokio::sync::OnceCell<Arc<dyn DatabaseSession>>>;
 
 /// Manages active database sessions, external driver manifests, and the shared Tokio runtime.
 pub struct ConnectionManager {
     runtime: Option<Runtime>,
     sessions: RwLock<HashMap<Uuid, SessionSlot>>,
+    packaged_drivers: RwLock<HashMap<EngineKind, DriverManifest>>,
     external_drivers: RwLock<HashMap<String, DriverManifest>>,
 }
 
@@ -134,12 +209,22 @@ impl ConnectionManager {
         Ok(Self {
             runtime: Some(runtime),
             sessions: RwLock::new(HashMap::new()),
+            packaged_drivers: RwLock::new(HashMap::new()),
             external_drivers: RwLock::new(HashMap::new()),
         })
     }
 
     pub fn runtime(&self) -> &Runtime {
         self.runtime.as_ref().expect("runtime active until Drop")
+    }
+
+    /// Kept separate so community manifest IDs cannot override a native engine.
+    pub fn register_packaged_driver(&self, engine: EngineKind, manifest: DriverManifest) {
+        self.packaged_drivers.write().insert(engine, manifest);
+    }
+
+    pub fn replace_external_drivers(&self, drivers: Vec<DriverManifest>) {
+        *self.external_drivers.write() = drivers.into_iter().map(|d| (d.id.clone(),d)).collect();
     }
 
     pub fn register_external_driver(&self, manifest: DriverManifest) {
@@ -218,57 +303,7 @@ impl ConnectionManager {
         ensure_tls_crypto_provider();
         let fut = async {
             let session: Arc<dyn DatabaseSession> = match &profile.engine {
-                #[cfg(feature = "driver-sqlite")]
-                EngineKind::Sqlite => Arc::new(crate::sqlite_driver::SqliteSession::connect(profile).await?),
-                #[cfg(feature = "driver-libsql")]
-                EngineKind::LibSql => {
-                    if crate::libsql_driver::LibSqlSession::remote_target(profile).is_some() {
-                        Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?)
-                    } else {
-                        #[cfg(feature = "driver-sqlite")]
-                        {
-                            Arc::new(
-                                crate::sqlite_driver::SqliteSession::connect_with_engine(
-                                    profile,
-                                    EngineKind::LibSql,
-                                )
-                                .await?,
-                            )
-                        }
-                        #[cfg(not(feature = "driver-sqlite"))]
-                        {
-                            Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?)
-                        }
-                    }
-                }
-                #[cfg(feature = "driver-duckdb")]
-                EngineKind::DuckDb => {
-                    Arc::new(crate::duckdb_driver::DuckDbSession::connect(profile).await?)
-                }
-                #[cfg(feature = "driver-postgres")]
-                EngineKind::PostgreSql => {
-                    Arc::new(crate::postgresql_driver::PostgresSession::connect(profile).await?)
-                }
-                #[cfg(feature = "driver-mysql")]
-                EngineKind::MySql | EngineKind::MariaDb => {
-                    Arc::new(crate::mysql_mariadb_driver::MysqlSession::connect(profile).await?)
-                }
-                #[cfg(feature = "driver-mongodb")]
-                EngineKind::MongoDb => {
-                    Arc::new(crate::mongodb_driver::MongoSession::connect(profile).await?)
-                }
-                #[cfg(feature = "driver-redis")]
-                EngineKind::Redis | EngineKind::Valkey => {
-                    Arc::new(crate::redis_valkey_driver::RedisValkeySession::connect(profile).await?)
-                }
-                #[cfg(feature = "driver-clickhouse")]
-                EngineKind::ClickHouse => {
-                    Arc::new(crate::clickhouse_driver::ClickHouseSession::connect(profile).await?)
-                }
-                #[cfg(feature = "driver-mssql")]
-                EngineKind::SqlServer => {
-                    Arc::new(crate::sql_server_driver::MssqlSession::connect(profile).await?)
-                }
+                engine if is_builtin(engine) => open_native_session(profile).await?,
                 EngineKind::External(driver_id) => {
                     let manifest = self
                         .external_drivers
@@ -282,7 +317,9 @@ impl ConnectionManager {
                 }
                 #[allow(unreachable_patterns)]
                 other => {
-                    bail!("Driver for {} was not enabled at compile time", other.display_name());
+                    let manifest = self.packaged_drivers.read().get(other).cloned()
+                        .with_context(|| format!("Install the {} driver to connect", other.display_name()))?;
+                    Arc::new(crate::external_driver_process::ExternalProcessSession::connect(profile, &manifest).await?)
                 }
             };
             Ok::<_, anyhow::Error>(session)

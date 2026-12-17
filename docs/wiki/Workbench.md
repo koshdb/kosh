@@ -1,0 +1,92 @@
+# Workbench 0.6
+
+This branch is in development. The download links in the repository point to the last published build.
+
+## Start with a connection
+
+The default desktop build includes the MySQL driver. MariaDB uses the same client. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
+
+The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
+
+| Driver package | Engines |
+| --- | --- |
+| Included | MySQL, MariaDB |
+| postgresql | PostgreSQL |
+| sqlite | SQLite |
+| libsql | libSQL and Turso |
+| duckdb | DuckDB |
+| mongodb | MongoDB |
+| redis | Redis, Valkey |
+| clickhouse | ClickHouse |
+| sqlserver | SQL Server |
+
+Source builds without an index can still use the included MySQL driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
+
+## Keyboard and mouse
+
+Mod means Command on macOS and Control on Windows and Linux. First launch offers VS Code, DataGrip, DBeaver and Kosh layouts. Each preset changes a subset of bindings. Settings → Shortcuts lets you record individual overrides. Switching presets retains bindings that differ from the previous preset.
+
+| Command | Default | Mouse |
+| --- | --- | --- |
+| Marketplace | Mod+Alt+M | Puzzle icon |
+| Choose keyboard layout | Mod+Alt+K | Search for “Choose keyboard layout” |
+| Edit bindings | Mod+Shift+/ | Info icon |
+| Schema diagram | Mod+Alt+D | Map icon |
+| Quick Open | Mod+P | Search loaded tables and open tabs from the title bar |
+| Select matching values | Mod+Alt+A | Right-click a cell → Select Matching Values in Column |
+| Edit selection | F2 | Right-click → Edit Cell In Place |
+| Review staged changes | Mod+S with grid focus | Commit in the grid |
+| Undo a staged edit | Mod+Z with grid focus | Undo in the grid |
+
+In Marketplace, D opens drivers, E opens extensions and T opens themes. Use arrows, Page Up, Page Down, Home, End and Enter to choose an entry. Escape closes the panel. SQL Essentials adds `sample_rows`, `duplicate_keys` and `group_counts` completions. Change the example identifiers before execution. The extension can be disabled from the same panel.
+
+The schema view draws a link for each reported foreign-key column. Select a link to inspect the source table DDL. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition. Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
+
+## Editing and recovery
+
+Matching selection compares typed values, including NULLs, within visible loaded rows. It includes pending values. Filtering a page locally never fetches more pages to fill the viewport. Automatic paging pauses during inserts so new data cannot change staged row indices. An append stops if the grid estimate plus the incoming page exceeds 4 MiB or if the columns changed. A large first page can exceed this budget. Narrow the projection or filter in SQL.
+
+Grid updates and deletes require a non-null primary key. Duplicate rows can make a value-only match ambiguous. Review the generated statements and the target database before committing. Undo covers staged changes. A failed transactional batch can roll back on engines that support it. Committed SQL, DDL, external writes and non-transactional operations have no general undo. Verify backups and the engine’s transaction semantics before destructive work. If a driver times out, check database state before submitting a write again.
+
+## Local tools for editors and agents
+
+Kosh implements a subset of the [Model Context Protocol over standard input and output](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Configure a client that supports local stdio servers to launch the installed binary with `--stdio`. This path skips the UI, driver startup and saved connection loading. It does not listen on a port.
+
+```json
+{
+  "mcpServers": {
+    "kosh": {
+      "command": "/absolute/path/to/kosh",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+For a client using TOML, the equivalent is
+
+```toml
+[mcp_servers.kosh]
+command = "/absolute/path/to/kosh"
+args = ["--stdio"]
+```
+
+- `list_drivers` reports built-in engines and whether the build carries an optional package entry.
+- `check_sql` takes `engine` and `sql` and runs offline syntax checks up to 32 KiB. It cannot evaluate server semantics.
+- `describe_schema` requires a snapshot filename passed as a second launch argument. The file must be a Kosh catalog JSON file up to 4 MiB. Each page contains up to ten tables and views. Pass the returned `nextOffset` as `offset`. Each object is limited to 100 columns and 100 foreign keys.
+
+An operator can select a file from the application's `catalog_cache` directory. The client cannot choose another path via a tool request. A snapshot can contain sensitive metadata. Only grant access to clients trusted to see its database, schema, table and column names. This interface does not execute SQL or provide shared editing.
+
+## Package and verify
+
+Use Python 3.11 or newer and the current Rust toolchain. At the repository root run
+
+```sh
+python3 scripts/build_drivers.py
+python3 -B scripts/test_drivers.py
+KOSH_DRIVER_DIR="$PWD/dist/drivers" cargo build --release --locked -p desktop-application
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The verification script runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The workflow also tests Linux startup on Xvfb and rejects a single-color window. A successful screenshot test alone cannot establish full UI functionality.

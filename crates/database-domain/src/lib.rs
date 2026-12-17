@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod connection;
 pub mod ddl;
+pub mod diagram;
 pub mod engine;
 pub mod intelligence;
 pub mod mutation;
@@ -10,6 +11,7 @@ pub mod value;
 pub use catalog::*;
 pub use connection::*;
 pub use ddl::*;
+pub use diagram::*;
 pub use engine::*;
 pub use intelligence::*;
 pub use mutation::*;

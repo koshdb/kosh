@@ -1,19 +1,19 @@
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
 use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResult};
 use driver_plugin_sdk::{
     DriverManifest, DriverRpcRequest, DriverRpcResult, RpcEnvelope, RpcResponse,
 };
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
 
 use crate::session_manager::{DatabaseSession, ObjectKind};
 
 struct RpcIo {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
 }
@@ -21,14 +21,17 @@ struct RpcIo {
 /// Hosts a community-authored native database driver binary via stdio JSON-RPC 2.0.
 pub struct ExternalProcessSession {
     io: Mutex<RpcIo>,
+    timeout: std::time::Duration,
     next_id: AtomicU64,
     engine: EngineKind,
+    database: parking_lot::RwLock<String>,
 }
 
 impl ExternalProcessSession {
     pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
         let mut cmd = Command::new(&manifest.executable);
         cmd.args(&manifest.args)
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -42,7 +45,10 @@ impl ExternalProcessSession {
             )
         })?;
 
-        let stdin = child.stdin.take().context("Missing external driver stdin")?;
+        let stdin = child
+            .stdin
+            .take()
+            .context("Missing external driver stdin")?;
         let stdout = BufReader::new(
             child
                 .stdout
@@ -52,12 +58,14 @@ impl ExternalProcessSession {
 
         let session = Self {
             io: Mutex::new(RpcIo {
-                _child: child,
+                child,
                 stdin,
                 stdout,
             }),
+            timeout: crate::session_manager::query_timeout_for(profile),
             next_id: AtomicU64::new(1),
-            engine: EngineKind::External(manifest.id.clone()),
+            engine: profile.engine.clone(),
+            database: parking_lot::RwLock::new(profile.database.clone()),
         };
 
         session
@@ -74,20 +82,40 @@ impl ExternalProcessSession {
         let env = RpcEnvelope { id, request };
         let line = serde_json::to_string(&env)? + "\n";
 
+        anyhow::ensure!(
+            line.len() as u64 <= driver_plugin_sdk::MAX_FRAME,
+            "Request exceeds 16 MiB"
+        );
         let mut io = self.io.lock().await;
-        io.stdin.write_all(line.as_bytes()).await?;
-        io.stdin.flush().await?;
-
-        let mut resp_line = String::new();
-        let bytes = io.stdout.read_line(&mut resp_line).await?;
-        if bytes == 0 {
-            bail!("External driver process exited unexpectedly");
-        }
-        let resp: RpcResponse = serde_json::from_str(&resp_line)?;
+        let exchange = async {
+            io.stdin.write_all(line.as_bytes()).await?;
+            io.stdin.flush().await?;
+            let resp_line = driver_plugin_sdk::read_frame(&mut io.stdout)
+                .await?
+                .context("External driver process exited unexpectedly")?;
+            let resp: RpcResponse = serde_json::from_str(&resp_line)?;
+            anyhow::ensure!(resp.id == id, "Unexpected driver response ID");
+            Ok::<_, anyhow::Error>(resp)
+        };
+        let resp = match tokio::time::timeout(self.timeout, exchange).await {
+            Ok(Ok(resp)) => resp,
+            failed => {
+                let _ = io.child.start_kill();
+                let reason = match failed {
+                    Ok(Err(e)) => e.to_string(),
+                    _ => "Driver timed out".into(),
+                };
+                bail!("{reason}. Reconnect and verify any writes before retrying.");
+            }
+        };
         if !resp.ok {
-            bail!(resp.error.unwrap_or_else(|| "Unknown external driver error".into()));
+            bail!(
+                resp.error
+                    .unwrap_or_else(|| "Unknown external driver error".into())
+            );
         }
-        resp.result.context("External driver returned empty payload")
+        resp.result
+            .context("External driver returned empty payload")
     }
 }
 
@@ -95,6 +123,45 @@ impl ExternalProcessSession {
 impl DatabaseSession for ExternalProcessSession {
     fn engine(&self) -> &EngineKind {
         &self.engine
+    }
+
+    fn active_database(&self) -> Option<String> {
+        Some(self.database.read().clone())
+    }
+
+    async fn set_active_database(&self, database: &str) -> Result<()> {
+        self.call(DriverRpcRequest::SetActiveDatabase {
+            database: database.into(),
+        })
+        .await?;
+        *self.database.write() = database.into();
+        Ok(())
+    }
+
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
+        let Some(filter) = where_clause.filter(|s| !s.trim().is_empty()) else {
+            return self.fetch_table_page(schema, table, offset, limit).await;
+        };
+        match self
+            .call(DriverRpcRequest::FetchFilteredPage {
+                schema: schema.map(str::to_owned),
+                table: table.into(),
+                filter: filter.into(),
+                offset,
+                limit,
+            })
+            .await?
+        {
+            DriverRpcResult::QueryResult(res) => Ok(res),
+            _ => bail!("Unexpected response for filtered page"),
+        }
     }
 
     async fn ping(&self) -> Result<()> {
@@ -187,7 +254,11 @@ impl DatabaseSession for ExternalProcessSession {
     }
 
     async fn close(&self) -> Result<()> {
-        let _ = self.call(DriverRpcRequest::Disconnect).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.call(DriverRpcRequest::Disconnect),
+        )
+        .await??;
         Ok(())
     }
 }

@@ -8,6 +8,14 @@ use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 const MAX_RECENT_EVENTS: usize = 64;
+const LOG_LIMIT: u64 = 2 * 1024 * 1024;
+
+fn rotate_log(path: &Path) -> std::io::Result<()> {
+    if path.metadata().is_ok_and(|m| m.len() >= LOG_LIMIT) {
+        fs::rename(path, path.with_extension("previous.jsonl"))?;
+    }
+    Ok(())
+}
 const CRASH_ISSUE_BASE_URL: &str = "https://github.com/koshdb/kosh/issues/new";
 
 static GLOBAL_DIAGNOSTICS: OnceLock<Arc<DiagnosticsStore>> = OnceLock::new();
@@ -103,6 +111,7 @@ impl DiagnosticsStore {
         let session_log_path = root_dir.join("session.jsonl");
         let app_version = app_version.into();
 
+        let _ = rotate_log(&session_log_path);
         let previous_crash = detect_previous_crash(
             &marker_path,
             &crashes_dir,
@@ -194,7 +203,8 @@ impl DiagnosticsStore {
             inner.events.push_back(entry.clone());
         }
 
-        if let Ok(line) = serde_json::to_string(&entry)
+        if rotate_log(&self.session_log_path).is_ok()
+            && let Ok(line) = serde_json::to_string(&entry)
             && let Ok(mut file) = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -343,6 +353,7 @@ pub fn build_github_issue_url(report: &CrashReport) -> String {
 
 /// Scrubs database credentials, URIs with embedded passwords, bearer tokens, and auth keys.
 pub fn sanitize_diagnostic_text(input: &str) -> String {
+    let input = &input[..input.floor_char_boundary(input.len().min(8192))];
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
 

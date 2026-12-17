@@ -49,8 +49,8 @@ impl From<WindowBounds> for PersistedWindowBounds {
             mode,
             x: f32::from(b.origin.x),
             y: f32::from(b.origin.y),
-            width: f32::from(b.size.width).max(960.0),
-            height: f32::from(b.size.height).max(600.0),
+            width: f32::from(b.size.width).max(720.0),
+            height: f32::from(b.size.height).max(480.0),
         }
     }
 }
@@ -107,12 +107,18 @@ pub fn resolve_initial_window_bounds(
             && b.height >= 240.0
     }) else {
         let def = PersistedWindowBounds::default();
-        let default_b = Bounds::centered(None, size(px(def.width), px(def.height)), cx);
+        let mut initial = size(px(def.width), px(def.height));
+        if let Some(display) = cx.displays().first() {
+            let available = display.bounds().size;
+            initial.width = initial.width.min(available.width);
+            initial.height = initial.height.min(available.height);
+        }
+        let default_b = Bounds::centered(None, initial, cx);
         return WindowBounds::Windowed(default_b);
     };
 
-    let mut w = saved.width.max(960.0);
-    let mut h = saved.height.max(600.0);
+    let mut w = saved.width.max(720.0);
+    let mut h = saved.height.max(480.0);
     let mut x = saved.x;
     let mut y = saved.y;
 
@@ -133,8 +139,8 @@ pub fn resolve_initial_window_bounds(
 
         if let Some(disp) = target_display {
             let db = disp.bounds();
-            let dw = f32::from(db.size.width).max(960.0);
-            let dh = f32::from(db.size.height).max(600.0);
+            let dw = f32::from(db.size.width).max(720.0);
+            let dh = f32::from(db.size.height).max(480.0);
             w = w.min(dw);
             h = h.min(dh);
             let min_x = f32::from(db.left());

@@ -10,6 +10,7 @@ mod data_grid;
 mod crash_diagnostics;
 mod workspace_layout_persistence;
 mod dialog_states;
+mod driver_store;
 mod toast_notifications;
 mod dock_panel_host;
 mod saved_query_library;
@@ -18,6 +19,7 @@ mod theme_and_preferences_bridge;
 mod release_auto_updater;
 mod encrypted_credential_vault;
 mod workspace;
+mod stdio;
 
 use gpui::{AppContext, Application, WindowOptions, px, size};
 use std::sync::Arc;
@@ -37,6 +39,14 @@ pub fn app_version() -> &'static str {
 }
 
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--stdio")) {
+        if let Err(error) = stdio::serve(args.next().map(Into::into)) {
+            eprintln!("Schema tools: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     database_drivers::ensure_tls_crypto_provider();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -104,7 +114,7 @@ fn main() {
             window_background: initial_backdrop,
             ..Default::default()
         };
-        opts.window_min_size = Some(size(px(960.0), px(600.0)));
+        opts.window_min_size = Some(size(px(720.0), px(480.0)));
 
         let mgr = manager.clone();
         let ext = extensions.clone();

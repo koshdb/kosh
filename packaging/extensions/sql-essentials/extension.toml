@@ -1,0 +1,25 @@
+id = "sql-essentials"
+name = "SQL Essentials"
+version = "1.0.0"
+author = "Unstring"
+description = "Read-only SQL examples for exploring tables, duplicate values and grouped counts."
+kind = "dialect_pack"
+enabled = true
+
+[[snippets]]
+dialect = "sql"
+trigger = "sample_rows"
+label = "Preview 25 rows"
+body = "SELECT * FROM table_name LIMIT 25;"
+
+[[snippets]]
+dialect = "sql"
+trigger = "duplicate_keys"
+label = "Find duplicate values"
+body = "SELECT column_name, COUNT(*) AS occurrences FROM table_name GROUP BY column_name HAVING COUNT(*) > 1;"
+
+[[snippets]]
+dialect = "sql"
+trigger = "group_counts"
+label = "Count rows per value"
+body = "SELECT column_name, COUNT(*) AS total FROM table_name GROUP BY column_name ORDER BY total DESC;"

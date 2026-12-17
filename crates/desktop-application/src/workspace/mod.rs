@@ -8,7 +8,6 @@ use gpui::{
 use parking_lot::RwLock;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,6 +68,8 @@ mod query_and_diff_panels;
 mod query_execution;
 mod scripting_tools_panel;
 mod state;
+mod workbench;
+use workbench::{Page, Sheet};
 
 use persistence_helpers::*;
 use state::*;
@@ -190,13 +191,12 @@ pub struct KoshWorkspace {
     // Non-macOS fallback menu bar + Search & Modals
     #[cfg(not(target_os = "macos"))]
     pub(crate) non_mac_menu_bar: Entity<ui_components::menu::AppMenuBar>,
+    sheet: Option<Sheet>,
     pub(crate) show_search_everywhere: bool,
     pub(crate) search_mode: SearchMode,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_scroll: ScrollHandle,
     pub(crate) search_selected_idx: usize,
-    pub(crate) cached_workspace_files: Vec<PathBuf>,
-    pub(crate) cached_workspace_files_at: Option<std::time::Instant>,
     pub(crate) cached_search_results: Vec<SearchCandidate>,
     pub(crate) show_hidden_connections: bool,
     pub(crate) hovered_connection_id: Option<Uuid>,
@@ -247,6 +247,11 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut prefs = extensions.load_preferences();
+        if !extensions.config_dir().join("preferences.json").exists()
+            && matches!(window.appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight)
+        {
+            prefs.active_theme_id = "modern-light".into();
+        }
         if !ui_assets::BUNDLED_UI_FONTS.contains(&prefs.ui_font_family.as_str())
             && !ui_assets::BUNDLED_MONO_FONTS.contains(&prefs.ui_font_family.as_str())
         {
@@ -258,6 +263,7 @@ impl KoshWorkspace {
         if prefs.ui_scale <= 0.1 {
             prefs.ui_scale = 1.0;
         }
+        let offer_keys = !extensions.config_dir().join("keymap.json").exists();
         let keymap = extensions.load_keymap();
         cx.set_global(GlobalKeymap(keymap.clone()));
         let theme_spec = extensions.theme_by_id(&prefs.active_theme_id);
@@ -268,7 +274,7 @@ impl KoshWorkspace {
         );
 
         let mut profiles = load_saved_profiles(extensions.config_dir());
-        if profiles.is_empty() {
+        if profiles.is_empty() && database_drivers::session_manager::is_builtin(&EngineKind::Sqlite) {
             let demo_sqlite_path = extensions.config_dir().join("kosh_sample_playground.sqlite");
             let mut sqlite_demo =
                 ConnectionProfile::new("Kosh Sample SQLite", EngineKind::Sqlite);
@@ -286,9 +292,7 @@ impl KoshWorkspace {
             save_profiles(extensions.config_dir(), &profiles);
         }
 
-        for drv in extensions.external_drivers() {
-            manager.register_external_driver(drv);
-        }
+        manager.replace_external_drivers(extensions.external_drivers());
 
         let initial_conn_id = profiles
             .iter()
@@ -298,7 +302,7 @@ impl KoshWorkspace {
         let initial_engine = initial_conn_id
             .and_then(|id| profiles.iter().find(|p| p.id == id))
             .map(|p| p.engine.clone())
-            .unwrap_or(EngineKind::Sqlite);
+            .unwrap_or(EngineKind::MySql);
 
         let completion_snapshot = Arc::new(RwLock::new(CompletionSnapshot {
             engine: initial_engine.clone(),
@@ -934,15 +938,10 @@ impl KoshWorkspace {
             inspector_filter_input,
             tools_filter_input,
             customize_filter_input,
-            expanded_settings_branches: [
-                "layer:root",
-                "branch:workspace",
-                "branch:grid",
-                "branch:themes",
-            ]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
+            expanded_settings_branches: ["layer:root", "branch:workspace"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
             customize_depth: 1,
             saved_queries,
             save_query_modal: None,
@@ -993,13 +992,12 @@ impl KoshWorkspace {
             ext_install_source_input,
             #[cfg(not(target_os = "macos"))]
             non_mac_menu_bar: ui_components::menu::AppMenuBar::new(window, cx),
+            sheet: None,
             show_search_everywhere: false,
             search_mode: SearchMode::Everything,
             search_input,
             search_scroll: ScrollHandle::new(),
             search_selected_idx: 0,
-            cached_workspace_files: Vec::new(),
-            cached_workspace_files_at: None,
             cached_search_results: Vec::new(),
             show_hidden_connections: false,
             hovered_connection_id: None,
@@ -1036,6 +1034,19 @@ impl KoshWorkspace {
             ws.connect_profile(profile.id, true, window, cx);
         }
 
+        if offer_keys && first_launch && !ws.has_modal_open() {
+            ws.open_sheet(Page::Keys, window, cx);
+        }
+        // X11 can deliver the first expose before GPUI finishes creating the window.
+        // Request a single fresh frame after the event loop takes ownership.
+        #[cfg(target_os = "linux")]
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                window.refresh();
+                cx.notify();
+            });
+        }).detach();
         if auto_check_on_launch {
             ws.schedule_background_update_check(window, cx);
         }
@@ -1921,9 +1932,7 @@ impl Render for KoshWorkspace {
             }))
             .on_action(cx.listener(|this, _: &ReloadExtensions, _, cx| {
                 let _ = this.extensions.reload_all();
-                for drv in this.extensions.external_drivers() {
-                    this.manager.register_external_driver(drv);
-                }
+                this.manager.replace_external_drivers(this.extensions.external_drivers());
                 this.sync_completion_context();
                 this.apply_preferences(cx);
                 this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
@@ -2304,8 +2313,8 @@ impl Render for KoshWorkspace {
                             h_flex()
                                 .id("tb-search-everywhere")
                                 .flex_1()
-                                .min_w(px(140.0))
-                                .max_w(px(360.0))
+                                .min_w(px(60.0))
+                                .max_w(px(264.0))
                                 .h(px(24.0))
                                 .px_2()
                                 .gap_1p5()
@@ -2318,7 +2327,7 @@ impl Render for KoshWorkspace {
                                 .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.85)))
                                 .cursor_pointer()
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Search Everywhere (⌘K) · Quick Open (⌘P) · Switch Panels (⇧⌘P)")
+                                    Tooltip::new("Search commands, tables and tabs")
                                         .build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2345,7 +2354,7 @@ impl Render for KoshWorkspace {
                                                 .text_size(rems(0.82))
                                                 .truncate()
                                                 .text_color(theme.text_muted)
-                                                .child("Search commands, tables, tabs..."),
+                                                .child("Find tables or commands"),
                                         ),
                                 )
                                 .child(
@@ -2369,7 +2378,7 @@ impl Render for KoshWorkspace {
                         )
                         .child({
                             let btn_sz = adaptive_control_size(&self.prefs);
-                            let tb_show_labels = self.prefs.toolbar_label_mode != "icons";
+                            let tb_show_labels = window.viewport_size().width >= px(1050.) && self.prefs.toolbar_label_mode != "icons";
                             h_flex()
                                 .gap_1()
                                 .flex_shrink_0()
@@ -2396,7 +2405,13 @@ impl Render for KoshWorkspace {
                                             this.new_console_tab(window, cx);
                                         })),
                                 )
-                                .child(
+                                .child(Button::new("tb-diagram").ghost().with_size(btn_sz).icon(IconName::Map)
+                                    .tooltip(format!("Schema diagram · {}", shortcut_label(cx, "schema_diagram")))
+                                    .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Diagram,w,cx))))
+                                .child(Button::new("tb-drivers").ghost().with_size(btn_sz).icon(IconName::Puzzle)
+                                    .tooltip(format!("Marketplace · {}", shortcut_label(cx, "marketplace")))
+                                    .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Drivers,w,cx))))
+                                .when(window.viewport_size().width >= px(780.), |el| el.child(
                                     Button::new("tb-layout-cycle")
                                         .ghost()
                                         .with_size(btn_sz)
@@ -2417,7 +2432,7 @@ impl Render for KoshWorkspace {
                                             };
                                             this.switch_layout_preset(next, window, cx);
                                         })),
-                                )
+                                ))
                                 .child(
                                     Button::new("tb-shortcuts")
                                         .ghost()
@@ -2648,6 +2663,7 @@ impl Render for KoshWorkspace {
                     ),
             )
             // 4. Overlays / Modals
+            .when(self.sheet.is_some(), |root| root.child(self.render_sheet(window, cx)))
             .when(self.show_search_everywhere, |root| {
                 root.child(self.render_search_everywhere_modal(&theme, window, cx))
             })

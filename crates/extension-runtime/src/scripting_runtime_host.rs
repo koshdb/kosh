@@ -348,6 +348,17 @@ impl ExtensionHost {
         self.state.lock().logs.clone()
     }
 
+    pub fn install_sql_essentials(&self) -> Result<()> {
+        let source = include_str!("../../../packaging/extensions/sql-essentials/extension.toml");
+        let manifest: ExtensionManifest = toml::from_str(source)?;
+        anyhow::ensure!(manifest.id == "sql-essentials" && manifest.driver.is_none()
+            && manifest.entry_script.is_none() && manifest.theme_file.is_none(), "Expected a snippets-only pack");
+        let dest = self.extensions_dir.join("sql-essentials");
+        fs::create_dir(&dest).context("SQL Essentials folder already exists or is not writable")?;
+        fs::write(dest.join("extension.toml"), source)?;
+        self.reload_all()
+    }
+
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let target_dir = {
             let loaded = self.loaded.lock();

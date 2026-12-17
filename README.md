@@ -1,10 +1,16 @@
 # Kosh
 
+<img src="packaging/assets/kosh.svg" width="72" height="72" alt="Kosh application icon">
+
 [![CI](https://github.com/koshdb/kosh/actions/workflows/ci.yml/badge.svg)](https://github.com/koshdb/kosh/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases/tag/v0.5.7)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**Native, GPU-accelerated multi-database IDE** built in **Rust** and **GPUI** — compiled to a single lightweight binary (Metal 3 on macOS, Vulkan 1.3 on Linux, DirectX 12 on Windows) without Electron, Chromium, or JVM overhead.
+Kosh is an open-source desktop database client for macOS, Windows and Linux. Browse tables, run queries and review pending cell changes in a native Rust workspace.
+
+**0.6 development preview** · [Workbench guide](docs/wiki/Workbench.md) · [Driver packages](docs/wiki/Workbench.md#start-with-a-connection) · [Local editor and agent integration](docs/wiki/Workbench.md#local-tools-for-editors-and-agents) · [Workflow comparison](docs/wiki/Client-comparison.md)
+
+The published 0.5.7 installers include all engines. This development branch builds a smaller client with MySQL and MariaDB support from one driver. Release packaging adds an index of optional downloads. Use `--features bundled` for all drivers in a source build.
 
 - **Website & Downloads**: [kosh.cc.cd](https://kosh.cc.cd) · **Registries Directory**: [kosh.cc.cd/download#registries](https://kosh.cc.cd/download#registries)
 - **Latest Release**: [`v0.5.7`](https://github.com/koshdb/kosh/releases/tag/v0.5.7) · [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.5.7/SHA256SUMS.txt)
@@ -18,10 +24,11 @@
 - **On-demand connections**. Restoring tabs and opening cached schemas work offline. A query or table read connects on demand. Use **Connect / Refresh Schema** for current metadata or **Disconnect Session** to release a profile. Separate saved profiles have separate sessions.
 - **MySQL and MariaDB** release browsing sockets after two idle minutes. Custom SQL and filtered reads retain the session until disconnect to preserve state. Refreshing an active profile reuses the session.
 - **Memory use** varies with results and edits. The first-page cache shares grid cells until edited and holds up to three pages with an estimated 3 MiB cell budget. Clean inactive tabs can unload their grids. Redis and Valkey show collection sizes and up to 4 KiB per string in previews.
-- **11 Built-In Database Engines**: Native async wire drivers for **PostgreSQL**, **MySQL**, **MariaDB**, **SQLite**, **libSQL / Turso**, **DuckDB**, **MongoDB**, **Redis**, **Valkey**, **ClickHouse**, and **Microsoft SQL Server** with pure-Rust TLS (`rustls`), bounded single-connection pools, auto-reconnect, and binary spatial/complex type codecs.
-- **DataGrip & DBeaver Productivity**: Engine-aware Explorer tree, syntax-highlighted SQL/MongoDB/Redis console (`sqlparser` + `tree-sitter` + autocomplete), connection/database-aware Query History (`history.json`), multi-cell inline editing with **Staged SQL Diff**, **Transpose View** (`Rows <-> Columns`), column freezing (`1–6`), top schema-aware `WHERE` filter bar (`Ctrl+Space`), `Cmd/Ctrl+Click` & `F4` relation navigation (`IN (...)`), table presets (**Kosh Modern**, **Classic**, **DBeaver**, **DataGrip**), selection aggregates (`Sum`, `Avg`, `Min..Max`, `Distinct`), and `CSV`/`JSON`/`SQL`/`Markdown` exports.
-- **UI & Theme Studio**: **19 built-in calibrated themes** (including *True Black OLED*, *High Contrast Dark/Light*, *Daylight Crisp*, *Paper Soft*, *Midnight Slate*, *Darcula*, *Dracula*, *Tokyo Night*, *Catppuccin Mocha/Latte*, *Nord*, *One Dark*), bundled Zed open-source fonts (**IBM Plex Sans** & **Lilex**), **3-layer customizable Settings Tree**, full `Tab`/`Shift+Tab` keyboard focus rings, UI scale/zoom (`Mod+=`/`-`/`0`), dockable **Tab Icon Shelf**, and slim single-tab headers.
-- **Security, Auto-Updates & Extensibility**: Authenticated local secret vault (`credentials.vault` via SHA-256-CTR + HMAC-SHA256 backed by `0o600` `vault.key`), pre-flight destructive SQL confirmation (`DROP`, `TRUNCATE`, unfiltered `DELETE`/`UPDATE`), SHA-256-verified in-app **Auto-Updater** with progress & release notes, scrubbed crash diagnostics, Pure-Rust **Rhai** scripting (`100,000` ops cap), and out-of-process **JSON-RPC 2.0** driver plugins (`driver-plugin-sdk`).
+- **Drivers and extensions**. Search Marketplace for database drivers, 19 built-in themes and SQL Essentials completions.
+- **Keyboard layouts**. Choose VS Code, DataGrip, DBeaver or Kosh bindings on first launch. Change individual commands in Settings.
+- **Grid editing**. Select matching values in the visible column, edit them together and inspect the generated SQL. Updating or deleting rows requires a primary key.
+- **Schema diagrams**. Inspect foreign-key links and copy a Graphviz graph from the local catalog.
+- **Local integration**. Run `kosh --stdio` to check SQL syntax and list drivers. An optional schema snapshot enables metadata inspection.
 
 ---
 
@@ -40,7 +47,7 @@ All official binaries and source archives are verified via [`SHA256SUMS.txt`](ht
 | **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.7/Kosh-0.5.7-amd64.deb && sudo apt install ./Kosh-0.5.7-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.5.7) |
 | **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.5.7/Kosh-0.5.7-x86_64.rpm && sudo dnf install ./Kosh-0.5.7-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.5.7) |
 | **Linux** | **Nix Flake** | `github:koshdb/kosh` | **Live** | `nix run github:koshdb/kosh` | [`flake.nix`](flake.nix) |
-| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Binary Live / PR Open | `chmod +x Kosh-0.5.7-x86_64.AppImage && ./Kosh-0.5.7-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
+| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | [Offline test failed](https://github.com/AppImage/appimage.github.io/pull/13787#issuecomment-7819584379) | `chmod +x Kosh-0.5.7-x86_64.AppImage && ./Kosh-0.5.7-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
 | **Linux** | **Arch Linux AUR** | `kosh` / `kosh-bin` | Recipe Synced | `cd packaging/linux/arch/kosh-bin && makepkg -si` | [`packaging/linux/arch/`](packaging/linux/arch/) |
 | **Linux** | **Flatpak / Flathub** | `cd.cc.kosh.Kosh` | Offline Verified | `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml` | [`flathub#11653` Archive](https://github.com/flathub/flathub/pull/11653) · [Manifest](packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
 | **Linux** | **Snapcraft** | `kosh` | Recipe Ready | `snapcraft pack` *(from `packaging/linux/snap/`)* | [`snapcraft.yaml`](packaging/linux/snap/snapcraft.yaml) |
@@ -120,7 +127,7 @@ flowchart LR
 | --- | --- |
 | [`crates/user-interface/components`](crates/user-interface/components) & [`assets`](crates/user-interface/assets) | Custom GPUI component library (split/dock panel compositor, flared tab bars, adaptive controls, overlay scrollbars, SQL AST highlighting, SVG icons, bundled IBM Plex Sans & Lilex fonts). |
 | [`crates/database-domain`](crates/database-domain) | Compact `Value`/`GridData` representation, multi-cell selection, transactional `StagedChanges` SQL generator, DDL templates, `sqlparser` intelligence. |
-| [`crates/database-drivers`](crates/database-drivers) | 11 built-in async database drivers (`rustls`, strict timeouts, bounded pools) + shared OGC WKB/EWKB/WKT & complex type codecs + external JSON-RPC driver bridge. |
+| [`crates/database-drivers`](crates/database-drivers) | 11 supported database engines (`rustls`, strict timeouts, bounded pools) + shared OGC WKB/EWKB/WKT & complex type codecs + external JSON-RPC driver bridge. |
 | [`crates/driver-plugin-sdk`](crates/driver-plugin-sdk) | Out-of-process JSON-RPC 2.0 stdio SDK (`ExternalDriver` trait + `serve_stdio`) and example plugin (`examples/community_driver.rs`). |
 | [`crates/extension-runtime`](crates/extension-runtime) | Sandboxed pure-Rust **Rhai** engine (`100,000` ops cap), `extension.toml` manifest loader, 19 built-in themes, custom snippet packs, keymaps, and user preferences. |
 | [`crates/desktop-application`](crates/desktop-application) | Main `kosh` binary: Explorer, lazy SQL Console (`console_tabs.json`), Data Grid & Inspector, UI & Theme Studio, encrypted `credentials.vault`, Auto-Updater, and Diagnostics. |

@@ -50,6 +50,7 @@ where
 
 pub(super) fn starter_tab_for_engine(engine: &EngineKind) -> (&'static str, &'static str) {
     match engine {
+        EngineKind::MySql | EngineKind::MariaDb => ("Query.sql", "SELECT 1;"),
         EngineKind::MongoDb => (
             "Playground.json",
             "// Press Cmd/Ctrl+Enter to run a MongoDB JSON command\n{\n  \"listCollections\": 1\n}",

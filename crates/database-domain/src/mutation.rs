@@ -196,6 +196,23 @@ impl GridSelection {
         self.active = Some(CellCoord::new(row, col));
     }
 
+    pub fn select_matching_values(
+        anchor: CellCoord, visible: &[usize], value: impl Fn(usize) -> Value,
+    ) -> Option<Self> {
+        if !visible.contains(&anchor.row) {
+            return None;
+        }
+        let target = value(anchor.row);
+        let mut result = Self::default();
+        result.select_single_cell(anchor);
+        for &row in visible {
+            if row != anchor.row && value(row) == target {
+                result.sparse_cells.insert(CellCoord::new(row, anchor.col));
+            }
+        }
+        Some(result)
+    }
+
     pub fn select_all(&mut self, row_count: usize, col_count: usize) {
         self.clear();
         if row_count == 0 || col_count == 0 {
@@ -273,12 +290,37 @@ impl GridSelection {
         set.into_iter().collect()
     }
 
+    /// Limit the status-bar sample without expanding large rectangles or full rows.
+    pub fn sample_cells(&self, col_count: usize, limit: usize) -> (usize, Vec<CellCoord>) {
+        if self.ranges.is_empty() && self.sparse_cells.is_empty() {
+            let cells = self.selected_rows.iter().flat_map(|&r| (0..col_count).map(move |c| CellCoord::new(r,c)));
+            return (self.selected_rows.len().saturating_mul(col_count), cells.take(limit).collect());
+        }
+        if let [range] = self.ranges.as_slice()
+            && self.sparse_cells.is_empty() && self.selected_rows.is_empty()
+        {
+            let (r0, r1, c0, c1) = range.normalized();
+            let cells = (r0..=r1)
+                .filter(|r| range.allowed_rows.as_ref().is_none_or(|set| set.contains(r)))
+                .flat_map(|r| (c0..=c1).map(move |c| CellCoord::new(r,c)));
+            return (range.cell_count(), cells.take(limit).collect());
+        }
+        if self.ranges.is_empty() && self.selected_rows.is_empty() {
+            return (self.sparse_cells.len(), self.sparse_cells.iter().take(limit).copied().collect());
+        }
+        // Multiple overlapping rectangles or mixed row/cell selections need deduplication.
+        let mut cells = self.all_selected_cells(col_count);
+        let total = cells.len();
+        cells.truncate(limit);
+        (total, cells)
+    }
+
     pub fn summary(&self, col_count: usize) -> String {
         if !self.selected_rows.is_empty() && self.ranges.is_empty() && self.sparse_cells.is_empty()
         {
             return format!("{} row(s) selected", self.selected_rows.len());
         }
-        let count = self.all_selected_cells(col_count).len();
+        let (count, _) = self.sample_cells(col_count, 0);
         if count == 0 {
             String::new()
         } else if count == 1 {
@@ -497,29 +539,17 @@ impl StagedChanges {
         }
 
         let build_where_clause = |row: usize| -> Result<String> {
-            let key_indices: Vec<usize> = if !pk_cols.is_empty() {
-                pk_cols.clone()
-            } else {
-                // Fallback: match all non-blob columns of the original row so keyless tables can still update safely
-                (0..columns.len())
-                    .filter(|&c| {
-                        !matches!(grid.get(row, c), Some(Value::Bytes(_)))
-                    })
-                    .collect()
-            };
-            if key_indices.is_empty() {
-                bail!("Row {row} has no identifiable key columns for safe UPDATE/DELETE.");
+            if pk_cols.is_empty() {
+                bail!("Grid updates and deletes need a primary key. Matching by cell values could change multiple rows.");
             }
-            let predicates: Vec<String> = key_indices
-                .into_iter()
+            if pk_cols.iter().any(|&c| grid.get(row, c).is_none_or(Value::is_null)) {
+                bail!("Cannot identify row {} with a missing or NULL primary key.", row + 1);
+            }
+            let predicates: Vec<String> = pk_cols.iter().copied()
                 .map(|c| {
                     let col_name = engine.quote_identifier(&columns[c].name);
-                    let orig = grid.get(row, c).unwrap_or(&Value::Null);
-                    if orig.is_null() {
-                        format!("{col_name} IS NULL")
-                    } else {
-                        format!("{col_name} = {}", orig.to_sql_literal())
-                    }
+                    let orig = grid.get(row, c).expect("checked primary key");
+                    format!("{col_name} = {}", orig.to_sql_literal())
                 })
                 .collect();
             Ok(predicates.join(" AND "))
@@ -587,6 +617,39 @@ impl StagedChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_selection_respects_filters_and_value_types() {
+        let values = [Value::Null, Value::I64(1), Value::Null, Value::Text("1".into()), Value::I64(1), Value::Null];
+        let select = |row| GridSelection::select_matching_values(CellCoord::new(row, 2), &[5,4,3,1,0], |r| values[r].clone());
+        assert!(select(2).is_none());
+        assert_eq!(select(1).unwrap().all_selected_cells(3), [CellCoord::new(1,2), CellCoord::new(4,2)]);
+        assert_eq!(select(0).unwrap().all_selected_cells(3), [CellCoord::new(0,2), CellCoord::new(5,2)]);
+    }
+
+    #[test]
+    fn selection_summary_does_not_materialize_a_large_rectangle() {
+        let mut selection = GridSelection::default();
+        selection.select_all(5000, 1000);
+        assert_eq!(selection.summary(1000), "5000000 cells selected");
+        let (total, cells) = selection.sample_cells(1000, 5000);
+        assert_eq!((total, cells.len()), (5000000, 5000));
+        selection.select_all_visible(&[9, 1, 6], 4);
+        assert_eq!(selection.sample_cells(4, 12).1, selection.all_selected_cells(4));
+    }
+
+    #[test]
+    fn ambiguous_mutations_do_not_generate_sql() {
+        let mut grid = GridData::new(1);
+        grid.push_row(vec![Value::Null]);
+        let mut cols = [ColumnMeta::simple("id","INT")];
+        let mut changes = StagedChanges::default();
+        changes.stage_delete_rows(&[0]);
+        let table = TableRef::new(None, "events");
+        assert!(changes.build_sql_statements(&EngineKind::MySql,&table,&cols,&grid).is_err());
+        cols[0].is_primary_key = true;
+        assert!(changes.build_sql_statements(&EngineKind::MySql,&table,&cols,&grid).is_err());
+    }
 
     #[test]
     fn filtered_selection_selects_only_visible_rows_and_persists_after_unfilter() {

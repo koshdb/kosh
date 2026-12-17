@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.7)"
+        description: "Release tag to build and publish (e.g. v0.6.0)"
         required: true
-        default: "v0.5.7"
+        default: "v0.6.0"
 
 permissions:
   contents: write
@@ -26,14 +26,18 @@ jobs:
       version: ${{ steps.info.outputs.version }}
       is_prerelease: ${{ steps.info.outputs.is_prerelease }}
     steps:
+      - uses: actions/checkout@v7
       - id: info
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+            TAG="$REQUESTED_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
           VERSION="${TAG#v}"
+          test "$TAG" = "v$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)" || { echo "Version does not match Cargo.toml"; exit 1; }
           IS_PRE="false"
           if echo "$TAG" | grep -q '-'; then
             IS_PRE="true"
@@ -45,6 +49,8 @@ jobs:
   macos-universal:
     name: macOS Universal (arm64 + x86_64)
     needs: meta
+    env:
+      KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -52,6 +58,14 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and pin optional drivers
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=11.0 python3 scripts/build_drivers.py --target aarch64-apple-darwin
+          MACOSX_DEPLOYMENT_TARGET=11.0 python3 scripts/build_drivers.py --target x86_64-apple-darwin
+          python3 -B scripts/test_drivers.py
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -76,6 +90,7 @@ jobs:
         with:
           name: kosh-macos-universal
           path: |
+            dist/drivers/*
             dist/macos/*.dmg
             dist/macos/*.pkg
             dist/macos/*.tar.gz
@@ -83,6 +98,8 @@ jobs:
   windows:
     name: Windows (${{ matrix.arch }})
     needs: meta
+    env:
+      KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -101,6 +118,13 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and pin optional drivers
+        run: |
+          python scripts/build_drivers.py --target ${{ matrix.target }}
+          python -B scripts/test_drivers.py
       - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -221,6 +245,7 @@ jobs:
         with:
           name: kosh-windows-${{ matrix.file_arch }}
           path: |
+            dist/drivers/*
             dist/windows/*.msi
             dist/windows/*.msix
             dist/windows/*.zip
@@ -231,6 +256,8 @@ jobs:
   linux:
     name: Linux (${{ matrix.file_arch }})
     needs: meta
+    env:
+      KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -250,7 +277,14 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build and pin optional drivers
+        run: |
+          python3 scripts/build_drivers.py
+          python3 -B scripts/test_drivers.py
       - run: cargo build --release --locked -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -276,6 +310,7 @@ jobs:
 
           chmod +x packaging/linux/appimage/build_appimage.sh
           ./packaging/linux/appimage/build_appimage.sh
+          xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
 
           # Standalone binary tarball
           STAGE="dist/linux/stage-${{ matrix.file_arch }}"
@@ -289,6 +324,7 @@ jobs:
         with:
           name: kosh-linux-${{ matrix.file_arch }}
           path: |
+            dist/drivers/*
             dist/linux/*.deb
             dist/linux/*.rpm
             dist/linux/*.AppImage
@@ -350,12 +386,11 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - Linux AppImages include XKB libraries for minimal X11 installations.
-            - MySQL and MariaDB keep the selected transport instead of opening a second connection to probe a local socket. Reconnect no longer replays user SQL after a lost connection.
-            - Restore tabs and browse cached schemas without opening remote connections. Open a table or run a query to connect.
-            - Reuse one session per profile across concurrent requests and schema refreshes. MySQL and MariaDB release browsing sockets after two idle minutes. Custom SQL keeps the session open to preserve state.
-            - Share cached grid cells until edited and allocate wide results as rows arrive. Redis and Valkey previews show collection sizes and up to 4 KiB of each string.
-            - Disconnect in the background and prevent late connection results from reopening a disconnected profile.
+            - The standard installer includes the MySQL driver, which also supports MariaDB. Install other drivers from Marketplace when you need them.
+            - Choose a keyboard layout, preview themes and add SQL Essentials.
+            - Review foreign keys and copy a Graphviz diagram from the cached schema.
+            - Select equal values in a grid column. Updating or deleting existing rows through the grid now requires primary key metadata.
+            - Quick Open searches loaded schemas and open files without walking the launch directory.
 
             ### Package Managers & Downloads
             | Channel / Platform | Install Command / Package |
@@ -397,7 +432,7 @@ jobs:
             Write-Host "Skipping Chocolatey push (CHOCOLATEY_API_KEY not set)."
             exit 0
           }
-          $nupkg = Get-ChildItem -Path "win-x64\*.nupkg" | Select-Object -First 1
+          $nupkg = Get-ChildItem -Path "win-x64" -Filter "*.nupkg" -Recurse | Select-Object -First 1
           if ($nupkg) {
             choco push $nupkg.FullName --source https://push.chocolatey.org/ --api-key "$env:CHOCO_KEY" --force
           }

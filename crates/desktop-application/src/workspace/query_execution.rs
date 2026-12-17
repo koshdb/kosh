@@ -1953,13 +1953,13 @@ impl KoshWorkspace {
             (cid, src.schema, src.name)
         } else {
             if let Some(grid) = &tab.grid {
-                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                grid.update(cx, |g, cx| g.stop_paging(cx));
             }
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
             if let Some(grid) = &tab.grid {
-                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                grid.update(cx, |g, cx| g.stop_paging(cx));
             }
             return;
         };
@@ -2006,25 +2006,22 @@ impl KoshWorkspace {
                 match next_res {
                     Ok(res) => {
                         let added = res.grid.row_count;
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            if tab.result_generation == expected_gen {
-                                if let Some(grid) = &tab.grid {
-                                    grid.update(cx, |g, cx| {
-                                        g.append_result_page(res, cx);
-                                    });
-                                }
-                                this.status_notice =
-                                    format!("Loaded +{added} more rows for {tname}");
-                            } else if let Some(grid) = &tab.grid {
-                                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
-                            }
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == expected_gen
+                            && let Some(grid) = &tab.grid
+                        {
+                            this.status_notice = match grid.update(cx, |g, cx| g.append_result_page(res, cx)) {
+                                Ok(()) => format!("Loaded {added} more rows for {tname}"),
+                                Err(message) => message.into(),
+                            };
                         }
                     }
                     Err(err) => {
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == expected_gen
                             && let Some(grid) = &tab.grid
                         {
-                            grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                            grid.update(cx, |g, cx| g.stop_paging(cx));
                         }
                         this.status_notice = format!("Paging {tname} failed: {err:#}");
                     }

@@ -12,6 +12,9 @@ repository.workspace = true
 name = "kosh"
 path = "src/main.rs"
 
+[features]
+bundled = ["database-drivers/default"]
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
@@ -36,7 +39,7 @@ url.workspace = true
 uuid.workspace = true
 database-domain = { path = "../database-domain" }
 driver-plugin-sdk = { path = "../driver-plugin-sdk" }
-database-drivers = { path = "../database-drivers" }
+database-drivers = { path = "../database-drivers", default-features = false, features = ["driver-mysql"] }
 extension-runtime = { path = "../extension-runtime" }
 ui-components.workspace = true
 ui-assets.workspace = true

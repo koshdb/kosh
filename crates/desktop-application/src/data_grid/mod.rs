@@ -565,16 +565,17 @@ impl DataGridView {
         if col_count == 0 {
             return None;
         }
-        let coords = self.selection.all_selected_cells(col_count);
-        if coords.len() <= 1 {
+        let (total, coords) = self.selection.sample_cells(col_count, 5000);
+        if total <= 1 {
             return None;
         }
-        let vals: Vec<Value> = coords
-            .iter()
-            .take(5000)
-            .map(|c| self.effective_cell_value(c.row, c.col))
-            .collect();
-        SelectionAggregateSummary::from_values(vals.iter(), coords.len())
+        let values = coords.iter().map(|coord| {
+            self.staged.cell_edits.get(coord)
+                .or_else(|| self.result.grid.get(coord.row, coord.col))
+                .or_else(|| self.staged.inserted_rows.get(coord.row.checked_sub(self.result.grid.row_count)?)?.get(coord.col))
+                .unwrap_or(&Value::Null)
+        });
+        SelectionAggregateSummary::from_values(values, total)
     }
 
     pub fn active_cell_info(&self) -> Option<(CellCoord, String, String, Value)> {
@@ -607,9 +608,20 @@ impl DataGridView {
         }
     }
 
+    fn filter_enabled_with_text(&self, cx: &App) -> bool {
+        self.filter_enabled && !self.filter_input.read(cx).value().trim().is_empty()
+    }
+
+    pub fn stop_paging(&mut self, cx: &mut Context<Self>) {
+        self.result.has_more = false;
+        self.set_loading_more(false, cx);
+    }
+
     pub fn trigger_load_more_if_needed(&mut self, cx: &mut Context<Self>) {
         let cur_total = self.result.grid.row_count + self.staged.inserted_rows.len();
-        if self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS {
+        if self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS
+            && self.staged.inserted_rows.is_empty() && !self.filter_enabled_with_text(cx)
+        {
             self.loading_more = true;
             cx.emit(DataGridEvent::LoadMoreRequested);
             cx.notify();
@@ -686,26 +698,39 @@ impl DataGridView {
         cx.notify();
     }
 
-    pub fn append_result_page(&mut self, next_page: QueryResult, cx: &mut Context<Self>) {
+    pub fn append_result_page(&mut self, next_page: QueryResult, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        if !self.staged.inserted_rows.is_empty() {
+            self.set_loading_more(false, cx);
+            return Err("Finish inserted rows before loading more data");
+        }
+        if self.result.grid.approx_mem_bytes().saturating_add(next_page.grid.approx_mem_bytes()) > 4 * 1024 * 1024 {
+            self.stop_paging(cx);
+            return Err("Grid reached 4 MiB. Narrow the filter or select fewer columns.");
+        }
         self.loading_more = false;
         let same_shape = next_page.columns.len() == self.result.columns.len()
             && (self.result.grid.col_count == 0
                 || next_page.grid.col_count == self.result.grid.col_count);
-        if same_shape {
+        if !same_shape || !self.result.columns.iter().zip(&next_page.columns).all(|(a,b)| a.name == b.name) {
+            self.stop_paging(cx);
+            return Err("Columns changed. Refresh the table before continuing.");
+        }
+        {
             if self.result.grid.col_count == 0 {
                 self.result.grid.col_count = next_page.grid.col_count;
             }
             std::sync::Arc::make_mut(&mut self.result.grid.cells)
                 .extend(std::sync::Arc::unwrap_or_clone(next_page.grid.cells));
             self.result.grid.row_count += next_page.grid.row_count;
-            self.result.has_more = next_page.has_more;
-            self.result.page_offset = next_page.page_offset;
+            // Keep the first offset. row_count already includes every appended page.
+            self.result.has_more = next_page.has_more && next_page.grid.row_count > 0;
             if let Some(total) = next_page.total_estimated_rows {
                 self.result.total_estimated_rows = Some(total);
             }
             self.rebuild_display_rows(cx);
         }
         cx.notify();
+        Ok(())
     }
 
     pub fn set_result_with_fks(
@@ -1249,6 +1274,14 @@ impl DataGridView {
             input.focus(window, cx);
         });
         cx.notify();
+    }
+
+    fn select_matching(&mut self, anchor: CellCoord, cx: &mut Context<Self>) {
+        if let Some(selection) = GridSelection::select_matching_values(anchor, &self.display_rows, |row| self.effective_cell_value(row, anchor.col)) {
+            self.selection = selection;
+            self.context_menu = None;
+            cx.notify();
+        }
     }
 
     pub fn begin_edit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2533,6 +2566,13 @@ impl DataGridView {
             cx.stop_propagation();
             return;
         }
+        if shortcut_matches(cx, "grid_select_matching", &ev.keystroke) {
+            if let Some(anchor) = self.selection.active {
+                self.select_matching(anchor, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if shortcut_matches(cx, "grid_select_all", &ev.keystroke) {
             if self.active_filter_row_set().is_some() {
                 self.selection.select_all_visible(&self.display_rows, col_count);
@@ -3161,6 +3201,13 @@ impl DataGridView {
                         shortcut_label(cx, "grid_edit_cell"),
                         false,
                         Box::new(move |this, window, cx| this.begin_edit_at(cm.coord, window, cx)),
+                    ))
+                    .child(item_row(
+                        "ctx-select-matching",
+                        "Select Matching Values in Column".into(),
+                        shortcut_label(cx, "grid_select_matching"),
+                        false,
+                        Box::new(move |this, _, cx| this.select_matching(cm.coord, cx)),
                     ))
                     .child(item_row(
                         "ctx-null",
@@ -6052,6 +6099,8 @@ impl Render for DataGridView {
 
                             let need_more = range.end + 36 >= view.display_rows.len()
                                 && view.result.has_more
+                                && view.staged.inserted_rows.is_empty()
+                                && !view.filter_enabled_with_text(cx)
                                 && !view.loading_more
                                 && (existing_rows + view.staged.inserted_rows.len()) < MAX_PROGRESSIVE_ROWS;
 
@@ -6607,6 +6656,8 @@ impl Render for DataGridView {
 
                             let need_more = r_vis_end + 16 >= view.display_rows.len()
                                 && view.result.has_more
+                                && view.staged.inserted_rows.is_empty()
+                                && !view.filter_enabled_with_text(cx)
                                 && !view.loading_more
                                 && (existing_rows + view.staged.inserted_rows.len()) < MAX_PROGRESSIVE_ROWS;
 

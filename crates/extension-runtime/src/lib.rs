@@ -64,6 +64,19 @@ mod tests {
     }
 
     #[test]
+    fn sql_essentials_is_declarative_and_can_be_disabled() {
+        let tmp = std::env::temp_dir().join(format!("kosh-snippets-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let host = ExtensionHost::with_dirs(tmp.clone(), tmp.join("extensions")).unwrap();
+        host.install_sql_essentials().unwrap();
+        assert_eq!(host.snippets_for_autocomplete().len(),3);
+        assert!(host.external_drivers().is_empty());
+        assert!(host.install_sql_essentials().is_err());
+        host.set_extension_enabled("sql-essentials",false).unwrap();
+        assert!(host.snippets_for_autocomplete().is_empty());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn ui_preferences_table_presets_and_clean_defaults_work() {
         let mut prefs = UiPreferences::default();
         assert_eq!(prefs.tab_shelf_position, "auto");

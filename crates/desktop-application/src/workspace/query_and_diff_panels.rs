@@ -70,7 +70,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::Plan => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let has_plan = self
                     .tabs
                     .get(self.active_tab_idx)
@@ -217,7 +217,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::SqlDiff => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let (stmts, diff_err, staged_count, target_tbl) =
                     match self.tabs.get(self.active_tab_idx) {
                         Some(t) => match &t.grid {
@@ -417,7 +417,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::History => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let limit = self.prefs.max_history_entries;
                 let hist_q = self.history_filter_input.read(cx).value().trim().to_ascii_lowercase();
                 let filtered_indices: std::sync::Arc<Vec<usize>> = std::sync::Arc::new(
@@ -796,7 +796,7 @@ impl KoshWorkspace {
             WorkspaceSection::Inspector => self.render_inspector_panel(&theme, window, cx).into_any_element(),
             WorkspaceSection::Ddl => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let ddl_val = self.ddl_editor.read(cx).value().to_string();
                 let ddl_q = self.ddl_filter_input.read(cx).value().trim().to_ascii_lowercase();
                 let mono = cx.theme().mono_font_family.clone();
@@ -1093,7 +1093,7 @@ impl KoshWorkspace {
 
         let tabs_count = self.tabs.len();
         let active_tab_idx = self.active_tab_idx;
-        let console_pill_r = r_pill(cx);
+        let console_pill_r = r_xs(cx);
 
         v_flex()
             .size_full()
@@ -1104,7 +1104,7 @@ impl KoshWorkspace {
             .child(
                 h_flex()
                     .w_full()
-                    .min_h(rems(2.1))
+                    .min_h(rems(1.85))
                     .py_0p5()
                     .px_2()
                     .gap_2()
@@ -1170,8 +1170,8 @@ impl KoshWorkspace {
                                     .h(px(22.0))
                                     .flex_shrink_0()
                                     .items_center()
-                                    .px_2p5()
-                                    .gap_1p5()
+                                    .px_1p5()
+                                    .gap_1()
                                     .rounded(console_pill_r)
                                     .border_1()
                                     .border_color(pill_border)
@@ -1272,7 +1272,7 @@ impl KoshWorkspace {
                             })),
                     )
                     .child({
-                        let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                        let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                         let is_running = active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id));
                         let is_dirty = active_tab.is_some_and(|t| t.dirty);
                         h_flex()

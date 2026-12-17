@@ -383,9 +383,7 @@ impl KoshWorkspace {
                                             .label("Reload")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 let _ = this.extensions.reload_all();
-                                                for drv in this.extensions.external_drivers() {
-                                                    this.manager.register_external_driver(drv);
-                                                }
+                                                this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 let _ = window;
@@ -480,6 +478,7 @@ impl KoshWorkspace {
                                                     .label("Remove")
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         let _ = this.extensions.remove_extension(&id_rm);
+                                                        this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                         this.sync_completion_context();
                                                         this.apply_preferences(cx);
                                                         this.status_notice = "Removed extension.".to_string();
@@ -488,6 +487,7 @@ impl KoshWorkspace {
                                             )
                                             .child(Switch::new(SharedString::from(format!("ext-sw-{id}"))).with_size(in_sz).checked(enabled).on_click(cx.listener(move |this, val, _, cx| {
                                                 let _ = this.extensions.set_extension_enabled(&id, *val);
+                                                this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 cx.notify();
@@ -866,9 +866,7 @@ impl KoshWorkspace {
                 Ok(m) => {
                     self.ext_install_source_input
                         .update(cx, |i, cx| i.set_value("", window, cx));
-                    for drv in self.extensions.external_drivers() {
-                        self.manager.register_external_driver(drv);
-                    }
+                    self.manager.replace_external_drivers(self.extensions.external_drivers());
                     self.sync_completion_context();
                     self.apply_preferences(cx);
                     self.status_notice = format!("Installed extension: {} v{}", m.name, m.version);
@@ -900,9 +898,7 @@ impl KoshWorkspace {
                     Ok(m) => {
                         this.ext_install_source_input
                             .update(cx, |i, cx| i.set_value("", window, cx));
-                        for drv in this.extensions.external_drivers() {
-                            this.manager.register_external_driver(drv);
-                        }
+                        this.manager.replace_external_drivers(this.extensions.external_drivers());
                         this.sync_completion_context();
                         this.apply_preferences(cx);
                         this.status_notice =

@@ -131,7 +131,7 @@ impl ConnectionModalState {
             preserved_folder: None,
             preserved_hidden: false,
             preserved_options: BTreeMap::new(),
-            engine: EngineKind::PostgreSql,
+            engine: EngineKind::MySql,
             environment: EnvironmentTag::Development,
             tls_mode: TlsMode::Prefer,
             read_only: false,
@@ -140,12 +140,12 @@ impl ConnectionModalState {
                     .placeholder("Paste URI: postgres://user:pass@host:5432/db or mongodb+srv://...")
             }),
             name_input: cx.new(|cx| {
-                InputState::new(window, cx).default_value("PostgreSQL Local")
+                InputState::new(window, cx).default_value("MySQL Local")
             }),
             host_input: cx.new(|cx| InputState::new(window, cx).default_value("127.0.0.1")),
-            port_input: cx.new(|cx| InputState::new(window, cx).default_value("5432")),
-            db_input: cx.new(|cx| InputState::new(window, cx).default_value("postgres")),
-            user_input: cx.new(|cx| InputState::new(window, cx).default_value("postgres")),
+            port_input: cx.new(|cx| InputState::new(window, cx).default_value("3306")),
+            db_input: cx.new(|cx| InputState::new(window, cx)),
+            user_input: cx.new(|cx| InputState::new(window, cx).default_value("root")),
             pass_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)

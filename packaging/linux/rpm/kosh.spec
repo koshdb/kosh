@@ -1,5 +1,5 @@
 Name:           kosh
-Version:        0.5.7
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Native GPU-accelerated multi-database IDE built with Rust and GPUI
 
@@ -20,7 +20,7 @@ ClickHouse, and SQL Server, with Pure-Rust Rhai customization and external drive
 %autosetup
 
 %build
-cargo build --release --locked -p desktop-application
+cargo build --release --locked -p desktop-application --features bundled
 
 %install
 install -Dm755 target/release/kosh %{buildroot}%{_bindir}/kosh

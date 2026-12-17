@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 use database_domain::{
     CellCoord, EngineKind,
-    ForeignKeyInfo, QueryResult, RoutineInfo, TableInfo, Value,
+    ForeignKeyInfo, QueryResult, TableInfo, Value,
 };
 use ui_components::{
     command_palette::PaletteEntry,
@@ -130,8 +130,8 @@ pub(crate) enum SearchAction {
     ActivateConsoleTab(Uuid, usize),
     ActivatePanelTab(EntityId, usize, String),
     OpenFile(PathBuf),
-    OpenTable(Uuid, TableInfo),
-    OpenRoutine(Uuid, RoutineInfo),
+    OpenTable(Uuid, String, String),
+    OpenRoutine(Uuid, String, String),
     ConnectProfile(Uuid),
     SwitchTheme(String),
     ApplyLayout(String),
@@ -141,6 +141,7 @@ pub(crate) enum SearchAction {
     SaveQuery,
     SaveQueryAs,
     FormatSql,
+    Workbench(super::Page),
     RunQuery,
     NewConsole,
     NewConnection,

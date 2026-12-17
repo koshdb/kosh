@@ -575,7 +575,7 @@ impl SelectionAggregateSummary {
         let mut sum = 0.0_f64;
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
-        let mut sampled = false;
+        let mut sampled = total_cells > SAMPLE_CAP;
 
         for (seen, val) in iter.enumerate() {
             if seen >= SAMPLE_CAP {
@@ -624,13 +624,14 @@ impl SelectionAggregateSummary {
         if self.total_cells <= 1 {
             return String::new();
         }
+        let label = if self.sampled { "Sample of" } else { "Sel" };
         if self.numeric_count > 0 {
             let sum_s = format_compact_num(self.sum);
             let avg_s = format_compact_num(self.avg);
-            format!("Sel {} · Σ {sum_s} · μ {avg_s}", self.total_cells)
+            format!("{label} {} · Σ {sum_s} · μ {avg_s}", self.total_cells)
         } else {
             format!(
-                "Sel {} · {} non-null · {} distinct",
+                "{label} {} · {} non-null · {} distinct",
                 self.total_cells, self.non_null_cells, self.distinct_values
             )
         }

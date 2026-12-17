@@ -23,7 +23,7 @@ modules:
         CARGO_HOME: /run/build/kosh/cargo
         LIBCLANG_PATH: /usr/lib/sdk/llvm21/lib
     build-commands:
-      - cargo build --release --locked --offline -p desktop-application
+      - cargo build --release --locked --offline -p desktop-application --features bundled
       - install -Dm755 target/release/kosh /app/bin/kosh
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop /app/share/applications/cd.cc.kosh.Kosh.desktop
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml /app/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml

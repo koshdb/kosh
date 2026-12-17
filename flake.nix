@@ -25,10 +25,10 @@
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "kosh";
-          version = "0.5.7";
+          version = "0.6.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [ "-p" "desktop-application" ];
+          cargoBuildFlags = [ "-p" "desktop-application" "--features" "bundled" ];
 
           nativeBuildInputs = with pkgs; [
             cmake
