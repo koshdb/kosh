@@ -79,7 +79,7 @@ impl KoshWorkspace {
         cx.notify();
 
         let manager = self.manager.clone();
-        let cached = if run_active_tab_after || self.pending_reads.contains_key(&profile_id) {
+        let cached = if run_active_tab_after || self.pending_operations.contains_key(&profile_id) {
             self.catalogs.get(&profile_id).cloned()
         } else {
             None
@@ -93,7 +93,7 @@ impl KoshWorkspace {
                     return;
                 }
                 this.connecting_ids.remove(&profile_id);
-                let pending = this.pending_reads.remove(&profile_id);
+                let pending = this.pending_operations.remove(&profile_id);
                 match outcome {
                     Ok(catalog) => {
                         let summary_product = catalog.server_product.clone();
@@ -135,10 +135,19 @@ impl KoshWorkspace {
                             this.run_active_query(window, cx);
                         } else if let Some(read) = pending {
                             match read {
-                                super::PendingRead::Filter(tab, clause) => {
+                                super::PendingOperation::Query(tab_id, sql, entire_script) => {
+                                    if this.tabs.get(this.active_tab_idx).is_some_and(|t| {
+                                        t.id == tab_id && t.connection_id.or(this.active_connection_id) == Some(profile_id)
+                                    }) {
+                                        this.execute_sql_confirmed(tab_id, profile_id, sql, entire_script, window, cx);
+                                    } else {
+                                        this.status_notice = "Connected. Tab changed, so the query was cancelled.".into();
+                                    }
+                                }
+                                super::PendingOperation::Filter(tab, clause) => {
                                     this.apply_table_where_filter(tab, clause, window, cx);
                                 }
-                                super::PendingRead::Table(schema, name) => {
+                                super::PendingOperation::Table(schema, name) => {
                                     if let Some(table) = arc_cat.find_table(schema.as_deref(), &name) {
                                         this.open_table_data(profile_id, table, window, cx);
                                     }
@@ -262,7 +271,7 @@ impl KoshWorkspace {
     pub(super) fn disconnect_profile(&mut self, id: Uuid) {
         self.connecting_ids.remove(&id);
         self.table_cache.retain(|(cid, _, _), _| *cid != id);
-        self.pending_reads.remove(&id);
+        self.pending_operations.remove(&id);
         let close = self.manager.disconnect(id);
         self.manager.runtime().spawn(async move {
             if let Err(err) = close.await {

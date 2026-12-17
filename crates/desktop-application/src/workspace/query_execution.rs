@@ -741,8 +741,9 @@ impl KoshWorkspace {
             cx.notify();
             return;
         };
-        let Some(session) = self.manager.get_session(conn_id) else {
-            self.connect_profile(conn_id, true, window, cx);
+        let Some(profile) = self.profiles.iter().find(|p| p.id == conn_id) else {
+            self.status_notice = "Choose a saved connection for this tab.".into();
+            cx.notify();
             return;
         };
 
@@ -757,7 +758,7 @@ impl KoshWorkspace {
                 (tab.current_sql(cx), None, 0)
             }
         };
-        let engine = session.engine().clone();
+        let engine = profile.engine.clone();
         let sql = if let Some(sel) = selected_sql.filter(|s| !s.trim().is_empty()) {
             sel
         } else if !run_entire_script && engine.query_language() == database_domain::QueryLanguage::Sql {
@@ -801,7 +802,9 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.connect_profile(conn_id, true, window, cx);
+            self.close_all_modals(window, cx);
+            self.pending_operations.insert(conn_id, super::PendingOperation::Query(tab_id, sql, run_entire_script));
+            self.connect_profile(conn_id, false, window, cx);
             return;
         };
         let engine = session.engine().clone();
@@ -1518,7 +1521,7 @@ impl KoshWorkspace {
         let cached = self.table_cache.remove(&cache_key);
 
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.pending_reads.insert(conn_id, super::PendingRead::Table(schema, tname));
+            self.pending_operations.insert(conn_id, super::PendingOperation::Table(schema, tname));
             self.connect_profile(conn_id, false, window, cx);
             return;
         };
@@ -1673,7 +1676,7 @@ impl KoshWorkspace {
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.pending_reads.insert(conn_id, super::PendingRead::Filter(tab_id, trimmed.clone()));
+            self.pending_operations.insert(conn_id, super::PendingOperation::Filter(tab_id, trimmed.clone()));
             self.status_notice = format!("Reconnecting to filter {tname}...");
             self.connect_profile(conn_id, false, window, cx);
             return;
