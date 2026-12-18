@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, DbEventInfo,
     EngineKind, ForeignKeyInfo, GridData, IndexInfo, QueryResult, RoleInfo, RoutineInfo,
-    RoutineKind, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode, TriggerInfo, Value,
+    RoutineKind, SchemaInfo, TableInfo, TableKind, TableRef, TriggerInfo, Value,
 };
 
 use crate::session_manager::{
@@ -123,12 +123,8 @@ impl MysqlSession {
             opts_builder = opts_builder.db_name(Some(db));
         }
 
-        if matches!(profile.tls_mode, TlsMode::Require | TlsMode::VerifyFull) {
-            let mut ssl = SslOpts::default();
-            if matches!(profile.tls_mode, TlsMode::Require) {
-                ssl = ssl.with_danger_accept_invalid_certs(true);
-            }
-            opts_builder = opts_builder.ssl_opts(Some(ssl));
+        if profile.tls_mode.requires_tls() {
+            opts_builder = opts_builder.ssl_opts(Some(SslOpts::default()));
         }
 
         // mysql_async otherwise opens TCP, reads @@socket, then attempts a

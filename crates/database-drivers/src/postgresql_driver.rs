@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio_postgres::{
-    Client, NoTls, Row,
+    Client, NoTls, Row, config::SslMode,
     types::{FromSql, Kind, Type},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -49,6 +49,20 @@ fn build_postgres_tls_config() -> Result<ClientConfig> {
     Ok(tls_cfg)
 }
 
+fn postgres_tls_mode(profile: TlsMode, uri: SslMode) -> Result<SslMode> {
+    if profile.requires_tls() || uri == SslMode::Require {
+        anyhow::ensure!(
+            profile != TlsMode::Disable && uri != SslMode::Disable,
+            "Conflicting PostgreSQL TLS settings. Check the connection URL and profile."
+        );
+        Ok(SslMode::Require)
+    } else if profile == TlsMode::Disable || uri == SslMode::Disable {
+        Ok(SslMode::Disable)
+    } else {
+        Ok(SslMode::Prefer)
+    }
+}
+
 impl PostgresSession {
     pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
         ensure_tls_crypto_provider();
@@ -72,14 +86,10 @@ impl PostgresSession {
     ) -> Result<(Client, String)> {
         let conn_timeout = connect_timeout_for(profile);
         let mut cfg = tokio_postgres::Config::new();
-        let mut force_plaintext = matches!(profile.tls_mode, TlsMode::Disable);
 
         if let Some(uri) = &profile.uri
             && !uri.is_empty()
         {
-            if uri.to_ascii_lowercase().contains("sslmode=disable") {
-                force_plaintext = true;
-            }
             cfg = uri.parse().context("Invalid PostgreSQL URI")?;
         } else {
             cfg.host(&profile.host);
@@ -94,12 +104,14 @@ impl PostgresSession {
                 cfg.dbname(&profile.database);
             }
         }
+        let mode = postgres_tls_mode(profile.tls_mode, cfg.get_ssl_mode())?;
+        cfg.ssl_mode(mode);
         cfg.application_name("Kosh");
         cfg.connect_timeout(conn_timeout);
         cfg.keepalives(true);
         cfg.keepalives_idle(Duration::from_secs(30));
 
-        let client = if force_plaintext {
+        let client = if mode == SslMode::Disable {
             let (client, connection) = tokio::time::timeout(conn_timeout, cfg.connect(NoTls))
                 .await
                 .context("PostgreSQL connection timed out")??;
@@ -121,21 +133,8 @@ impl PostgresSession {
                     });
                     client
                 }
-                Ok(Err(err)) if matches!(profile.tls_mode, TlsMode::Prefer) => {
-                    tracing::debug!(
-                        "PostgreSQL TLS preferred failed ({err}), falling back to plaintext"
-                    );
-                    let (client, connection) =
-                        tokio::time::timeout(conn_timeout, cfg.connect(NoTls))
-                            .await
-                            .context("PostgreSQL plaintext fallback timed out")??;
-                    tokio::spawn(async move {
-                        if let Err(err) = connection.await {
-                            tracing::warn!("PostgreSQL connection error: {err}");
-                        }
-                    });
-                    client
-                }
+                // The connector negotiates Prefer on this socket. A second
+                // plaintext login would mask TLS and authentication failures.
                 Ok(Err(err)) => return Err(err.into()),
                 Err(_) => anyhow::bail!(
                     "PostgreSQL connection timed out after {}s",
@@ -1661,6 +1660,50 @@ mod tests {
             decode_pg_binary_by_type(&Type::INT4_ARRAY, &arr),
             Value::Json(Arc::from("[10,null,30]"))
         );
+    }
+
+    #[test]
+    fn postgres_tls_respects_the_stronger_requirement() {
+        for mode in [TlsMode::Require, TlsMode::VerifyFull] {
+            assert!(postgres_tls_mode(mode, SslMode::Disable).is_err());
+            assert_eq!(postgres_tls_mode(mode, SslMode::Prefer).unwrap(), SslMode::Require);
+        }
+        assert!(postgres_tls_mode(TlsMode::Disable, SslMode::Require).is_err());
+        assert_eq!(postgres_tls_mode(TlsMode::Prefer, SslMode::Require).unwrap(), SslMode::Require);
+        assert_eq!(postgres_tls_mode(TlsMode::Prefer, SslMode::Disable).unwrap(), SslMode::Disable);
+    }
+
+    #[tokio::test]
+    async fn postgres_declined_tls_and_bad_handshakes_do_not_retry_plaintext() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for (mode, response) in [(TlsMode::Require, b'N'), (TlsMode::VerifyFull, b'N'), (TlsMode::Prefer, b'S')] {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut p = ConnectionProfile::new("TLS fixture", EngineKind::PostgreSql);
+            p.host = "127.0.0.1".into();
+            p.port = Some(server.local_addr().unwrap().port());
+            p.username = "fixture".into();
+            p.tls_mode = mode;
+            let check = async {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut ssl_request = [0; 8];
+                socket.read_exact(&mut ssl_request).await.unwrap();
+                assert_eq!(ssl_request, [0, 0, 0, 8, 4, 210, 22, 47]);
+                socket.write_all(&[response]).await.unwrap();
+                if response == b'N' {
+                    let mut buf = [0; 1];
+                    assert_eq!(socket.read(&mut buf).await.unwrap(), 0);
+                }
+                drop(socket);
+                assert!(tokio::time::timeout(Duration::from_millis(150), server.accept()).await.is_err());
+            };
+            let run = async {
+                let (result, ()) = tokio::join!(PostgresSession::connect(&p), check);
+                assert!(result.is_err());
+            };
+            tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
+        }
     }
 
     #[tokio::test]

@@ -97,10 +97,11 @@ impl ThemeCreatorState {
 pub struct ConnectionModalState {
     pub editing_profile_id: Option<Uuid>,
     pub preserved_uri_raw: Option<String>,
-    pub preserved_uri_display: Option<String>,
+    original_auth: Option<(String, String)>,
     pub preserved_folder: Option<String>,
     pub preserved_hidden: bool,
     pub preserved_options: BTreeMap<String, String>,
+    preserved_limits: Option<(usize, u64)>,
     pub engine: EngineKind,
     pub environment: EnvironmentTag,
     pub tls_mode: TlsMode,
@@ -123,21 +124,27 @@ pub struct ConnectionModalState {
 }
 
 impl ConnectionModalState {
+    pub const TLS_MODES: [TlsMode; 4] = [
+        TlsMode::Disable, TlsMode::Prefer, TlsMode::Require, TlsMode::VerifyFull,
+    ];
+
     pub fn new(window: &mut Window, cx: &mut gpui::App) -> Self {
         Self {
             editing_profile_id: None,
             preserved_uri_raw: None,
-            preserved_uri_display: None,
+            original_auth: None,
             preserved_folder: None,
             preserved_hidden: false,
             preserved_options: BTreeMap::new(),
+            preserved_limits: None,
             engine: EngineKind::MySql,
             environment: EnvironmentTag::Development,
             tls_mode: TlsMode::Prefer,
             read_only: false,
             uri_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Paste URI: postgres://user:pass@host:5432/db or mongodb+srv://...")
+                    .masked(true)
+                    .placeholder("Paste a connection URI")
             }),
             name_input: cx.new(|cx| {
                 InputState::new(window, cx).default_value("MySQL Local")
@@ -169,10 +176,7 @@ impl ConnectionModalState {
         cx: &mut gpui::App,
     ) -> Self {
         let uri_raw = profile.uri.clone();
-        let uri_display = uri_raw
-            .as_deref()
-            .map(crate::encrypted_credential_vault::scrub_uri_credentials);
-        let uri_str = uri_display.clone().unwrap_or_default();
+        let uri_str = uri_raw.clone().unwrap_or_default();
         let name_str = profile.name.clone();
         let host_str = profile.host.clone();
         let port_str = profile.port.map(|p| p.to_string()).unwrap_or_default();
@@ -184,17 +188,19 @@ impl ConnectionModalState {
         Self {
             editing_profile_id: Some(profile.id),
             preserved_uri_raw: uri_raw,
-            preserved_uri_display: uri_display,
+            original_auth: Some((profile.username.clone(), profile.password.clone())),
             preserved_folder: profile.folder.clone(),
             preserved_hidden: profile.hidden,
             preserved_options: profile.options.clone(),
+            preserved_limits: Some((profile.max_rows_per_page, profile.query_timeout_secs)),
             engine: profile.engine.clone(),
             environment: profile.environment,
             tls_mode: profile.tls_mode,
             read_only: profile.read_only,
             uri_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Paste URI: postgres://user:pass@host:5432/db or mongodb+srv://...")
+                    .masked(true)
+                    .placeholder("Paste a connection URI")
                     .default_value(uri_str)
             }),
             name_input: cx.new(|cx| InputState::new(window, cx).default_value(name_str)),
@@ -211,6 +217,7 @@ impl ConnectionModalState {
             file_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("/path/to/database.sqlite or :memory:")
+                    .masked(profile.engine == EngineKind::LibSql)
                     .default_value(file_str)
             }),
             engine_focus: cx.focus_handle(),
@@ -246,6 +253,18 @@ impl ConnectionModalState {
     }
 
     pub fn select_engine(&mut self, engine: EngineKind, window: &mut Window, cx: &mut gpui::App) {
+        if self.engine == engine {
+            return;
+        }
+        // Switching providers must never forward a saved URI or credentials
+        // to a different driver, including a third-party one.
+        self.preserved_uri_raw = None;
+        self.original_auth = None;
+        self.preserved_options.clear();
+        for input in [&self.uri_input, &self.pass_input, &self.file_input] {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.file_input.update(cx, |s, cx| s.set_masked(engine == EngineKind::LibSql, window, cx));
         self.engine = engine.clone();
         let def = ConnectionProfile::new(format!("{} Connection", engine.display_name()), engine.clone());
         let port_str = def.port.map(|p| p.to_string()).unwrap_or_default();
@@ -289,7 +308,7 @@ impl ConnectionModalState {
     }
 
     pub fn cycle_tls(&mut self, delta: isize) {
-        let modes = [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require];
+        let modes = Self::TLS_MODES;
         let cur = modes.iter().position(|m| *m == self.tls_mode).unwrap_or(0) as isize;
         let next = ((cur + delta).rem_euclid(modes.len() as isize)) as usize;
         self.tls_mode = modes[next];
@@ -299,8 +318,14 @@ impl ConnectionModalState {
         let uri = self.uri_input.read(cx).value().to_string();
         match EngineKind::parse_connection_uri(&uri) {
             Ok(profile) => {
+                if self.preserved_uri_raw.as_deref() != Some(uri.as_str()) {
+                    self.preserved_options.clear();
+                }
                 self.preserved_uri_raw = Some(uri);
-                self.preserved_uri_display = None;
+                self.original_auth = Some((profile.username.clone(), profile.password.clone()));
+                self.file_input.update(cx, |s, cx| {
+                    s.set_masked(profile.engine == EngineKind::LibSql, window, cx);
+                });
                 self.engine = profile.engine;
                 self.tls_mode = profile.tls_mode;
                 self.name_input.update(cx, |s, cx| s.set_value(profile.name, window, cx));
@@ -314,7 +339,7 @@ impl ConnectionModalState {
                 self.file_input.update(cx, |s, cx| {
                     s.set_value(profile.file_path.unwrap_or_default(), window, cx)
                 });
-                self.status = Some((false, "Parsed connection URI cleanly.".to_string()));
+                self.status = Some((false, "Connection fields filled from URI.".to_string()));
             }
             Err(err) => {
                 self.status = Some((true, format!("URI error: {err}")));
@@ -333,6 +358,10 @@ impl ConnectionModalState {
         p.folder = self.preserved_folder.clone();
         p.hidden = self.preserved_hidden;
         p.options = self.preserved_options.clone();
+        if let Some((page, timeout)) = self.preserved_limits {
+            p.max_rows_per_page = page;
+            p.query_timeout_secs = timeout;
+        }
         p.host = self.host_input.read(cx).value().to_string();
         p.port = self.port_input.read(cx).value().trim().parse::<u16>().ok();
         p.database = self.db_input.read(cx).value().to_string();
@@ -344,17 +373,15 @@ impl ConnectionModalState {
         }
         let uri_raw = self.uri_input.read(cx).value().to_string();
         let uri_trimmed = uri_raw.trim();
-        if let (Some(preserved), Some(display)) =
-            (self.preserved_uri_raw.as_ref(), self.preserved_uri_display.as_ref())
-            && uri_trimmed == display.trim()
-        {
-            p.uri = Some(sync_password_into_uri(preserved, &p.username, &p.password));
-        } else if !uri_trimmed.is_empty() {
-            p.uri = Some(uri_raw);
-        } else if let Some(preserved) = self.preserved_uri_raw.as_ref()
-            && self.preserved_uri_display.is_none()
-        {
-            p.uri = Some(preserved.clone());
+        if !uri_trimmed.is_empty() {
+            let same_uri = self.preserved_uri_raw.as_deref().map(str::trim) == Some(uri_trimmed);
+            let auth_changed = self.original_auth.as_ref()
+                .is_some_and(|(user, pass)| user != &p.username || pass != &p.password);
+            p.uri = Some(if same_uri && auth_changed {
+                sync_password_into_uri(uri_trimmed, &p.username, &p.password)
+            } else {
+                uri_trimmed.to_owned()
+            });
         }
         p.tls_mode = self.tls_mode;
         p.environment = self.environment;
@@ -365,9 +392,7 @@ impl ConnectionModalState {
 
 fn sync_password_into_uri(uri: &str, username: &str, password: &str) -> String {
     if let Ok(mut parsed) = url::Url::parse(uri.trim()) {
-        if !username.is_empty() {
-            let _ = parsed.set_username(username);
-        }
+        let _ = parsed.set_username(username);
         if !password.is_empty() {
             let _ = parsed.set_password(Some(password));
         } else {

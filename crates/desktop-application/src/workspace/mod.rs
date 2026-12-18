@@ -100,6 +100,7 @@ pub struct KoshWorkspace {
 
     // Connections & Introspection
     pub(crate) profiles: Vec<ConnectionProfile>,
+    profile_load_failed: bool,
     pub(crate) active_connection_id: Option<Uuid>,
     pub(crate) active_table_context: Option<(Uuid, Option<String>, String)>,
     pub(crate) catalogs: HashMap<Uuid, Arc<CatalogSnapshot>>,
@@ -278,8 +279,15 @@ impl KoshWorkspace {
             prefs.background_opacity,
         );
 
-        let mut profiles = load_saved_profiles(extensions.config_dir());
-        if profiles.is_empty() && database_drivers::session_manager::is_builtin(&EngineKind::Sqlite) {
+        let (mut profiles, mut profile_error) = match crate::encrypted_credential_vault::CredentialVault::load_profiles(extensions.config_dir()) {
+            Ok(profiles) => (profiles, None),
+            Err(err) => {
+                tracing::error!("Failed reading saved connections: {err:#}");
+                (Vec::new(), Some(PROFILE_LOAD_ERROR.to_string()))
+            }
+        };
+        let profile_load_failed = profile_error.is_some();
+        if !profile_load_failed && profiles.is_empty() && database_drivers::session_manager::is_builtin(&EngineKind::Sqlite) {
             let demo_sqlite_path = extensions.config_dir().join("kosh_sample_playground.sqlite");
             let mut sqlite_demo =
                 ConnectionProfile::new("Kosh Sample SQLite", EngineKind::Sqlite);
@@ -294,7 +302,7 @@ impl KoshWorkspace {
             duck_demo.file_path = Some(demo_duckdb_path.to_string_lossy().to_string());
             duck_demo.database = demo_duckdb_path.to_string_lossy().to_string();
             profiles = vec![sqlite_demo, duck_demo];
-            save_profiles(extensions.config_dir(), &profiles);
+            profile_error = save_profiles(extensions.config_dir(), &profiles).err();
         }
 
         manager.replace_external_drivers(extensions.external_drivers());
@@ -845,7 +853,7 @@ impl KoshWorkspace {
         }));
 
         let saved_queries = SavedQueries::open(extensions.config_dir());
-        let initial_status = saved_queries.load_error.clone()
+        let initial_status = profile_error.or_else(|| saved_queries.load_error.clone())
             .unwrap_or_else(|| "Ready · Connect or run a query to start".to_string());
         let initial_probe = {
             let raw = tool_input.read(cx).value().to_string();
@@ -871,6 +879,7 @@ impl KoshWorkspace {
             completion_snapshot,
             completion_provider,
             profiles,
+            profile_load_failed,
             active_connection_id: active_conn_from_tab,
             active_table_context: None,
             catalogs: load_initial_cached_catalogs(extensions.config_dir(), active_conn_from_tab),

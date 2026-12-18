@@ -5,7 +5,7 @@ use futures::{StreamExt as _, TryStreamExt};
 use mongodb::{
     Client,
     bson::{Bson, Document, doc},
-    options::ClientOptions,
+    options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions},
     results::CollectionType,
 };
 use parking_lot::RwLock;
@@ -30,37 +30,49 @@ pub struct MongoSession {
     query_timeout: Duration,
 }
 
+async fn mongo_options(profile: &ConnectionProfile, timeout: Duration) -> Result<ClientOptions> {
+    let mut opts = if let Some(uri) = profile.uri.as_deref().filter(|uri| !uri.is_empty()) {
+        tokio::time::timeout(timeout, ClientOptions::parse(uri))
+            .await
+            .context("MongoDB URI/SRV resolution timed out")?
+            .context("Failed parsing MongoDB URI")?
+    } else {
+        let mut opts = ClientOptions::default();
+        opts.hosts = vec![ServerAddress::Tcp {
+            host: profile.host.clone(),
+            port: Some(profile.effective_port()),
+        }];
+        if !profile.database.is_empty() {
+            opts.default_database = Some(profile.database.clone());
+        }
+        if !profile.username.is_empty() {
+            let mut auth = Credential::default();
+            auth.username = Some(profile.username.clone());
+            auth.password = Some(profile.password.clone());
+            auth.source = opts.default_database.clone();
+            opts.credential = Some(auth);
+        }
+        opts
+    };
+    if profile.tls_mode.requires_tls() {
+        match &opts.tls {
+            None => opts.tls = Some(Tls::Enabled(TlsOptions::default())),
+            Some(Tls::Disabled) => anyhow::bail!("This MongoDB profile requires TLS"),
+            Some(Tls::Enabled(tls)) => anyhow::ensure!(
+                tls.allow_invalid_certificates != Some(true),
+                "This MongoDB profile requires certificate verification"
+            ),
+        }
+    }
+    Ok(opts)
+}
+
 impl MongoSession {
     pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
         ensure_tls_crypto_provider();
         let conn_timeout = connect_timeout_for(profile);
         let query_timeout = query_timeout_for(profile);
-        let uri = if let Some(u) = &profile.uri
-            && !u.is_empty()
-        {
-            u.clone()
-        } else if !profile.username.is_empty() {
-            format!(
-                "mongodb://{}:{}@{}:{}/{}",
-                profile.username,
-                profile.password,
-                profile.host,
-                profile.effective_port(),
-                profile.database
-            )
-        } else {
-            format!(
-                "mongodb://{}:{}/{}",
-                profile.host,
-                profile.effective_port(),
-                profile.database
-            )
-        };
-
-        let mut opts = tokio::time::timeout(conn_timeout, ClientOptions::parse(&uri))
-            .await
-            .context("MongoDB URI/SRV resolution timed out")?
-            .context("Failed parsing MongoDB URI")?;
+        let mut opts = mongo_options(profile, conn_timeout).await?;
         opts.app_name = Some("Kosh".to_string());
         opts.max_pool_size = Some(1);
         opts.min_pool_size = Some(0);
@@ -1103,6 +1115,26 @@ fn relaxed_js_to_strict_json(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn strict_mongodb_transport_validates_uri_options_and_keeps_credentials_separate() {
+        let mut p = ConnectionProfile::new("fixture", EngineKind::MongoDb);
+        p.tls_mode = database_domain::TlsMode::VerifyFull;
+        p.username = "user@host".into();
+        p.password = "a:/?#@%".into();
+        let timeout = Duration::from_secs(2);
+        let opts = mongo_options(&p, timeout).await.unwrap();
+        assert!(matches!(opts.tls, Some(Tls::Enabled(_))));
+        let auth = opts.credential.unwrap();
+        assert_eq!(auth.username.as_deref(), Some("user@host"));
+        assert_eq!(auth.password.as_deref(), Some("a:/?#@%"));
+        for query in ["tls=false", "tls=true&tlsAllowInvalidCertificates=true"] {
+            p.uri = Some(format!("mongodb://localhost:27017/?{query}"));
+            assert!(mongo_options(&p, timeout).await.is_err());
+        }
+        p.uri = Some("mongodb://localhost:27017/?tls=true".into());
+        assert!(mongo_options(&p, timeout).await.is_ok());
+    }
 
     #[test]
     fn translates_mongosh_find_and_objectid() {

@@ -8,7 +8,7 @@ use gpui::{
 use std::rc::Rc;
 use database_domain::{
     EngineKind, EnvironmentTag,
-    TlsMode, synthesize_table_ddl,
+    synthesize_table_ddl,
 };
 use ui_components::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
@@ -1210,7 +1210,7 @@ impl KoshWorkspace {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(field_label("Quick Connection URI"))
+                        .child(field_label("Connection URI · overrides host and port"))
                         .child(
                             h_flex()
                                 .gap_1p5()
@@ -1291,7 +1291,7 @@ impl KoshWorkspace {
                     col.child(
                         v_flex()
                             .gap_1()
-                            .child(field_label("Database File Path (or :memory:)"))
+                            .child(field_label(if modal.engine == EngineKind::LibSql { "Database URL or local path" } else { "Database file or :memory:" }))
                             .child(Input::new(&modal.file_input).with_size(Size::Small)),
                     )
                 })
@@ -1388,7 +1388,7 @@ impl KoshWorkspace {
                                         .child(Icon::new(IconName::DbShield).size(px(13.0))),
                                 )
                                 .children(
-                                    [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require]
+                                    crate::dialog_states::ConnectionModalState::TLS_MODES
                                         .into_iter()
                                         .map(|tls| {
                                             let active = modal.tls_mode == tls;

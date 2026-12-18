@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode, Value,
+    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, Value,
 };
 
 use crate::session_manager::{
@@ -52,7 +52,7 @@ impl ClickHouseSession {
         {
             uri.clone()
         } else {
-            let scheme = if matches!(profile.tls_mode, TlsMode::Require | TlsMode::VerifyFull) {
+            let scheme = if profile.tls_mode.requires_tls() {
                 "https"
             } else {
                 "http"
@@ -60,6 +60,10 @@ impl ClickHouseSession {
             format!("{scheme}://{}:{}", profile.host, profile.effective_port())
         };
 
+        anyhow::ensure!(
+            !profile.tls_mode.requires_tls() || url.starts_with("https://"),
+            "This ClickHouse profile requires an https:// URL"
+        );
         let mut client = Client::default()
             .with_url(url)
             .with_setting("max_execution_time", query_timeout.as_secs().to_string());
@@ -492,5 +496,19 @@ fn json_to_value_typed(v: &serde_json::Value, ch_type: &str) -> Value {
             ))
         }
         other => Value::Json(std::sync::Arc::from(other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn strict_transport_rejects_http_before_connecting() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::ClickHouse);
+        profile.tls_mode = database_domain::TlsMode::Require;
+        profile.uri = Some("http://127.0.0.1:1".into());
+        let err = ClickHouseSession::connect(&profile).await.err().expect("HTTP rejected");
+        assert!(err.to_string().contains("requires"));
     }
 }

@@ -166,14 +166,15 @@ pub(super) fn open_path_in_os(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
 }
 
-pub(super) fn load_saved_profiles(config_dir: &std::path::Path) -> Vec<ConnectionProfile> {
-    crate::encrypted_credential_vault::CredentialVault::load_profiles(config_dir)
-}
+pub(super) const PROFILE_LOAD_ERROR: &str =
+    "Saved connections could not be read. Check connections.json, credentials.vault and vault.key, then restart.";
 
-pub(super) fn save_profiles(config_dir: &std::path::Path, profiles: &[ConnectionProfile]) {
-    if let Err(err) = crate::encrypted_credential_vault::CredentialVault::save_profiles(config_dir, profiles) {
-        tracing::error!("Failed saving connections safely: {err:#}");
-    }
+pub(super) fn save_profiles(config_dir: &std::path::Path, profiles: &[ConnectionProfile]) -> Result<(), String> {
+    crate::encrypted_credential_vault::CredentialVault::save_profiles(config_dir, profiles)
+        .map_err(|err| {
+            tracing::error!("Failed saving connections: {err:#}");
+            "Connection changes were not saved. Check vault access and available disk space.".into()
+        })
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

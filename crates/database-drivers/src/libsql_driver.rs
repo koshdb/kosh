@@ -38,6 +38,10 @@ impl LibSqlSession {
         let target = Self::remote_target(profile).context(
             "Remote libSQL / Turso connections require a libsql://, https://, or http:// URL",
         )?;
+        anyhow::ensure!(
+            !profile.tls_mode.requires_tls() || !target.starts_with("http://"),
+            "This libSQL profile requires an https:// or libsql:// URL"
+        );
         let auth_token = profile
             .options
             .get("auth_token")
@@ -324,5 +328,19 @@ fn decode_libsql_value(val: LibSqlValue) -> Value {
         LibSqlValue::Blob(b) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(&b)
             .map(|wkt| Value::Text(wkt.to_compact_string()))
             .unwrap_or_else(|| Value::Bytes(Arc::from(b.as_slice()))),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn strict_transport_rejects_http_before_connecting() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::LibSql);
+        profile.tls_mode = database_domain::TlsMode::Require;
+        profile.uri = Some("http://127.0.0.1:1".into());
+        let err = LibSqlSession::connect(&profile).await.err().expect("HTTP rejected");
+        assert!(err.to_string().contains("requires"));
     }
 }

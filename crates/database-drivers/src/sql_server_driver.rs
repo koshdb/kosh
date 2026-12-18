@@ -104,11 +104,9 @@ impl MssqlSession {
         }
         match profile.tls_mode {
             TlsMode::Disable => config.encryption(EncryptionLevel::NotSupported),
-            TlsMode::Prefer | TlsMode::Require => {
-                config.encryption(EncryptionLevel::Required);
-                config.trust_cert();
+            TlsMode::Prefer | TlsMode::Require | TlsMode::VerifyFull => {
+                config.encryption(EncryptionLevel::Required)
             }
-            TlsMode::VerifyFull => config.encryption(EncryptionLevel::Required),
         }
 
         let tcp = tokio::time::timeout(conn_timeout, TcpStream::connect(config.get_addr()))

@@ -293,26 +293,46 @@ impl KoshWorkspace {
         self.sync_completion_context();
     }
 
-    pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(m) = self.connection_modal.take() {
-            let is_edit = m.editing_profile_id.is_some();
-            let profile = m.build_profile(cx);
-            let id = profile.id;
-            if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == id) {
-                *existing = profile;
-                self.disconnect_profile(id);
-                remove_single_cached_catalog(self.extensions.config_dir(), id);
-            } else {
-                self.profiles.push(profile);
+    fn persist_profiles(&mut self, profiles: Vec<database_domain::ConnectionProfile>, cx: &mut Context<Self>) -> bool {
+        let result = if self.profile_load_failed {
+            Err(PROFILE_LOAD_ERROR.to_string())
+        } else {
+            save_profiles(self.extensions.config_dir(), &profiles)
+        };
+        if let Err(message) = result {
+            if let Some(modal) = &mut self.connection_modal {
+                modal.status = Some((true, message.clone()));
             }
-            save_profiles(self.extensions.config_dir(), &self.profiles);
-            self.status_notice = if is_edit {
-                "Updated connection & encrypted credentials.".to_string()
-            } else {
-                "Saved connection securely.".to_string()
-            };
-            self.connect_profile(id, false, window, cx);
+            self.status_notice = message;
+            cx.notify();
+            return false;
         }
+        self.profiles = profiles;
+        true
+    }
+
+    pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &self.connection_modal else { return };
+        let profile = modal.build_profile(cx);
+        let id = profile.id;
+        let mut profiles = self.profiles.clone();
+        let existing = profiles.iter_mut().find(|p| p.id == id);
+        let editing = existing.is_some();
+        if let Some(previous) = existing {
+            *previous = profile;
+        } else {
+            profiles.push(profile);
+        }
+        if !self.persist_profiles(profiles, cx) {
+            return;
+        }
+        self.connection_modal = None;
+        if editing {
+            self.disconnect_profile(id);
+            remove_single_cached_catalog(self.extensions.config_dir(), id);
+        }
+        self.status_notice = "Connection saved.".into();
+        self.connect_profile(id, false, window, cx);
     }
 
     pub(super) fn open_edit_connection_modal(
@@ -335,14 +355,12 @@ impl KoshWorkspace {
 
     pub(super) fn toggle_connection_hidden(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
         self.context_menu = None;
-        let mut next_hidden = false;
-        let mut name = String::new();
-        if let Some(prof) = self.profiles.iter_mut().find(|p| p.id == profile_id) {
-            prof.hidden = !prof.hidden;
-            next_hidden = prof.hidden;
-            name = prof.name.clone();
-        }
-        if name.is_empty() {
+        let mut profiles = self.profiles.clone();
+        let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) else { return };
+        profile.hidden = !profile.hidden;
+        let next_hidden = profile.hidden;
+        let name = profile.name.clone();
+        if !self.persist_profiles(profiles, cx) {
             return;
         }
         if next_hidden && !self.show_hidden_connections {
@@ -356,7 +374,6 @@ impl KoshWorkspace {
                 self.sync_completion_context();
             }
         }
-        save_profiles(self.extensions.config_dir(), &self.profiles);
         self.status_notice = if next_hidden {
             format!("Hidden connection \"{name}\" from Explorer.")
         } else {
@@ -374,8 +391,11 @@ impl KoshWorkspace {
         clone.name = format!("{} (Copy)", clone.name);
         clone.hidden = false;
         let cloned_name = clone.name.clone();
-        self.profiles.push(clone);
-        save_profiles(self.extensions.config_dir(), &self.profiles);
+        let mut profiles = self.profiles.clone();
+        profiles.push(clone);
+        if !self.persist_profiles(profiles, cx) {
+            return;
+        }
         self.status_notice = format!("Duplicated connection \"{cloned_name}\".");
         cx.notify();
     }
@@ -385,11 +405,14 @@ impl KoshWorkspace {
         let Some(idx) = self.profiles.iter().position(|p| p.id == profile_id) else {
             return;
         };
-        let removed = self.profiles.remove(idx);
+        let mut profiles = self.profiles.clone();
+        let removed = profiles.remove(idx);
+        if !self.persist_profiles(profiles, cx) {
+            return;
+        }
         self.disconnect_profile(profile_id);
         self.expanded_nodes.remove(&format!("conn:{profile_id}"));
         remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
-        save_profiles(self.extensions.config_dir(), &self.profiles);
         if self.active_connection_id == Some(profile_id) {
             self.active_connection_id = self
                 .profiles

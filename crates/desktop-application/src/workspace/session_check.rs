@@ -132,7 +132,37 @@ pub fn measure_session() {
                 }
             }
             cx.background_executor().timer(Duration::from_secs(2)).await;
-            this.update_in(cx, |ws, _, cx| {
+            this.update_in(cx, |ws, window, cx| {
+                // Exercise an edit without interrupting a live session or
+                // allowing a failed save to trigger a connection attempt.
+                let id = ws.profiles[0].id;
+                let config = ws.extensions.config_dir().to_path_buf();
+                let metadata = config.join("connections.json");
+                let before = fs::read(&metadata).unwrap();
+                let lock = fs::OpenOptions::new().create(true).truncate(false)
+                    .write(true).open(config.join("connections.lock")).unwrap();
+                lock.try_lock().unwrap();
+                ws.open_edit_connection_modal(id, window, cx);
+                let modal = ws.connection_modal.as_mut().unwrap();
+                modal.uri_input.update(cx, |input, cx| {
+                    input.set_value("rediss://test:example@localhost:6379/1", window, cx)
+                });
+                modal.apply_uri(window, cx);
+                assert_eq!(modal.engine, EngineKind::Redis);
+                assert_eq!(modal.tls_mode, database_domain::TlsMode::Require);
+                modal.cycle_tls(1);
+                assert_eq!(modal.tls_mode, database_domain::TlsMode::VerifyFull);
+                modal.preserved_options.insert("auth_token".into(), "fixture".into());
+                modal.select_engine(EngineKind::PostgreSql, window, cx);
+                let changed = modal.build_profile(cx);
+                assert!(changed.uri.is_none() && changed.password.is_empty());
+                assert!(changed.options.is_empty() && changed.file_path.is_none());
+                ws.save_connection_modal(window, cx);
+                assert!(matches!(ws.connection_modal.as_ref().unwrap().status, Some((true, _))));
+                assert_eq!(ws.profiles[0].engine, EngineKind::Sqlite);
+                assert_eq!(before, fs::read(metadata).unwrap());
+                ws.connection_modal = None;
+                drop(lock);
                 assert_eq!(ws.manager.driver_pids(), drivers);
                 assert_eq!(ws.history.len(), 4);
                 stop.send(()).unwrap();

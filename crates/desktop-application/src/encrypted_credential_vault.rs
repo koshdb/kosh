@@ -7,7 +7,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use database_domain::ConnectionProfile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use url::Url;
 use uuid::Uuid;
 
 const KEY_FILE_NAME: &str = "vault.key";
@@ -18,19 +17,21 @@ const VAULT_DOMAIN_MAC: &[u8] = b"kosh-vault-mac-v1";
 const BLOCK_LEN: usize = 32;
 
 /// Encrypted secret payload per saved connection profile.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionSecret {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_path: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_options: BTreeMap<String, String>,
 }
 
 impl ConnectionSecret {
     pub fn is_empty(&self) -> bool {
-        self.password.is_empty() && self.uri.is_none() && self.secret_options.is_empty()
+        self.password.is_empty() && self.uri.is_none() && self.remote_path.is_none() && self.secret_options.is_empty()
     }
 }
 
@@ -43,190 +44,129 @@ struct VaultEnvelope {
     mac_hex: String,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+struct StoredProfile {
+    #[serde(flatten)]
+    profile: ConnectionProfile,
+    #[serde(default)]
+    vault_required: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 struct VaultPayload {
     entries: BTreeMap<Uuid, ConnectionSecret>,
 }
 
-/// Manages encrypted storage for connection passwords and secret URIs.
-///
-/// Connections metadata stays in `connections.json` with passwords cleared and
-/// URI passwords stripped/redacted, while actual credentials live in
-/// `credentials.vault` encrypted with SHA-256-CTR + HMAC-SHA256 (Encrypt-then-MAC)
-/// backed by an owner-restricted 256-bit key in `vault.key`.
+/// Only connection metadata goes in connections.json. Full URLs, remote
+/// libSQL paths and passwords belong in the authenticated credential vault.
 pub struct CredentialVault;
 
 impl CredentialVault {
-    /// Load connection profiles from `connections.json`, transparently hydrating
-    /// secrets from `credentials.vault` and auto-migrating legacy plaintext files.
-    pub fn load_profiles(config_dir: &Path) -> Vec<ConnectionProfile> {
-        let profiles_path = config_dir.join("connections.json");
-        let Ok(raw) = fs::read_to_string(&profiles_path) else {
-            return Vec::new();
-        };
-        let Ok(mut profiles) = serde_json::from_str::<Vec<ConnectionProfile>>(&raw) else {
-            return Vec::new();
-        };
-
-        let mut secrets = match Self::load_secrets_map(config_dir) {
-            Ok(map) => map,
-            Err(err) => {
-                tracing::error!("Failed loading encrypted credential vault: {err:#}");
-                BTreeMap::new()
-            }
-        };
-
-        let mut needs_migration = false;
-        for prof in &mut profiles {
-            let legacy_secret = extract_legacy_plaintext_secret(prof);
-            if !legacy_secret.is_empty() {
-                // Upgrade plaintext JSON secrets into the encrypted vault automatically.
-                let entry = secrets.entry(prof.id).or_default();
-                if !legacy_secret.password.is_empty() {
-                    entry.password = legacy_secret.password;
-                }
-                if legacy_secret.uri.is_some() {
-                    entry.uri = legacy_secret.uri;
-                }
-                for (k, v) in legacy_secret.secret_options {
-                    entry.secret_options.insert(k, v);
-                }
-                needs_migration = true;
-            }
-
-            if let Some(secret) = secrets.get(&prof.id) {
-                if !secret.password.is_empty() {
-                    prof.password = secret.password.clone();
-                }
-                if let Some(full_uri) = &secret.uri {
-                    prof.uri = Some(full_uri.clone());
-                }
-                for (k, v) in &secret.secret_options {
-                    prof.options.insert(k.clone(), v.clone());
-                }
-            }
+    fn read_metadata(config_dir: &Path) -> Result<Vec<StoredProfile>> {
+        let path = config_dir.join("connections.json");
+        if !path.try_exists()? {
+            return Ok(Vec::new());
         }
-
-        if needs_migration && let Err(err) = Self::save_profiles(config_dir, &profiles) {
-            tracing::warn!("Failed migrating legacy plaintext connection secrets: {err:#}");
-        }
-
-        profiles
+        serde_json::from_slice(&fs::read(path)?).context("reading saved connection metadata")
     }
 
-    /// Persist sanitized metadata to `connections.json` and encrypted secrets to
-    /// `credentials.vault`. Removed connections are purged from the vault.
+    fn load_secrets(config_dir: &Path, records: &[StoredProfile]) -> Result<BTreeMap<Uuid, ConnectionSecret>> {
+        let path = config_dir.join(VAULT_FILE_NAME);
+        let secrets = if path.try_exists()? {
+            let key = load_existing_key(config_dir)?
+                .context("vault key missing while credentials.vault exists")?;
+            decrypt_vault(&key, &fs::read_to_string(path)?)?
+        } else {
+            BTreeMap::new()
+        };
+        for record in records {
+            if record.vault_required && !secrets.contains_key(&record.profile.id) {
+                bail!("saved credentials are missing from the vault");
+            }
+        }
+        if secrets.keys().any(|id| !records.iter().any(|r| r.profile.id == *id)) {
+            bail!("vault contains credentials without matching connection metadata");
+        }
+        Ok(secrets)
+    }
+
+    pub fn load_profiles(config_dir: &Path) -> Result<Vec<ConnectionProfile>> {
+        let records = Self::read_metadata(config_dir)?;
+        let mut secrets = Self::load_secrets(config_dir, &records)?;
+        let mut profiles = Vec::with_capacity(records.len());
+        let mut migrate = false;
+        for record in records {
+            let mut profile = record.profile;
+            // Older metadata may hold a sanitized URI. Never replace a complete
+            // URI from the vault with that partially masked value.
+            migrate |= !split_profile_for_storage(&profile).1.is_empty();
+            if let Some(secret) = secrets.remove(&profile.id) {
+                migrate |= !record.vault_required;
+                if !secret.password.is_empty() {
+                    profile.password = secret.password;
+                }
+                if secret.uri.is_some() {
+                    profile.uri = secret.uri;
+                }
+                if secret.remote_path.is_some() {
+                    profile.file_path = secret.remote_path;
+                }
+                profile.options.extend(secret.secret_options);
+            }
+            profiles.push(profile);
+        }
+        if migrate {
+            Self::save_profiles(config_dir, &profiles).context("migrating connection secrets")?;
+        }
+        Ok(profiles)
+    }
+
     pub fn save_profiles(config_dir: &Path, profiles: &[ConnectionProfile]) -> Result<()> {
         ensure_private_dir(config_dir)?;
-
-        let mut secrets: BTreeMap<Uuid, ConnectionSecret> = BTreeMap::new();
-        let mut sanitized: Vec<ConnectionProfile> = Vec::with_capacity(profiles.len());
-
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(config_dir.join("connections.lock"))?;
+        lock.try_lock().context("another process is saving connections")?;
+        // Never replace an unreadable file, even if it changed after startup.
+        let previous = Self::read_metadata(config_dir)?;
+        let previous_secrets = Self::load_secrets(config_dir, &previous)?;
+        let mut secrets = BTreeMap::new();
+        let mut records = Vec::with_capacity(profiles.len());
         for prof in profiles {
-            let (clean, secret) = split_profile_for_storage(prof);
-            if !secret.is_empty() {
-                secrets.insert(prof.id, secret);
+            let (profile, secret) = split_profile_for_storage(prof);
+            let vault_required = !secret.is_empty();
+            if vault_required {
+                secrets.insert(profile.id, secret);
             }
-            sanitized.push(clean);
+            records.push(StoredProfile { profile, vault_required });
         }
-
-        Self::save_secrets_map(config_dir, &secrets)?;
-
-        let json = serde_json::to_string_pretty(&sanitized).unwrap_or_else(|_| "[]".to_string());
-        write_private_file(&config_dir.join("connections.json"), json.as_bytes())?;
+        let json = serde_json::to_vec_pretty(&records)?;
+        let metadata = config_dir.join("connections.json");
+        if previous_secrets == secrets {
+            return write_private_file(&metadata, &json);
+        }
+        let vault = config_dir.join(VAULT_FILE_NAME);
+        let backup = if vault.try_exists()? { Some(fs::read(&vault)?) } else { None };
+        let key = load_or_create_key(config_dir)?;
+        let encoded = encrypt_vault(&key, &secrets)?;
+        write_private_file(&vault, encoded.as_bytes())?;
+        if let Err(err) = write_private_file(&metadata, &json) {
+            match backup {
+                Some(bytes) => write_private_file(&vault, &bytes).context("restoring credential vault")?,
+                None => fs::remove_file(vault)?,
+            }
+            return Err(err);
+        }
         Ok(())
     }
-
-    fn load_secrets_map(config_dir: &Path) -> Result<BTreeMap<Uuid, ConnectionSecret>> {
-        let vault_path = config_dir.join(VAULT_FILE_NAME);
-        if !vault_path.exists() {
-            return Ok(BTreeMap::new());
-        }
-        let raw = fs::read_to_string(&vault_path)
-            .with_context(|| format!("reading {}", vault_path.display()))?;
-        let key = load_existing_key(config_dir)?
-            .ok_or_else(|| anyhow!("vault key missing while credentials.vault exists"))?;
-        decrypt_vault(&key, &raw)
-    }
-
-    fn save_secrets_map(
-        config_dir: &Path,
-        secrets: &BTreeMap<Uuid, ConnectionSecret>,
-    ) -> Result<()> {
-        let vault_path = config_dir.join(VAULT_FILE_NAME);
-        if secrets.is_empty() {
-            // Keep an authenticated empty vault if one exists so deletion is persisted cleanly.
-            if !vault_path.exists() {
-                return Ok(());
-            }
-        }
-        let key = load_or_create_key(config_dir)?;
-        let encoded = encrypt_vault(&key, secrets)?;
-        write_private_file(&vault_path, encoded.as_bytes())
-    }
-}
-
-/// Remove any embedded password or sensitive query params from a connection URI
-/// so it is safe to display in UI inputs or store in `connections.json`.
-pub fn scrub_uri_credentials(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if let Ok(mut parsed) = Url::parse(trimmed) {
-        let has_pass = parsed.password().is_some();
-        if has_pass {
-            let _ = parsed.set_password(None);
-        }
-        let had_secret_query = parsed.query_pairs().any(|(k, _)| is_sensitive_key(&k));
-        if had_secret_query {
-            let clean_pairs: Vec<(String, String)> = parsed
-                .query_pairs()
-                .map(|(k, v)| {
-                    if is_sensitive_key(&k) {
-                        (k.into_owned(), String::new())
-                    } else {
-                        (k.into_owned(), v.into_owned())
-                    }
-                })
-                .collect();
-            parsed.query_pairs_mut().clear().extend_pairs(clean_pairs);
-        }
-        if has_pass || had_secret_query {
-            return parsed.to_string();
-        }
-        return trimmed.to_string();
-    }
-
-    // Fallback for custom/unparsed URIs containing `scheme://user:pass@host`
-    if let Some(scheme_pos) = trimmed.find("://") {
-        let after_scheme = scheme_pos + 3;
-        let tail = &trimmed[after_scheme..];
-        let authority_end = tail.find(['/', '?']).unwrap_or(tail.len());
-        let authority = &tail[..authority_end];
-        if let Some(at_pos) = authority.rfind('@') {
-            let userinfo = &authority[..at_pos];
-            if let Some(colon_pos) = userinfo.find(':') {
-                let mut out = String::with_capacity(trimmed.len());
-                out.push_str(&trimmed[..after_scheme]);
-                out.push_str(&userinfo[..colon_pos]);
-                out.push_str(&authority[at_pos..]);
-                out.push_str(&tail[authority_end..]);
-                return out;
-            }
-        }
-    }
-
-    trimmed.to_string()
 }
 
 fn is_sensitive_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
+    let lower = key.to_ascii_lowercase().replace(['-', '_'], "");
     lower.contains("password")
         || lower.contains("passwd")
         || lower.contains("secret")
         || lower.contains("token")
-        || lower.contains("api_key")
+        || matches!(lower.as_str(), "pwd" | "pass" | "auth" | "authorization" | "accesskey" | "privatekey")
         || lower.contains("apikey")
         || lower.contains("passphrase")
 }
@@ -239,12 +179,9 @@ fn split_profile_for_storage(prof: &ConnectionProfile) -> (ConnectionProfile, Co
         secret.password = std::mem::take(&mut clean.password);
     }
 
-    if let Some(raw_uri) = clean.uri.clone() {
-        let scrubbed = scrub_uri_credentials(&raw_uri);
-        if scrubbed != raw_uri.trim() {
-            secret.uri = Some(raw_uri);
-        }
-        clean.uri = Some(scrubbed);
+    secret.uri = clean.uri.take();
+    if clean.file_path.as_deref().is_some_and(|path| path.contains("://")) {
+        secret.remote_path = clean.file_path.take();
     }
 
     let secret_keys: Vec<String> = clean
@@ -264,11 +201,6 @@ fn split_profile_for_storage(prof: &ConnectionProfile) -> (ConnectionProfile, Co
     (clean, secret)
 }
 
-fn extract_legacy_plaintext_secret(prof: &ConnectionProfile) -> ConnectionSecret {
-    let (_, secret) = split_profile_for_storage(prof);
-    secret
-}
-
 fn random_bytes_32() -> [u8; 32] {
     let a = Uuid::new_v4();
     let b = Uuid::new_v4();
@@ -284,7 +216,7 @@ fn random_bytes_16() -> [u8; 16] {
 
 fn load_existing_key(config_dir: &Path) -> Result<Option<[u8; 32]>> {
     let key_path = config_dir.join(KEY_FILE_NAME);
-    if !key_path.exists() {
+    if !key_path.try_exists()? {
         return Ok(None);
     }
     let hex_key =
@@ -512,13 +444,13 @@ mod tests {
         let disk_json = fs::read_to_string(dir.join("connections.json")).unwrap();
         assert!(!disk_json.contains("s3cr3t!Passw0rd"));
         assert!(!disk_json.contains("tok_live_987654"));
-        assert!(disk_json.contains("mongodb+srv://userAdmin@cluster.example.net/assist"));
+        assert!(!disk_json.contains("mongodb+srv://"));
 
         let disk_vault = fs::read_to_string(dir.join(VAULT_FILE_NAME)).unwrap();
         assert!(!disk_vault.contains("s3cr3t!Passw0rd"));
         assert!(!disk_vault.contains("tok_live_987654"));
 
-        let reloaded = CredentialVault::load_profiles(&dir);
+        let reloaded = CredentialVault::load_profiles(&dir).unwrap();
         assert_eq!(reloaded.len(), 1);
         assert_eq!(reloaded[0].password, "s3cr3t!Passw0rd");
         assert_eq!(
@@ -549,7 +481,7 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = CredentialVault::load_profiles(&dir);
+        let loaded = CredentialVault::load_profiles(&dir).unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].password, "legacy_pw_42");
         assert_eq!(
@@ -567,6 +499,77 @@ mod tests {
     }
 
     #[test]
+    fn moves_opaque_and_remote_addresses_into_the_vault_without_losing_legacy_values() {
+        let dir = temp_config_dir("addresses");
+        let mut pg = ConnectionProfile::new("PG", EngineKind::PostgreSql);
+        pg.uri = Some("host=db.internal user=me password=opaque_secret".into());
+        let mut remote = ConnectionProfile::new("Remote", EngineKind::LibSql);
+        remote.file_path = Some("libsql://example.test/path_secret?key=url_secret#fragment_secret".into());
+        remote.options.insert("api-key".into(), "option_secret".into());
+        let mut legacy = ConnectionProfile::new("Legacy", EngineKind::MongoDb);
+        legacy.uri = Some("mongodb://user:real_secret@host/db?authSource=admin".into());
+        let mut old_metadata = legacy.clone();
+        old_metadata.uri = Some("mongodb://user@host/db?authSource=admin".into());
+        let key = load_or_create_key(&dir).unwrap();
+        let mut old_vault = BTreeMap::new();
+        old_vault.insert(legacy.id, split_profile_for_storage(&legacy).1);
+        fs::write(dir.join(VAULT_FILE_NAME), encrypt_vault(&key, &old_vault).unwrap()).unwrap();
+        let metadata = dir.join("connections.json");
+        fs::write(&metadata, serde_json::to_vec(&[pg.clone(), remote.clone(), old_metadata]).unwrap()).unwrap();
+        for _ in 0..2 {
+            let loaded = CredentialVault::load_profiles(&dir).unwrap();
+            assert_eq!(loaded[0].uri, pg.uri);
+            assert_eq!(loaded[1].file_path, remote.file_path);
+            assert_eq!(loaded[1].options, remote.options);
+            assert_eq!(loaded[2].uri, legacy.uri);
+            assert!(!fs::read_to_string(&metadata).unwrap().contains("_secret"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_or_missing_files_cannot_be_overwritten_by_a_later_save() {
+        for filename in ["connections.json", KEY_FILE_NAME, VAULT_FILE_NAME] {
+            for missing in [true, false] {
+                let dir = temp_config_dir("damaged");
+                let mut profile = ConnectionProfile::new("PG", EngineKind::PostgreSql);
+                profile.password = "test_password".into();
+                CredentialVault::save_profiles(&dir, &[profile]).unwrap();
+                if missing {
+                    fs::remove_file(dir.join(filename)).unwrap();
+                } else {
+                    fs::write(dir.join(filename), b"invalid").unwrap();
+                }
+                let snapshot = || ["connections.json", KEY_FILE_NAME, VAULT_FILE_NAME]
+                    .map(|file| fs::read(dir.join(file)).ok());
+                let before = snapshot();
+                assert!(CredentialVault::load_profiles(&dir).is_err());
+                assert!(CredentialVault::save_profiles(&dir, &[]).is_err());
+                assert!(before == snapshot());
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn visibility_changes_reuse_ciphertext_and_deletion_removes_credentials() {
+        let dir = temp_config_dir("visibility");
+        let mut profile = ConnectionProfile::new("PG", EngineKind::PostgreSql);
+        profile.password = "test_password".into();
+        let vault = dir.join(VAULT_FILE_NAME);
+        CredentialVault::save_profiles(&dir, std::slice::from_ref(&profile)).unwrap();
+        let before = fs::read(&vault).unwrap();
+        profile.hidden = true;
+        CredentialVault::save_profiles(&dir, &[profile]).unwrap();
+        assert_eq!(before, fs::read(&vault).unwrap());
+        assert!(CredentialVault::load_profiles(&dir).unwrap()[0].hidden);
+        CredentialVault::save_profiles(&dir, &[]).unwrap();
+        assert!(CredentialVault::load_profiles(&dir).unwrap().is_empty());
+        assert!(CredentialVault::load_secrets(&dir, &[]).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn rejects_tampered_vault_ciphertext() {
         let master = [7u8; 32];
         let mut map = BTreeMap::new();
@@ -575,6 +578,7 @@ mod tests {
             ConnectionSecret {
                 password: "hidden-password".to_string(),
                 uri: None,
+                remote_path: None,
                 secret_options: BTreeMap::new(),
             },
         );
