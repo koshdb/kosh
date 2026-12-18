@@ -355,6 +355,7 @@ impl KoshWorkspace {
                 ("marketplace", "Marketplace · Drivers", Page::Drivers),
                 ("extensions", "Marketplace · Extensions", Page::Extensions),
                 ("themes", "Marketplace · Themes", Page::Themes),
+                ("registry", "Marketplace · Registry sources", Page::Sources),
                 ("schema_diagram", "Schema diagram", Page::Diagram),
                 ("keyboard_layout", "Choose keyboard layout", Page::Keys),
             ] {

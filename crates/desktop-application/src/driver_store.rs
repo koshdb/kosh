@@ -5,7 +5,7 @@ use database_domain::EngineKind;
 use driver_plugin_sdk::DriverManifest;
 use futures::StreamExt;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use crate::package_integrity::{verify_file, MAX_PACKAGE_BYTES};
 use std::{
     collections::HashMap,
     fs,
@@ -16,7 +16,6 @@ use std::{
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_DRIVER_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Deserialize)]
 pub struct Package {
@@ -55,23 +54,12 @@ impl Package {
     }
 
     fn verify(&self, path: &Path) -> Result<()> {
-        let info = path.symlink_metadata()?;
-        ensure!(
-            info.is_file() && info.len() == self.bytes && self.bytes <= MAX_DRIVER_BYTES,
-            "Invalid driver file size or type"
-        );
-        let mut digest = Sha256::new();
-        std::io::copy(&mut fs::File::open(path)?, &mut digest)?;
-        ensure!(
-            hex::encode(digest.finalize()) == self.sha256,
-            "Driver checksum mismatch. Remove the damaged driver and reinstall."
-        );
-        Ok(())
+        verify_file(path, self.bytes, &self.sha256)
     }
 
     async fn download(&self, path: &Path) -> Result<()> {
         ensure!(
-            self.bytes > 0 && self.bytes <= MAX_DRIVER_BYTES,
+            self.bytes > 0 && self.bytes <= MAX_PACKAGE_BYTES,
             "Unsupported driver size"
         );
         let url = format!(
@@ -154,6 +142,7 @@ impl Package {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     #[test]
     fn refuses_modified_partial_or_replaced_drivers() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

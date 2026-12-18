@@ -11,6 +11,8 @@ mod crash_diagnostics;
 mod workspace_layout_persistence;
 mod dialog_states;
 mod driver_store;
+mod package_integrity;
+mod registry;
 mod toast_notifications;
 mod dock_panel_host;
 mod saved_query_library;
@@ -126,7 +128,6 @@ fn main() {
             {
                 window.set_window_title("Kosh");
                 window.set_app_id("cd.cc.kosh.Kosh");
-                window.request_decorations(gpui::WindowDecorations::Server);
             }
             #[cfg(target_os = "windows")]
             {

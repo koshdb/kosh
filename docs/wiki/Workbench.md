@@ -38,9 +38,11 @@ Mod means Command on macOS and Control on Windows and Linux. First launch offers
 | Review staged changes | Mod+S with grid focus | Commit in the grid |
 | Undo a staged edit | Mod+Z with grid focus | Undo in the grid |
 
-In Marketplace, D opens drivers, E opens extensions and T opens themes. Use arrows, Page Up, Page Down, Home, End and Enter to choose an entry. Escape closes the panel. SQL Essentials adds `sample_rows`, `duplicate_keys` and `group_counts` completions. Change the example identifiers before execution. The extension can be disabled from the same panel.
+In Marketplace, D opens drivers, E opens extensions, T opens themes and R opens the source registry. Use arrows, Page Up, Page Down, Home, End and Enter to choose an entry. Escape closes the panel. SQL Essentials adds `sample_rows`, `duplicate_keys` and `group_counts` completions. Change the example identifiers before execution. The extension can be disabled from the same panel.
 
 The schema view shows the source and referenced tables side by side, with the linking columns highlighted. Select a row with the mouse or arrow keys. Click a table card to inspect its DDL, or press Enter for the source and R for the reference. Tables without foreign keys have a single card. The list shows up to 8,192 entries, using the catalog snapshot from when the view opened. Close and reopen after refreshing the schema. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition. Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
+
+The registry shows package versions and publisher-declared permissions. Select a listing and press Enter to open its exact source revision in your browser. Browsing the list works offline and installs nothing. Permissions describe intended access and do not restrict a native program. See [component maintenance and registration](Components.md).
 
 ## Editing and recovery
 
@@ -76,6 +78,7 @@ args = ["--stdio"]
 ```
 
 - `list_drivers` reports built-in engines and whether the build carries an optional package entry.
+- `list_packages` reads the local source index, including revision and declared permissions. Pass `nextOffset` as `offset` to fetch the next 25 entries. A null value ends the list.
 - `check_sql` takes `engine` and `sql` and runs offline syntax checks up to 32 KiB. It cannot evaluate server semantics.
 - `describe_schema` requires a snapshot filename passed as a second launch argument. The file must be a Kosh catalog JSON file up to 4 MiB. Each page contains up to ten tables and views. Pass the returned `nextOffset` as `offset`. Each object is limited to 100 columns and 100 foreign keys.
 
@@ -83,14 +86,14 @@ An operator can select a file from the application's `catalog_cache` directory. 
 
 ## Package and verify
 
-Use Python 3.11 or newer and the current Rust toolchain. At the repository root run
+Use a current Rust toolchain with edition 2024 support. At the repository root run
 
 ```sh
-python3 scripts/build_drivers.py
-python3 -B scripts/test_drivers.py
+cargo xtask build
+cargo xtask smoke
 KOSH_DRIVER_DIR="$PWD/dist/drivers" cargo build --release --locked -p desktop-application
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The verification script runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The workflow also tests Linux startup on Xvfb and rejects a single-color window. A successful screenshot test alone cannot establish full UI functionality.
+The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The workflow also tests Linux startup on Xvfb and rejects a single-color window. A successful screenshot test alone cannot establish full UI functionality.

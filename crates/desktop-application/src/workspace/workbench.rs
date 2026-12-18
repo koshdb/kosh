@@ -11,6 +11,7 @@ pub(crate) enum Page {
     Drivers,
     Themes,
     Extensions,
+    Sources,
     Diagram,
     Install(Uuid, bool),
 }
@@ -21,6 +22,7 @@ enum Choice {
     Driver(EngineKind),
     Theme(String),
     Snippets(Option<bool>),
+    Source(String),
     Cancel,
 }
 
@@ -131,6 +133,26 @@ impl KoshWorkspace {
                     action: Choice::Theme(t.id),
                 })
                 .collect(),
+            Page::Sources => match crate::registry::listings() {
+                Ok(list) => list
+                    .into_iter()
+                    .map(|e| Row {
+                        title: format!("{}  ·  {}", e.id, e.version),
+                        detail: if e.permissions.is_empty() {
+                            format!("{} · data only", e.kind)
+                        } else {
+                            e.permissions.join(", ")
+                        },
+                        icon: IconName::Link2,
+                        action: Choice::Source(e.source()),
+                    })
+                    .collect(),
+                Err(error) => {
+                    self.status_notice = format!("Registry unavailable · {error}");
+                    cx.notify();
+                    return;
+                }
+            },
             Page::Diagram => Vec::new(),
             Page::Install(id, _) => {
                 let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
@@ -227,13 +249,16 @@ impl KoshWorkspace {
             "enter" | "space" => self.choose_sheet_row(index, window, cx),
             "escape" => self.close_all_modals(window, cx),
             "c" if sheet.page == Page::Diagram => self.copy_diagram(window, cx),
-            "e" if matches!(sheet.page, Page::Drivers | Page::Themes) => {
+            "r" if matches!(sheet.page, Page::Drivers | Page::Themes | Page::Extensions) => {
+                self.open_sheet(Page::Sources, window, cx)
+            }
+            "e" if matches!(sheet.page, Page::Drivers | Page::Themes | Page::Sources) => {
                 self.open_sheet(Page::Extensions, window, cx)
             }
-            "t" if matches!(sheet.page, Page::Drivers | Page::Extensions) => {
+            "t" if matches!(sheet.page, Page::Drivers | Page::Extensions | Page::Sources) => {
                 self.open_sheet(Page::Themes, window, cx)
             }
-            "d" if matches!(sheet.page, Page::Themes | Page::Extensions) => {
+            "d" if matches!(sheet.page, Page::Themes | Page::Extensions | Page::Sources) => {
                 self.open_sheet(Page::Drivers, window, cx)
             }
             _ => {}
@@ -319,6 +344,7 @@ impl KoshWorkspace {
                         format!("{} is unavailable in this build", engine.display_name());
                 }
             }
+            Choice::Source(url) => cx.open_url(&url),
             Choice::Cancel => {}
         }
         cx.notify();
@@ -494,6 +520,10 @@ impl KoshWorkspace {
                 "Marketplace  /  Themes",
                 "Choose a theme to apply it to this workspace.",
             ),
+            Page::Sources => (
+                "Registry  /  Source code",
+                "Select a listing to open its exact GitHub revision. Permissions are declared by the publisher. Opening source installs nothing.",
+            ),
             Page::Diagram => (
                 "Schema diagram",
                 "Select a table or relationship below. Open a table card to inspect its DDL.",
@@ -648,13 +678,17 @@ impl KoshWorkspace {
                 .text_xs()
                 .text_color(theme.text_muted)
                 .when(
-                    matches!(sheet.page, Page::Drivers | Page::Themes | Page::Extensions),
+                    matches!(
+                        sheet.page,
+                        Page::Drivers | Page::Themes | Page::Extensions | Page::Sources
+                    ),
                     |el| {
                         el.children(
                             [
                                 (Page::Drivers, "Drivers · D"),
                                 (Page::Extensions, "Extensions · E"),
                                 (Page::Themes, "Themes · T"),
+                                (Page::Sources, "Registry · R"),
                             ]
                             .into_iter()
                             .filter(|(page, _)| *page != sheet.page)
@@ -696,7 +730,11 @@ impl KoshWorkspace {
             modal_card(
                 theme.bg_modal,
                 theme.border,
-                if diagram { 760. } else { 520. },
+                if diagram || sheet.page == Page::Sources {
+                    760.
+                } else {
+                    584.
+                },
                 content,
             ),
         )

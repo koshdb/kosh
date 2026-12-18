@@ -1604,6 +1604,10 @@ impl LinuxClient for X11Client {
             return;
         };
 
+        // Checked startup requests can move MapNotify and Expose into XCB's
+        // queue before the fd is polled. MapNotify starts the frame timer.
+        let connection = self.0.borrow().xcb_connection.clone();
+        self.process_x11_events(&connection).log_err();
         event_loop.run(None, &mut self.clone(), |_| {}).log_err();
     }
 

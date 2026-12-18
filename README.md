@@ -19,6 +19,17 @@ The published 0.5.7 installers include all engines. This development branch buil
 
 ---
 
+## Develop a component
+
+| Repository | Start here |
+| --- | --- |
+| [Drivers](https://github.com/koshdb/drivers) | Add an engine or test a native driver package with the Rust SDK. |
+| [Plugins](https://github.com/koshdb/plugins) | Build a completion provider or contribute SQL snippets. |
+| [Packages](https://github.com/koshdb/packages) | Edit the theme catalog or test package verification. |
+| [Registry](https://github.com/koshdb/registry/blob/main/CONTRIBUTING.md) | Register a public source revision and declare its permissions. |
+
+The desktop and website display the same reviewed [source index](packaging/registry/index.json). Registration makes source discoverable. Only official driver assets pinned in a desktop build can be installed through its driver catalog. See [updating components](docs/wiki/Components.md) for the release process.
+
 ## Highlights & Capabilities
 
 - **On-demand connections**. Restoring tabs and opening cached schemas work offline. A query or table read connects on demand. Use **Connect / Refresh Schema** for current metadata or **Disconnect Session** to release a profile. Separate saved profiles have separate sessions.

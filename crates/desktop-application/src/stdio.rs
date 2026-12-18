@@ -15,6 +15,8 @@ fn tools() -> Value {
     json!([
         {"name":"list_drivers","description":"List database engines and whether they are built into this executable.",
          "inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+        {"name":"list_packages","description":"List source registrations and declared permissions in the local registry snapshot. No download or execution.",
+         "inputSchema":{"type":"object","properties":{"offset":{"type":"integer","minimum":0}},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
         {"name":"check_sql","description":"Check SQL syntax offline. No query is run. A syntax match cannot guarantee correct database semantics.",
          "inputSchema":{"type":"object","properties":{"engine":{"type":"string"},"sql":{"type":"string","maxLength":32768}},"required":["engine","sql"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}},
         {"name":"describe_schema","description":"List table, column and foreign key metadata from the supplied snapshot. No values, credentials, comments or DDL.",
@@ -33,6 +35,14 @@ fn call(params: &Value, catalog: Option<&CatalogSnapshot>) -> Result<Value> {
             "id":e.id(),"name":e.display_name(),"included":database_drivers::session_manager::is_builtin(e),
             "package":crate::driver_store::package(e).is_some()
         })).collect::<Vec<_>>())),
+        Some("list_packages") => {
+            let list = crate::registry::listings()?;
+            let offset = args.get("offset").map(|n| n.as_u64().context("Expected a nonnegative integer")).transpose()?.unwrap_or_default();
+            ensure!(offset <= list.len() as u64, "Offset out of range");
+            let start = offset as usize;
+            let end = (start + 25).min(list.len());
+            Ok(json!({"entries": &list[start..end], "nextOffset": (end < list.len()).then_some(end)}))
+        }
         Some("check_sql") => {
             let engine = EngineKind::all_builtin().iter().find(|e| Some(e.id()) == args["engine"].as_str()).context("Unknown engine")?;
             let sql = args["sql"].as_str().context("Expected SQL")?;
@@ -175,8 +185,18 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
+        let packages = call(&json!({"name":"list_packages"}), None).unwrap();
+        assert!(packages["entries"].as_array().unwrap().len() <= 25);
+        assert!(
+            call(
+                &json!({"name":"list_packages","arguments":{"offset":-1}}),
+                None
+            )
+            .is_err()
+        );
+        assert!(call(&json!({"name":"install_package"}), None).is_err());
         assert!(
             call(
                 &json!({"name":"describe_schema","arguments":{"path":"ignored"}}),

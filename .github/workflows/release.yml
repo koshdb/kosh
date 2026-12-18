@@ -27,6 +27,10 @@ jobs:
       is_prerelease: ${{ steps.info.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
+      - name: Check component sources
+        run: |
+          rustc --edition=2024 -D warnings scripts/check_components.rs -o "$RUNNER_TEMP/check-components"
+          "$RUNNER_TEMP/check-components"
       - id: info
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
@@ -58,14 +62,12 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
       - name: Build and pin optional drivers
         run: |
-          MACOSX_DEPLOYMENT_TARGET=11.0 python3 scripts/build_drivers.py --target aarch64-apple-darwin
-          MACOSX_DEPLOYMENT_TARGET=11.0 python3 scripts/build_drivers.py --target x86_64-apple-darwin
-          python3 -B scripts/test_drivers.py
+          MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target aarch64-apple-darwin
+          MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target x86_64-apple-darwin
+          cargo xtask verify --target x86_64-apple-darwin
+          cargo xtask smoke
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -118,13 +120,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
       - name: Build and pin optional drivers
         run: |
-          python scripts/build_drivers.py --target ${{ matrix.target }}
-          python -B scripts/test_drivers.py
+          cargo xtask build --target ${{ matrix.target }}
+          cargo xtask smoke
       - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -278,13 +277,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
       - name: Build and pin optional drivers
         run: |
-          python3 scripts/build_drivers.py
-          python3 -B scripts/test_drivers.py
+          cargo xtask build
+          cargo xtask smoke
       - run: cargo build --release --locked -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}

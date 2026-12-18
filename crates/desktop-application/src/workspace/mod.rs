@@ -1038,16 +1038,6 @@ impl KoshWorkspace {
         if offer_keys && first_launch && !ws.has_modal_open() {
             ws.open_sheet(Page::Keys, window, cx);
         }
-        // X11 can deliver the first expose before GPUI finishes creating the window.
-        // Request a single fresh frame after the event loop takes ownership.
-        #[cfg(target_os = "linux")]
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(350)).await;
-            let _ = this.update_in(cx, |_, window, cx| {
-                window.refresh();
-                cx.notify();
-            });
-        }).detach();
         if auto_check_on_launch {
             ws.schedule_background_update_check(window, cx);
         }
