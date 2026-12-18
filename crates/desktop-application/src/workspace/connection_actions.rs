@@ -125,7 +125,7 @@ impl KoshWorkspace {
                         }
                         this.sync_completion_context();
                         trim_allocator_caches();
-                        this.rss_mb = read_process_rss_mb();
+                        this.sample_memory();
                         this.status_notice = format!(
                             "Connected: {} ({} {})",
                             profile.name, summary_product, summary_version
@@ -289,6 +289,7 @@ impl KoshWorkspace {
             }
         });
         self.catalogs.remove(&id);
+        self.sample_memory();
         self.sync_completion_context();
     }
 

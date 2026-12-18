@@ -13,6 +13,48 @@ printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.jso
 "$1" > "$HOME/launch.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; cat "$HOME/launch.log"' EXIT
+# Capture only the isolated fixture in CI. Compare each result to the preceding
+# state so a live window with an unresponsive keyboard cannot pass.
+exercise_keyboard() {
+    local output="$1" previous="" name key pixels rc
+    mkdir -p "$output"
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 720 480
+    xdotool mousemove 1000 720
+    sleep 1
+    for name in layout workspace drivers extensions themes registry closed; do
+        case "$name" in
+            layout) key="" ;;
+            workspace|closed) key=Escape ;;
+            drivers) key=ctrl+alt+m ;;
+            extensions) key=e ;;
+            themes) key=t ;;
+            registry) key=r ;;
+        esac
+        if [[ -n "$key" ]]; then
+            xdotool key --clearmodifiers "$key"
+        fi
+        for _ in {1..15}; do
+            sleep 0.3
+            kill -0 "$pid"
+            import -silent -window "$window" "$output/$name.png"
+            if [[ -z "$previous" ]]; then break; fi
+            rc=0
+            pixels="$(compare -fuzz 5% -metric AE "$previous" "$output/$name.png" null: 2>&1)" || rc=$?
+            if (( rc > 1 )); then echo "$pixels" >&2; exit "$rc"; fi
+            if awk -v n="$pixels" 'BEGIN { exit !(n+0 >= 1500) }'; then break; fi
+        done
+        if [[ -n "$previous" ]]; then
+            echo "$name changed $pixels pixels"
+            if ! awk -v n="$pixels" 'BEGIN { exit !(n+0 >= 1500) }'; then
+                echo "No visible response to $key" >&2
+                exit 1
+            fi
+        fi
+        previous="$output/$name.png"
+    done
+}
+
 for _ in {1..30}; do
     kill -0 "$pid"
     window="$(xdotool search --onlyvisible --name '^Kosh$' 2>/dev/null | head -1 || true)"
@@ -26,6 +68,9 @@ for _ in {1..30}; do
         fi
         if (( colors >= 64 )); then
             echo "Rendered Kosh window ($colors distinct colors)"
+            if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
+                exercise_keyboard "$KOSH_UI_CAPTURE_DIR"
+            fi
             exit 0
         fi
     fi

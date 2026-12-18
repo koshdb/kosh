@@ -790,7 +790,7 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
                 trim_allocator_caches();
-                this.rss_mb = read_process_rss_mb();
+                this.sample_memory();
                 let preview: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
                 let short_preview: String = preview.chars().take(90).collect();
                 let now = chrono::Local::now().format("%H:%M:%S").to_string();
@@ -1656,7 +1656,7 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
                 trim_allocator_caches();
-                this.rss_mb = read_process_rss_mb();
+                this.sample_memory();
                 let filter_sql = where_clause.as_deref().filter(|s| !s.trim().is_empty()).map(|w| {
                     if engine == EngineKind::MongoDb {
                         format!("db.{tname}.find({w}).limit({page_size})")
@@ -1870,7 +1870,7 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.paging_tabs.remove(&tab_id);
                 trim_allocator_caches();
-                this.rss_mb = read_process_rss_mb();
+                this.sample_memory();
                 match next_res {
                     Ok(res) => {
                         let added = res.grid.row_count;

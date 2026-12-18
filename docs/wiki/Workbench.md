@@ -54,7 +54,7 @@ This limit covers the retained grid. Individual values, database engine buffers,
 
 Grid updates and deletes require a non-null primary key. Duplicate rows can make a value-only match ambiguous. Review the generated statements and the target database before committing. Undo covers staged changes. A failed transactional batch can roll back on engines that support it. Committed SQL, DDL, external writes and non-transactional operations have no general undo. Verify backups and the engine’s transaction semantics before destructive work. If a driver times out, check database state before submitting a write again.
 
-The status bar shows the last memory sample for the desktop alone. macOS reports physical footprint, Linux reports resident pages and Windows reports working set. Optional drivers run in separate processes, so the status bar cannot be used to verify a total memory limit.
+The status bar adds the desktop and connected driver processes in decimal MB. It samples resident memory on macOS and Linux and the working set on Windows. Click RAM or open Diagnostics to refresh the breakdown. Kosh also samples after opening the window, connecting and completing queries. It does not poll idle sessions. A dash means a process could not be measured. Shared pages can be counted more than once, and short peaks between samples can be missed.
 
 ## Local tools for editors and agents
 

@@ -65,6 +65,12 @@ impl ObjectKind {
 #[async_trait]
 pub trait DatabaseSession: Send + Sync {
     fn engine(&self) -> &EngineKind;
+
+    /// Only out-of-process sessions add a separate working set to the desktop.
+    fn driver_pid(&self) -> Option<u32> {
+        None
+    }
+
     fn active_database(&self) -> Option<String> {
         None
     }
@@ -348,6 +354,16 @@ impl ConnectionManager {
             }
             Ok(())
         }
+    }
+
+    /// Snapshot process IDs without pinging the database or waiting for a query.
+    pub fn driver_pids(&self) -> Vec<u32> {
+        let mut pids: Vec<_> = self.sessions.read().values()
+            .filter_map(|slot| slot.get()?.driver_pid())
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
     }
 
     pub fn active_connection_count(&self) -> usize {

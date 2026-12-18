@@ -61,6 +61,7 @@ mod appearance_studio_panel;
 mod connection_actions;
 mod explorer_panel;
 mod inspector_panel;
+mod memory;
 mod keyboard_commands;
 mod modal_overlays;
 mod persistence_helpers;
@@ -218,7 +219,7 @@ pub struct KoshWorkspace {
     // Metrics & History
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) status_notice: String,
-    pub(crate) rss_mb: f64,
+    memory: memory::MemorySample,
     pub(crate) console_save_gen: u64,
     pub(crate) tab_use_seq: u64,
     pending_operations: HashMap<Uuid, PendingOperation>,
@@ -974,7 +975,7 @@ impl KoshWorkspace {
             previous_focus: None,
             history: load_history(extensions.config_dir(), max_history_limit),
             status_notice: initial_status,
-            rss_mb: read_process_rss_mb(),
+            memory: memory::MemorySample::default(),
             console_save_gen: 0,
             tab_use_seq: 1,
             pending_operations: HashMap::new(),
@@ -983,6 +984,8 @@ impl KoshWorkspace {
 
         ws.expanded_nodes.insert("exp:saved-queries".to_string());
         ws.sync_completion_context();
+        // Sample on the existing frame. A separate refresh can allocate another drawable.
+        ws.sample_memory();
         // Never run restored SQL or open a remote connection on startup.
         if first_launch
             && let Some(profile) = ws.profiles.iter().find(|p| Some(p.id) == initial_conn_id)
@@ -2141,6 +2144,7 @@ impl Render for KoshWorkspace {
                 this.open_release_notes_modal(win, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenDiagnostics, win, cx| {
+                this.sample_memory();
                 this.tools_subtab = ToolsSubTab::Diagnostics;
                 this.reveal_section(WorkspaceSection::Tools, win, cx);
                 cx.notify();
@@ -2556,6 +2560,7 @@ impl Render for KoshWorkspace {
                                     .hover(|s| s.text_color(theme.text_primary))
                                     .tooltip(|w, cx| Tooltip::new("Open Crash & Query Diagnostics log").build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        this.sample_memory();
                                         this.tools_subtab = ToolsSubTab::Diagnostics;
                                         this.reveal_section(WorkspaceSection::Tools, window, cx);
                                         cx.notify();
@@ -2600,8 +2605,17 @@ impl Render for KoshWorkspace {
                                 div()
                                     .id("sb-ram-pill")
                                     .text_color(theme.text_muted)
-                                    .tooltip(|w, cx| Tooltip::new("Desktop memory at the last sample. Driver processes are separate.").build(w, cx))
-                                    .child(format!("App {:.0} MiB", self.rss_mb)),
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(theme.text_primary))
+                                    .tooltip({
+                                        let sample = self.memory;
+                                        move |w, cx| Tooltip::new(format!("{} · Click to refresh", sample.detail())).build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sample_memory();
+                                        cx.notify();
+                                    }))
+                                    .child(self.memory.label()),
                             ),
                     ),
             )

@@ -2056,6 +2056,7 @@ dependencies = [
  "futures",
  "gpui",
  "hex",
+ "libc",
  "lsp-types",
  "objc",
  "parking_lot",
@@ -2073,6 +2074,7 @@ dependencies = [
  "ui-components",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-reqwest",
 ]
 

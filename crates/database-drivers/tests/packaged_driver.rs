@@ -22,6 +22,8 @@ async fn packaged_sqlite_preserves_filters_and_rolls_back_failed_batch() -> anyh
     };
     let session = ExternalProcessSession::connect(&profile, &manifest).await?;
     assert_eq!(session.engine(), &EngineKind::Sqlite);
+    let pid = session.driver_pid().expect("driver process ID");
+    assert_ne!(pid, std::process::id());
     session.ping().await?;
     let cat = session.introspect_catalog().await?;
     assert!(cat.find_table(Some("main"), "orders").is_some());

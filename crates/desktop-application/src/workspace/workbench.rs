@@ -215,6 +215,9 @@ impl KoshWorkspace {
     }
 
     pub(super) fn dismiss_sheet(&mut self) {
+        if self.sheet.is_some() {
+            self.sample_memory();
+        }
         if let Some(Sheet {
             page: Page::Install(id, _),
             ..

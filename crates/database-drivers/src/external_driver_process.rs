@@ -19,9 +19,27 @@ struct RpcIo {
     awaiting_reply: bool,
 }
 
-/// Hosts a community-authored native database driver binary via stdio JSON-RPC 2.0.
+// Keep unrelated shell credentials and loader overrides out of the child process.
+// Native packages still run with the current user's file and network access.
+fn driver_command(executable: &str) -> Command {
+    let mut cmd = Command::new(executable);
+    cmd.env_clear();
+    for name in [
+        "PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR", "LOCALAPPDATA", "APPDATA",
+        "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE",
+        "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    cmd
+}
+
+/// Hosts a native database driver via the SDK's framed stdio protocol.
 pub struct ExternalProcessSession {
     io: Mutex<RpcIo>,
+    pid: u32,
     timeout: std::time::Duration,
     next_id: AtomicU64,
     engine: EngineKind,
@@ -30,7 +48,7 @@ pub struct ExternalProcessSession {
 
 impl ExternalProcessSession {
     pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
-        let mut cmd = Command::new(&manifest.executable);
+        let mut cmd = driver_command(&manifest.executable);
         cmd.args(&manifest.args)
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -58,6 +76,7 @@ impl ExternalProcessSession {
         );
 
         let session = Self {
+            pid: child.id().context("Missing driver process ID")?,
             io: Mutex::new(RpcIo {
                 child,
                 stdin,
@@ -70,11 +89,14 @@ impl ExternalProcessSession {
             database: parking_lot::RwLock::new(profile.database.clone()),
         };
 
-        session
-            .call(DriverRpcRequest::Connect {
+        tokio::time::timeout(
+            crate::session_manager::connect_timeout_for(profile),
+            session.call(DriverRpcRequest::Connect {
                 profile: Box::new(profile.clone()),
-            })
-            .await?;
+            }),
+        )
+        .await
+        .context("Driver connection timed out")??;
 
         Ok(session)
     }
@@ -127,6 +149,10 @@ impl ExternalProcessSession {
 
 #[async_trait]
 impl DatabaseSession for ExternalProcessSession {
+    fn driver_pid(&self) -> Option<u32> {
+        Some(self.pid)
+    }
+
     fn engine(&self) -> &EngineKind {
         &self.engine
     }
@@ -266,5 +292,31 @@ impl DatabaseSession for ExternalProcessSession {
         )
         .await??;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn child_environment_excludes_parent_secrets() {
+        // Use a subprocess to avoid changing environment variables in a parallel test.
+        const MARKER: &str = "KOSH_TEST_PARENT_SECRET";
+        if std::env::var_os(MARKER).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("child_environment_excludes_parent_secrets")
+                .env(MARKER, "fixture")
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let output = driver_command("/usr/bin/env").output().await.unwrap();
+        assert!(output.status.success());
+        let env = String::from_utf8_lossy(&output.stdout);
+        assert!(!env.contains(MARKER));
+        assert!(env.lines().any(|line| line.starts_with("PATH=")));
     }
 }

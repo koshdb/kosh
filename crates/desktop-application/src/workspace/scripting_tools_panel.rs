@@ -83,6 +83,7 @@ impl KoshWorkspace {
                                 cx.notify();
                             })))
                             .child(self.subtab_button("tt-diag", "Diagnostics", self.tools_subtab == ToolsSubTab::Diagnostics, cx.listener(|this, _, _, cx| {
+                                this.sample_memory();
                                 this.tools_subtab = ToolsSubTab::Diagnostics;
                                 cx.notify();
                             }))),
@@ -661,7 +662,7 @@ impl KoshWorkspace {
                     );
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -738,7 +739,7 @@ impl KoshWorkspace {
                     }
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -807,7 +808,7 @@ impl KoshWorkspace {
                     }
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -917,7 +918,7 @@ impl KoshWorkspace {
                     }
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -966,6 +967,10 @@ impl KoshWorkspace {
             .pb_2()
             .overflow_scrollbar()
             .child(
+                div().px_2().py_1().text_xs().text_color(theme.text_muted)
+                    .child(self.memory.detail()),
+            )
+            .child(
                 h_flex()
                     .px_2()
                     .py_1()
@@ -1001,7 +1006,8 @@ impl KoshWorkspace {
                                         let rep = this
                                             .diagnostics
                                             .export_current_diagnostics_report("Diagnostics Snapshot");
-                                        let md = format_crash_report_markdown(&rep);
+                                        this.sample_memory();
+                                        let md = format!("{}\n{}\n", format_crash_report_markdown(&rep), this.memory.detail());
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(md));
                                         this.status_notice =
                                             "Copied sanitized diagnostic bundle to clipboard."
