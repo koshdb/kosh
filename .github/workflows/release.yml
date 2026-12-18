@@ -326,7 +326,7 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm cpio file desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm libarchive-tools file desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
       - name: Build and pin optional drivers
         run: |
           cargo xtask build
@@ -391,7 +391,9 @@ jobs:
           set -euo pipefail
           dpkg-deb -x dist/linux/*.deb "$RUNNER_TEMP/deb"
           mkdir "$RUNNER_TEMP/rpm"
-          rpm2cpio dist/linux/*.rpm | (cd "$RUNNER_TEMP/rpm" && cpio -idm)
+          rpm --checksig --nosignature dist/linux/*.rpm
+          bsdtar -xf dist/linux/*.rpm -C "$RUNNER_TEMP/rpm"
+          cmp target/release/kosh "$RUNNER_TEMP/rpm/usr/bin/kosh"
           for package in deb rpm; do
             python3 scripts/test_packaged_desktop.py "$RUNNER_TEMP/$package/usr/bin/kosh" "$KOSH_VERSION"
           done
