@@ -1795,6 +1795,8 @@ impl Render for KoshWorkspace {
         }
 
         let theme = self.theme.clone();
+        let width = window.viewport_size().width;
+        let compact_chrome = width < px(940.0 * self.prefs.ui_scale);
         let active_profile = self
             .active_connection_id
             .and_then(|id| self.profiles.iter().find(|p| p.id == id))
@@ -2215,13 +2217,13 @@ impl Render for KoshWorkspace {
                                 .size(px(15.0))
                                 .text_color(theme.accent),
                         )
-                        .child(
+                        .when(cfg!(target_os = "macos"), |group| group.child(
                             div()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(theme.accent)
-                                .child("KOSH"),
-                        );
+                                .child("Kosh"),
+                        ));
                     #[cfg(not(target_os = "macos"))]
                     {
                         left_group = left_group.child(div().h(px(24.0)).child(self.non_mac_menu_bar.clone()));
@@ -2239,9 +2241,10 @@ impl Render for KoshWorkspace {
                                     h_flex()
                                         .gap_1()
                                         .max_w(px(180.0))
+                                        .min_w_0()
                                         .items_center()
-                                        .child(div().w(px(6.0)).h(px(6.0)).rounded(r_pill(cx)).bg(env_col))
-                                        .child(
+                                        .child(div().flex_shrink_0().w(px(6.0)).h(px(6.0)).rounded(r_pill(cx)).bg(env_col))
+                                        .when(!compact_chrome, |group| group.child(
                                             div()
                                                 .text_xs()
                                                 .truncate()
@@ -2251,7 +2254,7 @@ impl Render for KoshWorkspace {
                                                     prof.name,
                                                     prof.engine.short_badge()
                                                 )),
-                                        ),
+                                        )),
                                 )
                             }),
                         )
@@ -2259,14 +2262,14 @@ impl Render for KoshWorkspace {
                         .child(
                             h_flex()
                                 .id("tb-search-everywhere")
-                                .flex_1()
-                                .min_w(px(60.0))
-                                .max_w(px(264.0))
+                                .map(|search| if compact_chrome {
+                                    search.flex_none().w(px(26.0)).justify_center()
+                                } else {
+                                    search.flex_1().min_w(px(90.0)).max_w(px(264.0)).px_2().justify_between()
+                                })
                                 .h(px(24.0))
-                                .px_2()
                                 .gap_1p5()
                                 .items_center()
-                                .justify_between()
                                 .rounded(r_md(cx))
                                 .bg(theme.bg_base.opacity(0.78))
                                 .border_1()
@@ -2274,35 +2277,22 @@ impl Render for KoshWorkspace {
                                 .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.85)))
                                 .cursor_pointer()
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Search commands, tables and tabs")
+                                    Tooltip::new(format!("Search tables and commands · {}", shortcut_label(cx, "search_everywhere")))
                                         .build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_search_with_mode(SearchMode::Everything, window, cx);
                                 }))
+                                .child(Icon::new(IconName::Search).size(px(12.5)).text_color(theme.text_secondary))
+                                .when(!compact_chrome, |search| search
                                 .child(
-                                    h_flex()
+                                    div()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .text_color(theme.text_muted)
-                                                .child(Icon::new(IconName::Search).size(px(12.5))),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(rems(0.82))
-                                                .truncate()
-                                                .text_color(theme.text_muted)
-                                                .child("Find tables or commands"),
-                                        ),
+                                        .text_size(rems(0.82))
+                                        .truncate()
+                                        .text_color(theme.text_muted)
+                                        .child("Find tables or commands"),
                                 )
                                 .child(
                                     div()
@@ -2321,11 +2311,11 @@ impl Render for KoshWorkspace {
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .text_color(theme.text_secondary)
                                         .child(shortcut_label(cx, "search_everywhere")),
-                                ),
+                                )),
                         )
                         .child({
                             let btn_sz = adaptive_control_size(&self.prefs);
-                            let tb_show_labels = window.viewport_size().width >= px(1050.) && self.prefs.toolbar_label_mode != "icons";
+                            let tb_show_labels = width >= px(1320.0 * self.prefs.ui_scale) && self.prefs.toolbar_label_mode != "icons";
                             h_flex()
                                 .gap_1()
                                 .flex_shrink_0()
@@ -2515,15 +2505,16 @@ impl Render for KoshWorkspace {
                             .flex_shrink_0()
                             .gap_2p5()
                             .items_center()
-                            .child(
-                                div()
-                                    .text_color(if active_diag_ok {
-                                        theme.success
-                                    } else {
-                                        theme.warning
-                                    })
-                                    .child(active_diag),
-                            )
+                            .when(!active_diag.is_empty() && (!compact_chrome || !active_diag_ok || active_cols == 0), |bar| {
+                                let detail = active_diag.clone();
+                                bar.child(div()
+                                    .id("sb-query-diagnostic")
+                                    .max_w(px(if compact_chrome { 104.0 } else { 220.0 }))
+                                    .truncate()
+                                    .text_color(if active_diag_ok { theme.text_muted } else { theme.warning })
+                                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                                    .child(active_diag))
+                            })
                             .when(active_cols > 0 || active_latency > 0.0, |h| {
                                 let label = if active_cols > 0 {
                                     format!("{active_rows} rows · {active_cols} cols · {active_latency:.1} ms")
@@ -2536,7 +2527,7 @@ impl Render for KoshWorkspace {
                                         .child(label),
                                 )
                             })
-                            .child(
+                            .when(!compact_chrome || self.prefs.ui_scale != 1.0, |bar| bar.child(
                                 div()
                                     .id("sb-zoom-pill")
                                     .cursor_pointer()
@@ -2549,7 +2540,7 @@ impl Render for KoshWorkspace {
                                         this.apply_preferences(cx);
                                     }))
                                     .child(format!("Zoom {:.0}%", self.prefs.ui_scale * 100.0)),
-                            )
+                            ))
                             .child({
                                 let err_n = self.diagnostics.error_count();
                                 let col = if err_n > 0 { theme.danger } else { theme.text_muted };

@@ -53,15 +53,15 @@ impl KoshWorkspace {
         let root = self.extensions.config_dir();
         let rows = match page {
             Page::Keys => [
-                ("VS Code", "Command palette · Shift + Mod + P"),
-                ("DataGrip", "Find action · Shift + Mod + A"),
-                ("DBeaver", "Execute script · Alt + X"),
-                ("Kosh", "Search everywhere · Mod + K"),
+                ("VS Code", "Command palette", "search_everywhere"),
+                ("DataGrip", "Find action", "search_everywhere"),
+                ("DBeaver", "Execute script", "run_all_query"),
+                ("Kosh", "Search everywhere", "search_everywhere"),
             ]
             .into_iter()
-            .map(|(name, detail)| Row {
+            .map(|(name, action, id)| Row {
                 title: name.into(),
-                detail: detail.into(),
+                detail: format!("{action} · {}", self.keymap.preview_shortcut(name, id)),
                 icon: IconName::KeyRound,
                 action: Choice::Keys(name),
             })

@@ -601,6 +601,17 @@ fn preset_binding(preset: &str, desc: &ShortcutDescriptor) -> &'static str {
 }
 
 impl KeymapConfig {
+    /// Show the binding that switching layouts would actually install.
+    pub fn preview_shortcut(&self, preset: &str, action_id: &str) -> String {
+        let current = self.binding(action_id);
+        let raw = SHORTCUT_DESCRIPTORS.iter()
+            .find(|desc| desc.id == action_id && current == preset_binding(&self.preset, desc))
+            .map_or(current, |desc| preset_binding(preset, desc));
+        ParsedShortcut::parse(raw)
+            .map(|key| key.display_label())
+            .unwrap_or_else(|| raw.to_owned())
+    }
+
     pub fn apply_preset(&mut self, preset: &str) {
         for desc in SHORTCUT_DESCRIPTORS {
             if self.binding(desc.id) == preset_binding(&self.preset, desc) {
@@ -776,6 +787,21 @@ mod tests {
             }
         }
         assert_eq!(keys.binding("quick_open"), "Mod+p");
+    }
+
+    #[test]
+    fn layout_preview_matches_applied_shortcuts_including_overrides() {
+        let mut keys = KeymapConfig::default();
+        keys.set_binding("run_all_query", "F8");
+        for layout in ["VS Code", "DataGrip", "DBeaver", "Kosh"] {
+            let mut applied = keys.clone();
+            applied.apply_preset(layout);
+            for desc in SHORTCUT_DESCRIPTORS {
+                assert_eq!(keys.preview_shortcut(layout, desc.id), applied.display_for(desc.id));
+            }
+            assert_eq!(applied.display_for("run_all_query"), "F8");
+            keys = applied;
+        }
     }
 
     #[test]

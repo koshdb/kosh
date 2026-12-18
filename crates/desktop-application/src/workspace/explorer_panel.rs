@@ -23,7 +23,7 @@ use ui_components::{
 use crate::dock_panel_host::WorkspaceSection;
 use crate::theme_and_preferences_bridge::{
     ResolvedKoshTheme, adaptive_control_size, adaptive_input_size, column_type_visual,
-    engine_color, engine_icon, hex_hsla, r_pill, r_xs, scaled_px,
+    engine_color, engine_icon, hex_hsla, r_pill, r_xs, scaled_px, shortcut_label,
 };
 
 
@@ -950,6 +950,7 @@ impl KoshWorkspace {
                         .with_size(btn_sz)
                         .icon(IconName::Plus)
                         .label("Save")
+                        .tooltip(format!("Save query as · {}", shortcut_label(cx, "save_query_as")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.save_active_query(true, window, cx);
@@ -964,7 +965,7 @@ impl KoshWorkspace {
                 .items_center()
                 .text_xs()
                 .text_color(theme.text_muted)
-                .child("No saved queries yet. Press Save or Cmd/Ctrl+S.")
+                .child("No saved queries")
                 .into_any_element(),
             ExplorerRowSpec::SavedQuery(qid) => {
                 let qid = *qid;

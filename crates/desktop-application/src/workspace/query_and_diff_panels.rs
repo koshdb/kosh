@@ -1076,20 +1076,12 @@ impl KoshWorkspace {
                         .filter(|d| !d.is_empty())
                 })
         });
-        let breadcrumb = active_tab
-            .map(|t| {
-                let conn_name = t
-                    .connection_id
-                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| "Unbound".to_string());
-                match &self.active_table_context {
-                    Some((_, Some(sc), tbl)) => format!("{conn_name}  >  {sc}  >  {tbl}"),
-                    Some((_, None, tbl)) => format!("{conn_name}  >  {tbl}"),
-                    None => format!("{conn_name}  >  {}", t.title),
-                }
-            })
-            .unwrap_or_else(|| "SQL Console".to_string());
+        let breadcrumb = self.active_table_context.as_ref()
+            .filter(|(connection, _, _)| Some(*connection) == active_conn_id)
+            .map(|(_, schema, table)| match schema {
+                Some(schema) if !schema.is_empty() => format!("{schema}  ›  {table}"),
+                _ => table.clone(),
+            });
 
         let tabs_count = self.tabs.len();
         let active_tab_idx = self.active_tab_idx;
@@ -1429,15 +1421,15 @@ impl KoshWorkspace {
                                         })),
                                 )
                             })
-                            .child(
+                            .when_some(breadcrumb, |bar, label| bar.child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_xs()
                                     .text_color(theme.text_muted)
-                                    .child(breadcrumb),
-                            ),
+                                    .child(label),
+                            )),
                     )
                     .child(
                         Button::new("console-shortcuts-info-btn")

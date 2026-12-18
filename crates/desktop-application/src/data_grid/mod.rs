@@ -1232,11 +1232,10 @@ impl DataGridView {
 
     pub fn begin_edit_at(&mut self, coord: CellCoord, window: &mut Window, cx: &mut Context<Self>) {
         self.context_menu = None;
-        let mut coords = self.selection.all_selected_cells(self.result.columns.len());
-        if !coords.contains(&coord) {
+        if !self.selection.is_cell_selected(coord) {
             self.selection.select_single_cell(coord);
-            coords = vec![coord];
         }
+        let coords = self.selection.all_selected_cells(self.result.columns.len());
 
         let raw_val = self
             .effective_cell_value(coord.row, coord.col)
@@ -1289,9 +1288,10 @@ impl DataGridView {
     }
 
     pub fn begin_edit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let coords = self.selection.all_selected_cells(self.result.columns.len());
-        if let Some(first) = self.selection.active.or_else(|| coords.first().copied()) {
-            self.begin_edit_at(first, window, cx);
+        let first = self.selection.active.filter(|c| self.selection.is_cell_selected(*c))
+            .or_else(|| self.selection.sample_cells(self.result.columns.len(), 1).1.first().copied());
+        if let Some(coord) = first {
+            self.begin_edit_at(coord, window, cx);
         }
     }
 
@@ -1563,16 +1563,19 @@ impl DataGridView {
     }
 
     fn selected_row_indices(&self) -> Vec<usize> {
-        let mut rows: Vec<usize> = self.selection.selected_rows.iter().copied().collect();
-        if rows.is_empty() {
-            for coord in self.selection.all_selected_cells(self.result.columns.len()) {
-                if !rows.contains(&coord.row) {
-                    rows.push(coord.row);
-                }
+        if !self.selection.selected_rows.is_empty() {
+            return self.selection.selected_rows.iter().copied().collect();
+        }
+        let mut rows: BTreeSet<_> = self.selection.sparse_cells.iter().map(|c| c.row).collect();
+        for range in &self.selection.ranges {
+            let (start, end, _, _) = range.normalized();
+            if let Some(allowed) = &range.allowed_rows {
+                rows.extend(allowed.range(start..=end).copied());
+            } else {
+                rows.extend(start..=end);
             }
         }
-        rows.sort_unstable();
-        rows
+        rows.into_iter().collect()
     }
 
     /// Distinct non-null cell values for `col_name` across all selected rows (or cells).
@@ -3786,7 +3789,7 @@ impl DataGridView {
                         this.pending_multi_sel = None;
                         this.selection.toggle_cell(coord);
                     } else {
-                        let multi = this.selection.all_selected_cells(col_count).len() > 1;
+                        let multi = this.selection.sample_cells(col_count, 0).0 > 1;
                         if multi && this.selection.is_cell_selected(coord) {
                             this.pending_multi_sel = Some((coord, this.selection.clone()));
                         } else {
@@ -4635,7 +4638,7 @@ impl Render for DataGridView {
         let col_count = self.result.columns.len();
         let vis_row_count = self.display_rows.len();
         let has_staged = !self.staged.is_empty();
-        let has_selection = !self.selection.all_selected_cells(col_count).is_empty();
+        let has_selection = self.selection.sample_cells(col_count, 0).0 > 0;
         let row_h = px(self.row_height);
         let total_data_w: f32 = self.col_widths.iter().sum::<f32>().max(120.0);
         let grid_entity = cx.entity().clone();
@@ -5093,8 +5096,7 @@ impl Render for DataGridView {
                         }),
                 )
             })
-            // 2. Icon-First Responsive DataGrid Toolbar — adaptive to Toolbar Label Mode
-            .child(
+            .when(col_count > 0 || has_staged, |grid| grid.child(
                 h_flex()
                     .w_full()
                     .flex_wrap()
@@ -5763,7 +5765,7 @@ impl Render for DataGridView {
                                 )
                             })
                     }),
-            )
+            ))
             .when(col_count == 0, |this| {
                 this.child(
                     v_flex()
@@ -5775,16 +5777,15 @@ impl Render for DataGridView {
                             div()
                                 .text_sm()
                                 .text_color(theme.text_secondary)
-                                .child("No result rows loaded yet"),
+                                .child("Run a query to see results"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.text_muted)
                                 .child(format!(
-                                    "Run SQL ({}), Search Everywhere ({}), or click a table.",
+                                    "Press {} or open a table",
                                     shortcut_label(cx, "run_query"),
-                                    shortcut_label(cx, "search_everywhere"),
                                 )),
                         ),
                 )
