@@ -1054,6 +1054,11 @@ impl App {
         self.platform.read_from_clipboard()
     }
 
+    /// Reads text for a text-only paste without requesting other formats on supported platforms.
+    pub fn read_clipboard_text(&self) -> Option<String> {
+        self.platform.read_clipboard_text()
+    }
+
     /// Writes credentials to the platform keychain.
     pub fn write_credentials(
         &self,

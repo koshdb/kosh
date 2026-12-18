@@ -2051,7 +2051,7 @@ impl DataGridView {
     }
 
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(text) = cx.read_clipboard_text() else {
             return;
         };
         let start = self
