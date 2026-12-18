@@ -100,6 +100,18 @@ jobs:
             tar -C "$STAGE" -czf "dist/macos/Kosh-${KOSH_VERSION}-${t}.tar.gz" kosh README.md LICENSE
             rm -rf "$STAGE"
           done
+      - name: Verify both macOS installers and launch the packaged executable
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          app="dist/macos/Kosh.app"
+          lipo "$app/Contents/MacOS/kosh" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "dist/macos/Kosh-${KOSH_VERSION}-universal.dmg"
+          pkgutil --expand-full "dist/macos/Kosh-${KOSH_VERSION}-universal.pkg" "$RUNNER_TEMP/package"
+          installed="$(find "$RUNNER_TEMP/package" -path '*/Contents/MacOS/kosh' -type f)"
+          cmp "$installed" "$app/Contents/MacOS/kosh"
+          python3 scripts/test_packaged_desktop.py "$installed" "$KOSH_VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-macos-universal
@@ -254,6 +266,29 @@ jobs:
             }
             Remove-Item -Recurse -Force $chocoStage
           }
+      - name: Verify Windows packages and launch the extracted MSI executable
+        shell: pwsh
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $base = Join-Path $PWD "dist/windows/Kosh-$env:KOSH_VERSION-${{ matrix.file_arch }}"
+          $expected = (Get-FileHash "target/${{ matrix.target }}/release/kosh.exe").Hash
+          foreach ($suffix in @(".msix", "-windows.zip")) {
+            $stage = Join-Path $env:RUNNER_TEMP "extract$suffix"
+            [System.IO.Compression.ZipFile]::ExtractToDirectory("$base$suffix", $stage)
+            if ((Get-FileHash "$stage/kosh.exe").Hash -ne $expected) {
+              throw "Wrong executable in $suffix"
+            }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "extracted-msi"
+          $arguments = "/a `"$base.msi`" /qn /norestart TARGETDIR=`"$stage`""
+          $install = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI extraction failed ($($install.ExitCode))" }
+          $exe = @(Get-ChildItem $stage -Filter kosh.exe -File -Recurse)
+          if ($exe.Count -ne 1 -or (Get-FileHash $exe[0].FullName).Hash -ne $expected) {
+            throw "Wrong executable in MSI"
+          }
+          python scripts/test_packaged_desktop.py $exe[0].FullName $env:KOSH_VERSION
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-windows-${{ matrix.file_arch }}
@@ -290,7 +325,7 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm cpio desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
       - name: Build and pin optional drivers
         run: |
           cargo xtask build
@@ -336,6 +371,17 @@ jobs:
           cp README.md LICENSE "$STAGE/"
           tar -C "$STAGE" -czf "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.target }}.tar.gz" kosh README.md LICENSE
           rm -rf "$STAGE"
+      - name: Verify installed Linux executables
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dpkg-deb -x dist/linux/*.deb "$RUNNER_TEMP/deb"
+          mkdir "$RUNNER_TEMP/rpm"
+          rpm2cpio dist/linux/*.rpm | (cd "$RUNNER_TEMP/rpm" && cpio -idm)
+          for package in deb rpm; do
+            python3 scripts/test_packaged_desktop.py "$RUNNER_TEMP/$package/usr/bin/kosh" "$KOSH_VERSION"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-linux-${{ matrix.file_arch }}
