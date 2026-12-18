@@ -58,6 +58,12 @@ Grid updates and deletes require a non-null primary key. Duplicate rows can make
 
 The status bar adds the desktop and connected driver processes in decimal MB. It samples resident memory on macOS and Linux and the working set on Windows. Click RAM or open Diagnostics to refresh the breakdown. Kosh also samples after opening the window, connecting and completing queries. It does not poll idle sessions. A dash means a process could not be measured. Shared pages can be counted more than once, and short peaks between samples can be missed.
 
+### Reproduce the session measurement
+
+After building the optional drivers for the host with `cargo xtask build`, set `KOSH_DRIVER_DIR` to the absolute path of `dist/drivers`. Build the separate check with `cargo build --locked --release -p desktop-application --features session-check --example session-check`. On a graphical desktop run `python3 scripts/test_desktop_session.py target/release/examples/session-check --require-budget`. On Windows use `python` and append `.exe` to the example path.
+
+The check creates a temporary profile and opens a real window. Leave the window untouched until it closes. It restores 12 short queries without connecting, then runs four queries against three independent in-memory SQLite databases. It checks each result and the driver process IDs. It samples the desktop and registered drivers about every five milliseconds. It can miss work during launch or between samples. A run at or above 100,000,000 bytes fails the publication check. A smaller sample describes this workload only. The installer never includes the test example.
+
 ## Linux rendering
 
 On X11, Kosh uses Vulkan with a hardware GPU. On supported 24-bit displays, it can draw directly with the CPU when Vulkan is unavailable or emulated. This avoids loading a software Vulkan stack on systems without a graphics device. The CPU renderer uploads at most 4 MiB of pixels at a time and keeps a separate window-sized pixmap on the X server. Memory reported for Kosh and its drivers excludes the display server.

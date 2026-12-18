@@ -54,7 +54,7 @@ impl MemorySample {
 }
 
 #[cfg(target_os = "macos")]
-fn resident_bytes(pid: u32) -> Option<u64> {
+pub(super) fn resident_bytes(pid: u32) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v0>::uninit();
     // SAFETY: the flavor specifies the exact output struct. Read only on success.
     unsafe {
@@ -71,7 +71,7 @@ fn resident_bytes(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn resident_bytes(pid: u32) -> Option<u64> {
+pub(super) fn resident_bytes(pid: u32) -> Option<u64> {
     // Read KiB directly. Arm kernels need not use 4 KiB pages.
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kib = status
@@ -85,7 +85,7 @@ fn resident_bytes(pid: u32) -> Option<u64> {
 }
 
 #[cfg(target_os = "windows")]
-fn resident_bytes(pid: u32) -> Option<u64> {
+pub(super) fn resident_bytes(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{
         Foundation::CloseHandle,
         System::{
@@ -111,7 +111,7 @@ fn resident_bytes(pid: u32) -> Option<u64> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn resident_bytes(_: u32) -> Option<u64> {
+pub(super) fn resident_bytes(_: u32) -> Option<u64> {
     None
 }
 

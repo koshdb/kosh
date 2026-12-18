@@ -5,7 +5,24 @@ from pathlib import Path
 from uuid import uuid4
 from zipfile import ZipFile
 
+from test_desktop_session import verify as verify_session
 from verify_release import ARCHES, DRIVERS, PLATFORMS, digest, verify
+
+
+class SessionBudget(unittest.TestCase):
+    def test_strict_decimal_limit(self):
+        result = "KOSH_SESSION offline=50000000 combined={} samples=600"
+        verify_session(result.format(99_999_999), True)
+        for peak in (100_000_000, 100_000_001):
+            with self.assertRaisesRegex(SystemExit, "100 MB"):
+                verify_session(result.format(peak), True)
+
+    def test_incomplete_or_inconsistent_session_fails_even_in_rehearsal(self):
+        result = "KOSH_SESSION offline=50000000 combined=60000000 samples=600"
+        for output in ("", result + "\n" + result, result.replace("60000000", "1"),
+                       result.replace("samples=600", "samples=1")):
+            with self.assertRaises(ValueError):
+                verify_session(output, False)
 
 
 class ReleaseAssets(unittest.TestCase):

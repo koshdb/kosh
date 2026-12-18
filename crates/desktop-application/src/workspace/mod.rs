@@ -62,6 +62,8 @@ mod connection_actions;
 mod explorer_panel;
 mod inspector_panel;
 mod memory;
+#[cfg(feature = "session-check")]
+pub(crate) mod session_check;
 mod keyboard_commands;
 mod modal_overlays;
 mod persistence_helpers;

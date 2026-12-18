@@ -12,7 +12,12 @@ repository.workspace = true
 name = "kosh"
 path = "src/main.rs"
 
+[[example]]
+name = "session-check"
+required-features = ["session-check"]
+
 [features]
+session-check = []
 bundled = ["database-drivers/default"]
 
 [dependencies]

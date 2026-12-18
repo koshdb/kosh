@@ -118,6 +118,17 @@ jobs:
           installed="$(find "$RUNNER_TEMP/package" -path '*/Contents/MacOS/kosh' -type f)"
           cmp "$installed" "$app/Contents/MacOS/kosh"
           python3 scripts/test_packaged_desktop.py "$installed" "$KOSH_VERSION"
+      - name: Check native desktop memory and driver reuse
+        shell: bash
+        env:
+          ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          cargo build --release --locked --target "$target" -p desktop-application --features session-check --example session-check
+          set --
+          if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
+          python3 scripts/test_desktop_session.py "target/$target/release/examples/session-check" "$@"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-macos-universal
@@ -295,6 +306,17 @@ jobs:
             throw "Wrong executable in MSI"
           }
           python scripts/test_packaged_desktop.py $exe[0].FullName $env:KOSH_VERSION
+      - name: Check native desktop memory and driver reuse
+        shell: bash
+        env:
+          ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          cargo build --release --locked --target "$target" -p desktop-application --features session-check --example session-check
+          set --
+          if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
+          python scripts/test_desktop_session.py "target/$target/release/examples/session-check.exe" "$@"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-windows-${{ matrix.file_arch }}
@@ -409,10 +431,10 @@ jobs:
           ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
           set -euo pipefail
-          args=()
-          if [[ "$ENFORCE_MEMORY" = true ]]; then args+=(--require-budget); fi
+          set --
+          if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
           python3 scripts/test_linux_session.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
-            dist/drivers/kosh-driver-sqlite-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION" "${args[@]}"
+            dist/drivers/kosh-driver-sqlite-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION" "$@"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-linux-${{ matrix.file_arch }}
