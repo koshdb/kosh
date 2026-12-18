@@ -34,7 +34,7 @@ fn repository(source: &str) -> Result<(&str, &str)> {
     Ok((owner, repo))
 }
 
-pub fn unpack(reader: impl Read, host: &ExtensionHost) -> Result<ExtensionManifest> {
+fn unpack(reader: impl Read, host: &ExtensionHost) -> Result<ExtensionManifest> {
     let tmp = tempfile::tempdir()?;
     let mut manifest = None;
     let gz = flate2::read::GzDecoder::new(reader);
@@ -61,7 +61,9 @@ pub fn unpack(reader: impl Read, host: &ExtensionHost) -> Result<ExtensionManife
             .checked_sub(entry.size())
             .context("Expanded repository exceeds 16 MiB")?;
         let parent = target.parent().context("Missing parent directory")?;
-        if path.ends_with("extension.toml") && path.components().count() <= 3 {
+        // Check every depth. In a multi-package repository an example may
+        // sit closer to the root than the real plugin.
+        if path.ends_with("extension.toml") {
             ensure!(
                 manifest.replace(parent.to_owned()).is_none(),
                 "Multiple packages found. Select a local folder."
@@ -155,10 +157,10 @@ mod tests {
             ("repo-main/init.rhai", "kosh::log(\"started\");"),
         ])?;
         let ambiguous = archive(&[
-            (manifest, shipped),
-            ("repo-main/pack/extension.toml", shipped),
+            ("repo-main/examples/extension.toml", shipped),
+            ("repo-main/plugins/sql-essentials/extension.toml", shipped),
         ])?;
-        let valid = archive(&[(manifest, shipped)])?;
+        let valid = archive(&[("repo-main/plugins/sql-essentials/extension.toml", shipped)])?;
         for bad in [script.as_slice(), &ambiguous, &valid[..valid.len() - 4]] {
             assert!(unpack(bad, &host).is_err());
             assert!(host.loaded_extensions().is_empty());
