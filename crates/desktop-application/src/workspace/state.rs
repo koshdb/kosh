@@ -74,6 +74,53 @@ pub(crate) struct QueryTab {
 }
 
 impl QueryTab {
+    pub(super) fn unloaded(
+        id: Uuid, title: String, connection_id: Option<Uuid>, engine: EngineKind,
+        saved_snapshot: String,
+    ) -> Self {
+        Self {
+            id,
+            title,
+            connection_id,
+            database_name: None,
+            table_context: None,
+            active_table_where: None,
+            result_generation: 0,
+            minimized: false,
+            file_path: None,
+            saved_query_id: None,
+            saved_snapshot,
+            lazy_sql: None,
+            last_used_seq: 0,
+            dirty: false,
+            engine,
+            editor: None,
+            grid: None,
+            explain_text: String::new(),
+            diagnostic: "Open the tab to load its editor".into(),
+            diagnostic_ok: true,
+            last_error: None,
+            _subs: Vec::new(),
+        }
+    }
+
+    pub(super) fn restore(saved: super::persistence_helpers::PersistedConsoleTab) -> Self {
+        let mut tab = Self::unloaded(
+            saved.id, saved.title, saved.connection_id, saved.engine, saved.saved_snapshot,
+        );
+        tab.database_name = saved.database_name;
+        tab.table_context = saved.table_context;
+        tab.active_table_where = saved.active_table_where;
+        tab.file_path = saved.file_path;
+        tab.saved_query_id = saved.saved_query_id;
+        tab.minimized = saved.minimized;
+        // A clean background tab needs just its saved text. An unsaved draft
+        // can be empty and still has to override a nonempty saved snapshot.
+        tab.dirty = saved.sql != tab.saved_snapshot;
+        tab.lazy_sql = tab.dirty.then_some(saved.sql);
+        tab
+    }
+
     pub(crate) fn current_sql(&self, cx: &gpui::App) -> String {
         if let Some(sql) = &self.lazy_sql {
             sql.clone()

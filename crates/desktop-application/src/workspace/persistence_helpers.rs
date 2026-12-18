@@ -63,6 +63,27 @@ pub(super) fn starter_tab_for_engine(engine: &EngineKind) -> (&'static str, &'st
     }
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    let file = std::fs::File::open(path).ok()?;
+    serde_json::from_reader(std::io::BufReader::new(file)).ok()
+}
+
+// Keep the last readable snapshot if encoding or a write fails. A temporary
+// file in the same directory allows atomic replacement on all desktop targets.
+fn store_json<T: serde::Serialize + ?Sized>(path: &std::path::Path, value: &T) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut writer = BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush()?;
+    }
+    tmp.persist(path)?;
+    Ok(())
+}
+
 pub(super) fn catalog_cache_dir(config_dir: &std::path::Path) -> PathBuf {
     config_dir.join("catalog_cache")
 }
@@ -73,16 +94,12 @@ pub(super) fn migrate_legacy_catalog_cache_if_present(config_dir: &std::path::Pa
         return;
     }
     let dir = catalog_cache_dir(config_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(raw) = std::fs::read_to_string(&legacy)
-        && let Ok(map) = serde_json::from_str::<HashMap<Uuid, CatalogSnapshot>>(&raw)
-    {
+    if let Some(map) = read_json::<HashMap<Uuid, CatalogSnapshot>>(&legacy) {
         for (id, cat) in map {
             let p = dir.join(format!("{id}.json"));
-            if !p.exists()
-                && let Ok(json) = serde_json::to_string(&cat)
-            {
-                let _ = std::fs::write(p, json);
+            if !p.exists() && store_json(&p, &cat).is_err() {
+                // Retry missing entries at the next load.
+                return;
             }
         }
         let _ = std::fs::remove_file(&legacy);
@@ -95,9 +112,7 @@ pub(super) fn load_single_cached_catalog(
 ) -> Option<Arc<CatalogSnapshot>> {
     migrate_legacy_catalog_cache_if_present(config_dir);
     let path = catalog_cache_dir(config_dir).join(format!("{cid}.json"));
-    let raw = std::fs::read_to_string(path).ok()?;
-    let cat: CatalogSnapshot = serde_json::from_str(&raw).ok()?;
-    Some(Arc::new(cat))
+    read_json(&path).map(Arc::new)
 }
 
 pub(super) fn load_initial_cached_catalogs(
@@ -118,11 +133,9 @@ pub(super) fn save_single_cached_catalog(
     cid: Uuid,
     cat: &CatalogSnapshot,
 ) {
-    let dir = catalog_cache_dir(config_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{cid}.json"));
-    if let Ok(json) = serde_json::to_string(cat) {
-        let _ = std::fs::write(path, json);
+    let path = catalog_cache_dir(config_dir).join(format!("{cid}.json"));
+    if let Err(error) = store_json(&path, cat) {
+        tracing::warn!("Could not save the catalog cache: {error}");
     }
 }
 
@@ -262,15 +275,14 @@ pub(crate) struct PersistedConsoleTab {
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub(crate) struct PersistedConsoleSession {
-    pub(crate) tabs: Vec<PersistedConsoleTab>,
+pub(crate) struct PersistedConsoleSession<T = Vec<PersistedConsoleTab>> {
+    pub(crate) tabs: T,
     pub(crate) active_idx: usize,
 }
 
 pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<PersistedConsoleSession> {
     let path = config_dir.join("console_tabs.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let session: PersistedConsoleSession = serde_json::from_str(&raw).ok()?;
+    let session: PersistedConsoleSession = read_json(&path)?;
     if session.tabs.is_empty() {
         None
     } else {
@@ -278,39 +290,65 @@ pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<Persi
     }
 }
 
+// Clone the lazy iterator, so only one tab's editor buffer is copied at a time.
+struct ConsoleTabs<I>(I);
+
+impl<I: Iterator<Item = PersistedConsoleTab> + Clone> serde::Serialize for ConsoleTabs<I> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
+}
+
 pub(super) fn save_console_session(
     config_dir: &std::path::Path,
-    session: &PersistedConsoleSession,
+    tabs: impl Iterator<Item = PersistedConsoleTab> + Clone,
+    active_idx: usize,
 ) {
-    let _ = std::fs::create_dir_all(config_dir);
-    let path = config_dir.join("console_tabs.json");
-    let tmp = config_dir.join("console_tabs.json.tmp");
-    if let Ok(json) = serde_json::to_string_pretty(session)
-        && std::fs::write(&tmp, json).is_ok()
-    {
-        let _ = std::fs::rename(tmp, path);
+    let session = PersistedConsoleSession { tabs: ConsoleTabs(tabs), active_idx };
+    if let Err(error) = store_json(&config_dir.join("console_tabs.json"), &session) {
+        tracing::warn!("Could not save open SQL tabs: {error}");
+    }
+}
+
+struct HistoryLimit(usize);
+
+impl<'de> serde::de::Visitor<'de> for HistoryLimit {
+    type Value = Vec<HistoryEntry>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a list of query history records")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        while entries.len() < self.0 {
+            let Some(entry) = seq.next_element()? else { return Ok(entries) };
+            entries.push(entry);
+        }
+        // Validate the remaining JSON without retaining older SQL and errors.
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(entries)
     }
 }
 
 pub(super) fn load_history(config_dir: &std::path::Path, max_entries: usize) -> Vec<HistoryEntry> {
-    let limit = max_entries.clamp(1, 5000);
-    let path = config_dir.join("history.json");
-    if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(mut list) = serde_json::from_str::<Vec<HistoryEntry>>(&raw)
-    {
-        list.truncate(limit);
-        return list;
+    use serde::Deserializer as _;
+    let Ok(file) = std::fs::File::open(config_dir.join("history.json")) else {
+        return Vec::new();
+    };
+    let mut stream = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    let limit = HistoryLimit(max_entries.clamp(1, 5000));
+    match stream.deserialize_seq(limit) {
+        Ok(entries) if stream.end().is_ok() => entries,
+        _ => Vec::new(),
     }
-    Vec::new()
 }
 
 pub(super) fn save_history(config_dir: &std::path::Path, history: &[HistoryEntry], max_entries: usize) {
     let limit = max_entries.clamp(1, 5000);
-    let _ = std::fs::create_dir_all(config_dir);
-    let path = config_dir.join("history.json");
     let slice = &history[..history.len().min(limit)];
-    if let Ok(json) = serde_json::to_string_pretty(slice) {
-        let _ = std::fs::write(path, json);
+    if let Err(error) = store_json(&config_dir.join("history.json"), slice) {
+        tracing::warn!("Could not save query history: {error}");
     }
 }
 
@@ -971,6 +1009,58 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_snapshot_write_preserves_previous_file() {
+        struct Interrupted;
+        impl serde::Serialize for Interrupted {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("interrupted"))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data.json");
+        store_json(&path, "saved").unwrap();
+        assert!(store_json(&path, &Interrupted).is_err());
+        assert_eq!(read_json::<String>(&path).as_deref(), Some("saved"));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn console_snapshot_streams_unsaved_text_and_active_index() {
+        let root = tempfile::tempdir().unwrap();
+        let tabs = (0..12).map(|i| PersistedConsoleTab {
+            id: Uuid::new_v4(),
+            title: format!("SQL {i}"),
+            connection_id: None,
+            database_name: None,
+            table_context: None,
+            active_table_where: None,
+            engine: EngineKind::Sqlite,
+            file_path: None,
+            saved_query_id: None,
+            sql: format!("SELECT '雪', {i};\n"),
+            saved_snapshot: "SELECT 1;".into(),
+            minimized: i % 2 == 0,
+        });
+        save_console_session(root.path(), tabs, 9);
+        let restored = load_console_session(root.path()).unwrap();
+        assert_eq!(restored.active_idx, 9);
+        assert_eq!(restored.tabs.len(), 12);
+        assert_eq!(restored.tabs[11].sql, "SELECT '雪', 11;\n");
+        assert_eq!(restored.tabs[11].saved_snapshot, "SELECT 1;");
+        assert!(restored.tabs[0].minimized);
+        let mut sample = restored.tabs.into_iter().next().unwrap();
+        sample.sql.clone_from(&sample.saved_snapshot);
+        let clean = QueryTab::restore(sample.clone());
+        assert!(!clean.dirty && clean.lazy_sql.is_none());
+        assert_eq!(clean.saved_snapshot, "SELECT 1;");
+        sample.sql.clear();
+        let draft = QueryTab::restore(sample);
+        assert!(draft.dirty);
+        assert_eq!(draft.lazy_sql.as_deref(), Some(""));
+        assert_eq!(draft.saved_snapshot, "SELECT 1;");
+    }
+
+    #[test]
     fn history_roundtrip_respects_max_limit() {
         let dir = std::env::temp_dir().join(format!("kosh_hist_test_{}", Uuid::new_v4()));
         let cid = Uuid::new_v4();
@@ -997,6 +1087,9 @@ mod tests {
         assert_eq!(loaded[0].connection_name.as_deref(), Some("Local DB"));
         assert_eq!(loaded[0].database_name.as_deref(), Some("main"));
         assert_eq!(loaded[2].sql, "SELECT 2;");
+        assert_eq!(load_history(&dir, 1).len(), 1);
+        save_history(&dir, &entries[..1], 3);
+        assert_eq!(load_history(&dir, 3).len(), 1);
 
         let legacy_json = r#"[{"timestamp":"09:00:00","engine":"PG","sql_preview":"SELECT 1","duration_ms":2.0,"rows":1,"ok":true,"error":null}]"#;
         let parsed_legacy: Vec<HistoryEntry> =

@@ -317,55 +317,10 @@ impl KoshWorkspace {
         let (restored_tabs, restored_active_idx) =
             if let Some(session) = saved_session {
                 let target_idx = session.active_idx.min(session.tabs.len().saturating_sub(1));
-                let built: Vec<QueryTab> = session
-                    .tabs
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, saved)| {
-                        let hydrate_now = ix == target_idx;
-                        let mut t = if hydrate_now {
-                            Self::build_tab_with_id(
-                                saved.id,
-                                saved.title,
-                                saved.connection_id,
-                                saved.engine,
-                                &saved.sql,
-                                &theme,
-                                &prefs,
-                                &completion_provider,
-                                window,
-                                cx,
-                            )
-                        } else {
-                            Self::build_tab_lazy_with_id(
-                                saved.id,
-                                saved.title,
-                                saved.connection_id,
-                                saved.engine,
-                                &saved.sql,
-                                &theme,
-                                &prefs,
-                                &completion_provider,
-                                window,
-                                cx,
-                            )
-                        };
-                        t.database_name = saved.database_name;
-                        t.table_context = saved.table_context;
-                        t.active_table_where = saved.active_table_where;
-                        if let Some(w) = t.active_table_where.as_deref()
-                            && let Some(grid) = &t.grid
-                        {
-                            grid.update(cx, |g, cx| g.set_where_clause(w, window, cx));
-                        }
-                        t.file_path = saved.file_path;
-                        t.saved_query_id = saved.saved_query_id;
-                        t.saved_snapshot = saved.saved_snapshot;
-                        t.minimized = saved.minimized;
-                        t.dirty = saved.sql != t.saved_snapshot;
-                        t
-                    })
-                    .collect();
+                let mut built: Vec<_> = session.tabs.into_iter().map(QueryTab::restore).collect();
+                if let Some(active) = built.get_mut(target_idx) {
+                    Self::hydrate_tab(active, &theme, &prefs, &completion_provider, window, cx);
+                }
                 (built, target_idx)
             } else {
                 let (starter_title, starter_query) = starter_tab_for_engine(&initial_engine);
@@ -1305,13 +1260,8 @@ impl KoshWorkspace {
                 sql: t.current_sql(cx),
                 saved_snapshot: t.saved_snapshot.clone(),
                 minimized: t.minimized,
-            })
-            .collect();
-        let session = PersistedConsoleSession {
-            tabs,
-            active_idx: self.active_tab_idx,
-        };
-        save_console_session(self.extensions.config_dir(), &session);
+            });
+        save_console_session(self.extensions.config_dir(), tabs, self.active_tab_idx);
     }
 
     pub(crate) fn schedule_console_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

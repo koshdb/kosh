@@ -158,75 +158,11 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> QueryTab {
-        Self::build_tab_inner(
-            None,
-            title,
-            connection_id,
-            engine,
-            initial_sql,
-            true,
-            theme,
-            prefs,
-            completion_provider,
-            window,
-            cx,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_tab_lazy_with_id(
-        explicit_id: Uuid,
-        title: impl Into<String>,
-        connection_id: Option<Uuid>,
-        engine: EngineKind,
-        initial_sql: &str,
-        theme: &ResolvedKoshTheme,
-        prefs: &UiPreferences,
-        completion_provider: &Rc<KoshCompletionProvider>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> QueryTab {
-        Self::build_tab_inner(
-            Some(explicit_id),
-            title,
-            connection_id,
-            engine,
-            initial_sql,
-            false,
-            theme,
-            prefs,
-            completion_provider,
-            window,
-            cx,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_tab_with_id(
-        explicit_id: Uuid,
-        title: impl Into<String>,
-        connection_id: Option<Uuid>,
-        engine: EngineKind,
-        initial_sql: &str,
-        theme: &ResolvedKoshTheme,
-        prefs: &UiPreferences,
-        completion_provider: &Rc<KoshCompletionProvider>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> QueryTab {
-        Self::build_tab_inner(
-            Some(explicit_id),
-            title,
-            connection_id,
-            engine,
-            initial_sql,
-            true,
-            theme,
-            prefs,
-            completion_provider,
-            window,
-            cx,
-        )
+        let mut tab = QueryTab::unloaded(
+            Uuid::new_v4(), title.into(), connection_id, engine, initial_sql.to_owned(),
+        );
+        Self::hydrate_tab(&mut tab, theme, prefs, completion_provider, window, cx);
+        tab
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -445,73 +381,32 @@ impl KoshWorkspace {
         (editor, grid, subs)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_tab_inner(
-        explicit_id: Option<Uuid>,
-        title: impl Into<String>,
-        connection_id: Option<Uuid>,
-        engine: EngineKind,
-        initial_sql: &str,
-        hydrate_now: bool,
+    pub(super) fn hydrate_tab(
+        tab: &mut QueryTab,
         theme: &ResolvedKoshTheme,
         prefs: &UiPreferences,
         completion_provider: &Rc<KoshCompletionProvider>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> QueryTab {
-        let tab_id = explicit_id.unwrap_or_else(Uuid::new_v4);
-        let (editor, grid, subs) = if hydrate_now {
-            let (ed, gr, sb) = Self::create_tab_entities(
-                tab_id,
-                &engine,
-                initial_sql,
-                theme,
-                prefs,
-                completion_provider,
-                window,
-                cx,
-            );
-            (Some(ed), Some(gr), sb)
-        } else {
-            (None, None, Vec::new())
-        };
-
-        let diag = if hydrate_now {
-            validate_query_syntax(&engine, initial_sql)
-        } else {
-            database_domain::SqlDiagnostic {
-                valid: true,
-                summary: "Idle (click tab to load)".to_string(),
-            }
-        };
-        QueryTab {
-            id: tab_id,
-            title: title.into(),
-            connection_id,
-            database_name: None,
-            table_context: None,
-            active_table_where: None,
-            result_generation: 0,
-            minimized: false,
-            file_path: None,
-            saved_query_id: None,
-            saved_snapshot: initial_sql.to_string(),
-            lazy_sql: if hydrate_now {
-                None
-            } else {
-                Some(initial_sql.to_string())
-            },
-            last_used_seq: 0,
-            dirty: false,
-            engine,
-            editor,
-            grid,
-            explain_text: String::new(),
-            diagnostic: diag.summary,
-            diagnostic_ok: diag.valid,
-            last_error: None,
-            _subs: subs,
+    ) {
+        if tab.editor.is_some() && tab.grid.is_some() {
+            return;
         }
+        let sql = tab.lazy_sql.as_deref().unwrap_or(&tab.saved_snapshot);
+        let (editor, grid, subs) = Self::create_tab_entities(
+            tab.id, &tab.engine, sql, theme, prefs, completion_provider, window, cx,
+        );
+        if let Some(filter) = tab.active_table_where.as_deref() {
+            grid.update(cx, |g, cx| g.set_where_clause(filter, window, cx));
+        }
+        let diag = validate_query_syntax(&tab.engine, sql);
+        tab.diagnostic = diag.summary;
+        tab.diagnostic_ok = diag.valid;
+        tab.dirty = sql != tab.saved_snapshot;
+        tab.editor = Some(editor);
+        tab.grid = Some(grid);
+        tab._subs = subs;
+        tab.lazy_sql = None;
     }
 
     pub(super) fn ensure_tab_hydrated(
@@ -520,63 +415,10 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get(ix) else {
-            return;
-        };
-        let needs_entities = tab.editor.is_none() || tab.grid.is_none();
-        let has_lazy = tab.lazy_sql.is_some();
-        if !needs_entities && !has_lazy {
-            return;
-        }
-        let tab_id = tab.id;
-        let engine = tab.engine.clone();
-        let sql_owned = tab
-            .lazy_sql
-            .clone()
-            .unwrap_or_else(|| tab.current_sql(cx));
-        let where_opt = tab.active_table_where.clone();
-
-        if needs_entities {
-            let (ed, gr, subs) = Self::create_tab_entities(
-                tab_id,
-                &engine,
-                &sql_owned,
-                &self.theme,
-                &self.prefs,
-                &self.completion_provider,
-                window,
-                cx,
+        if let Some(tab) = self.tabs.get_mut(ix) {
+            Self::hydrate_tab(
+                tab, &self.theme, &self.prefs, &self.completion_provider, window, cx,
             );
-            if let Some(w) = where_opt.as_deref() {
-                gr.update(cx, |g, cx| g.set_where_clause(w, window, cx));
-            }
-            if let Some(tab) = self.tabs.get_mut(ix) {
-                tab.editor = Some(ed);
-                tab.grid = Some(gr);
-                tab._subs = subs;
-                tab.lazy_sql = None;
-                let diag = validate_query_syntax(&tab.engine, &sql_owned);
-                tab.diagnostic = diag.summary;
-                tab.diagnostic_ok = diag.valid;
-                tab.dirty = sql_owned != tab.saved_snapshot;
-            }
-        } else if let Some(tab) = self.tabs.get_mut(ix) {
-            tab.lazy_sql = None;
-            let lang = match tab.engine.query_language() {
-                database_domain::QueryLanguage::Sql => "sql",
-                database_domain::QueryLanguage::MongoJson => "json",
-                database_domain::QueryLanguage::RedisCommand => "plaintext",
-            };
-            if let Some(ed) = &tab.editor {
-                ed.update(cx, |ed, cx| {
-                    ed.set_highlighter(lang, cx);
-                    ed.set_value(sql_owned.clone(), window, cx);
-                });
-            }
-            let diag = validate_query_syntax(&tab.engine, &sql_owned);
-            tab.diagnostic = diag.summary;
-            tab.diagnostic_ok = diag.valid;
-            tab.dirty = sql_owned != tab.saved_snapshot;
         }
     }
 
@@ -606,12 +448,17 @@ impl KoshWorkspace {
         let mut compacted = false;
         for (ix, _) in hydrated_bg.into_iter().take(to_evict) {
             if let Some(tab) = self.tabs.get_mut(ix) {
-                let cur_sql = tab.current_sql(cx);
-                tab.lazy_sql = Some(cur_sql);
+                // Keep a changed editor alive even if its change event is still queued.
+                if let Some(editor) = &tab.editor
+                    && editor.read(cx).value().as_str() != tab.saved_snapshot
+                {
+                    tab.dirty = true;
+                    continue;
+                }
                 tab.editor = None;
                 tab.grid = None;
                 tab._subs.clear();
-                tab.diagnostic = "Idle (click tab to resume)".to_string();
+                tab.diagnostic = "Open the tab to resume".to_string();
                 compacted = true;
             }
         }
