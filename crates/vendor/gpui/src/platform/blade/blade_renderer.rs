@@ -1013,6 +1013,10 @@ impl RenderingParameters {
             .ok()
             .and_then(|v| v.parse().ok())
             .or_else(|| {
+                // Avoid a full-window multisample buffer on software Vulkan.
+                if context.gpu.device_information().is_software_emulated {
+                    return Some(1);
+                }
                 [4, 2, 1]
                     .into_iter()
                     .find(|&n| (context.gpu.capabilities().sample_count_mask & n) != 0)

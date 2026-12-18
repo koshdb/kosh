@@ -995,7 +995,10 @@ impl KoshWorkspace {
             ws.connect_profile(profile.id, true, window, cx);
         }
 
-        if offer_keys && first_launch && !ws.has_modal_open() {
+        if ws.crash_report_modal.is_some() || ws.post_update_notes_modal.is_some() {
+            ws.previous_focus = window.focused(cx);
+            ws.focus_handle.focus(window);
+        } else if offer_keys && first_launch && !ws.has_modal_open() {
             ws.open_sheet(Page::Keys, window, cx);
         }
         if auto_check_on_launch {

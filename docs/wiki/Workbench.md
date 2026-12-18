@@ -56,7 +56,17 @@ Grid updates and deletes require a non-null primary key. Duplicate rows can make
 
 The status bar adds the desktop and connected driver processes in decimal MB. It samples resident memory on macOS and Linux and the working set on Windows. Click RAM or open Diagnostics to refresh the breakdown. Kosh also samples after opening the window, connecting and completing queries. It does not poll idle sessions. A dash means a process could not be measured. Shared pages can be counted more than once, and short peaks between samples can be missed.
 
+## Diagnostics and privacy
+
+A session marker helps Kosh recognize interrupted launches. A second instance cannot clear the running instance’s marker. An unclean shutdown alone cannot identify the cause.
+
+Open **Diagnostics** to view recent events and memory totals. Kosh indexes up to 24 recent report files when you first open the list. It reads reports up to 2 MiB and shows up to six matches. Older and larger files remain in the diagnostics folder. After an interruption, recovery reads at most the last 128 KiB of the session log.
+
+**Open GitHub draft** prepares a form with the current build version and platform. It leaves the report local. **Copy details** includes the incident message and trace. **Copy diagnostics** in the Tools panel includes recent events and memory totals. Review copied text for private data before sharing it.
+
 ## Local tools for editors and agents
+
+For editors that support portable plugins, install [Kosh Tools](https://github.com/koshdb/plugins/tree/c26eee57fd95597c0ae69ef42637a0b76126fb26/plugins/kosh-tools) from the [plugin marketplace](https://github.com/koshdb/plugins). The editor must resolve `kosh` to a trusted 0.6.1 executable. The plugin uses the same local protocol as the manual settings below. Use one integration per editor.
 
 Kosh implements a subset of the [Model Context Protocol over standard input and output](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Configure a client that supports local stdio servers to launch the installed binary with `--stdio`. This path skips the UI, driver startup and saved connection loading. It does not listen on a port.
 
@@ -98,4 +108,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The workflow also tests Linux startup on Xvfb and rejects a single-color window. A successful screenshot test alone cannot establish full UI functionality.
+The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The Linux packaging workflow checks the AppImage tool and embedded runtime against pinned SHA-256 hashes. It launches the AppImage on Xvfb, rejects a single-color window, then tests keyboard navigation through the marketplace at 720 × 480. Software Vulkan uses a single sample for paths to reduce buffer memory. Hardware rendering retains multisampling where supported.

@@ -2085,9 +2085,6 @@ impl KoshWorkspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let md_preview = format_crash_report_markdown(&report);
-        let md_copy = md_preview.clone();
-        let gh_url = build_github_issue_url(&report);
         let crash_dir = self.diagnostics.crashes_dir().to_path_buf();
 
         modal_backdrop(
@@ -2114,7 +2111,7 @@ impl KoshWorkspace {
                                         .text_sm()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(theme.danger)
-                                        .child("Kosh Crash & Fault Diagnostics"),
+                                        .child("Session diagnostics"),
                                 ),
                         )
                         .child(
@@ -2132,7 +2129,7 @@ impl KoshWorkspace {
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child("Passwords, connection tokens, and credentials are scrubbed automatically. Submit or copy this trace so we can fix it immediately."),
+                        .child("The GitHub draft includes only the Kosh version and platform. Review copied details for private data before sharing."),
                 )
                 .child(
                     v_flex()
@@ -2246,13 +2243,16 @@ impl KoshWorkspace {
                                     Button::new("crash-copy-md")
                                         .outline()
                                         .with_size(Size::Small)
-                                        .label("Copy Report")
+                                        .label("Copy details")
+                                        .tooltip("Copy this incident and stack trace without recent events")
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut details = report.clone();
+                                            details.recent_events.clear();
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                md_copy.clone(),
+                                                format_crash_report_markdown(&details),
                                             ));
                                             this.status_notice =
-                                                "Copied sanitized crash report to clipboard."
+                                                "Copied incident details. Review before sharing."
                                                     .to_string();
                                             cx.notify();
                                         })),
@@ -2261,10 +2261,9 @@ impl KoshWorkspace {
                                     Button::new("crash-submit-gh")
                                         .primary()
                                         .with_size(Size::Small)
-                                        .label("Submit on GitHub")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            open_url_in_os(&gh_url);
-                                            this.close_all_modals(window, cx);
+                                        .label("Open GitHub draft")
+                                        .on_click(cx.listener(|_, _, _, _| {
+                                            open_url_in_os(&build_github_issue_url());
                                         })),
                                 ),
                         ),
