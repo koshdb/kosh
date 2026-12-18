@@ -1,11 +1,11 @@
 //! Native drivers run with the user's privileges. Only the build-time index
 //! authorizes executables. A remote catalog cannot change an asset or digest.
+use crate::package_integrity::{MAX_PACKAGE_BYTES, verify_file};
 use anyhow::{Context, Result, ensure};
 use database_domain::EngineKind;
 use driver_plugin_sdk::DriverManifest;
 use futures::StreamExt;
 use serde::Deserialize;
-use crate::package_integrity::{verify_file, MAX_PACKAGE_BYTES};
 use std::{
     collections::HashMap,
     fs,
@@ -75,36 +75,49 @@ impl Package {
             .send()
             .await?
             .error_for_status()?;
+        self.install_stream(
+            path,
+            response.bytes_stream().map(|item| item.map_err(Into::into)),
+        )
+        .await
+    }
+
+    async fn install_stream<B: AsRef<[u8]>>(
+        &self,
+        path: &Path,
+        stream: impl futures::Stream<Item = Result<B>>,
+    ) -> Result<()> {
         let dir = path.parent().context("Missing driver directory")?;
         fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".{}.part", uuid::Uuid::new_v4()));
-        let mut file = fs::File::create_new(&tmp)?;
-        let result: Result<()> = async {
-            let mut stream = response.bytes_stream();
-            let mut remaining = self.bytes;
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                remaining = remaining
-                    .checked_sub(chunk.len() as u64)
-                    .context("Driver download exceeds its declared size")?;
-                file.write_all(&chunk)?;
-            }
-            file.sync_all()?;
-            drop(file);
-            self.verify(&tmp)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700))?;
-            }
-            fs::rename(&tmp, path)?;
-            Ok(())
+        // Dropping the connection task also removes an unfinished download.
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        futures::pin_mut!(stream);
+        let mut remaining = self.bytes;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            let bytes = chunk.as_ref();
+            remaining = remaining
+                .checked_sub(bytes.len() as u64)
+                .context("Driver download exceeds its declared size")?;
+            tmp.write_all(bytes)?;
         }
-        .await;
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
+        ensure!(remaining == 0, "Incomplete driver download");
+        tmp.as_file().sync_all()?;
+        self.verify(tmp.path())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o700))?;
         }
-        result
+        match tmp.persist_noclobber(path) {
+            Ok(_) => Ok(()),
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another connection may have installed this family in parallel.
+                self.verify(path)
+            }
+            Err(err) => Err(err.error.into()),
+        }
     }
 
     pub async fn prepare(
@@ -117,8 +130,17 @@ impl Package {
         if !path.try_exists()? {
             ensure!(consent, "Driver installation needs approval");
             self.download(&path).await?;
+        } else {
+            self.verify(&path)?;
         }
-        self.verify(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                path.metadata()?.permissions().mode() & 0o100 != 0,
+                "Driver cannot run. Restore its execute permission or reinstall it."
+            );
+        }
         Ok(DriverManifest {
             id: engine.id().into(),
             name: engine.display_name().into(),
@@ -166,5 +188,115 @@ mod tests {
             assert!(package.verify(&root.join("link")).is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn interrupted_and_conflicting_installs_leave_no_partial_files() -> Result<()> {
+        use futures::{FutureExt, stream};
+        let dir = tempfile::tempdir()?;
+        let pkg = Package {
+            asset: "test".into(),
+            bytes: 4,
+            sha256: hex::encode(Sha256::digest(b"good")),
+        };
+        let path = pkg.path(dir.path());
+        let empty = || fs::read_dir(path.parent().unwrap()).unwrap().count() == 0;
+        let pending = stream::iter([Ok("go")]).chain(stream::pending());
+        assert!(pkg.install_stream(&path, pending).now_or_never().is_none());
+        assert!(empty());
+        for case in ["go", "good!", "fake"] {
+            assert!(
+                pkg.install_stream(&path, stream::iter([Ok(case)]))
+                    .await
+                    .is_err()
+            );
+            assert!(empty());
+        }
+        let install = || pkg.install_stream(&path, stream::iter([Ok("go"), Ok("od")]));
+        install().await?;
+        install().await?;
+        assert_eq!(fs::read(&path)?, b"good");
+        fs::write(&path, b"other")?;
+        assert!(install().await.is_err());
+        assert_eq!(fs::read(&path)?, b"other");
+        assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1);
+        Ok(())
+    }
+
+    // A packaging job supplies the host-native driver directory. Run this
+    // independently of --workspace, which enables all the built-in engines.
+    #[tokio::test]
+    #[ignore = "requires KOSH_DRIVER_DIR and a MySQL-only desktop build"]
+    async fn packaged_marketplace() -> Result<()> {
+        use database_domain::{ConnectionProfile, Value};
+        use database_drivers::{DatabaseSession, external_driver_process::ExternalProcessSession};
+        use extension_runtime::ExtensionHost;
+        let source =
+            PathBuf::from(std::env::var_os("KOSH_DRIVER_DIR").context("Set KOSH_DRIVER_DIR")?);
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        assert!(package(&EngineKind::MySql).is_none());
+        assert!(package(&EngineKind::MariaDb).is_none());
+        assert_eq!(
+            package(&EngineKind::Redis).unwrap().asset,
+            package(&EngineKind::Valkey).unwrap().asset
+        );
+        for engine in [
+            EngineKind::Sqlite,
+            EngineKind::PostgreSql,
+            EngineKind::LibSql,
+            EngineKind::DuckDb,
+            EngineKind::MongoDb,
+            EngineKind::Redis,
+            EngineKind::ClickHouse,
+            EngineKind::SqlServer,
+        ] {
+            let pkg = package(&engine).context("Driver missing from the installed client")?;
+            assert!(pkg.prepare(root, &engine, false).await.is_err());
+            let mut input = fs::File::open(source.join(&pkg.asset))?;
+            let mut buffer = [0; 32768];
+            let chunks = std::iter::from_fn(|| {
+                use std::io::Read;
+                match input.read(&mut buffer) {
+                    Ok(0) => None,
+                    Ok(n) => Some(Ok(buffer[..n].to_vec())),
+                    Err(e) => Some(Err(e.into())),
+                }
+            });
+            pkg.install_stream(&pkg.path(root), futures::stream::iter(chunks))
+                .await?;
+            let driver = pkg.prepare(root, &engine, false).await?;
+            assert_eq!(driver.id, engine.id());
+            if engine == EngineKind::Sqlite {
+                let host = ExtensionHost::with_dirs(root.into(), root.join("extensions"))?;
+                host.install_sql_essentials()?;
+                let mut profile = ConnectionProfile::new("Sample", engine);
+                profile.database = ":memory:".into();
+                let session = ExternalProcessSession::connect(&profile, &driver).await?;
+                session.execute("CREATE TABLE items (kind TEXT)", 1).await?;
+                session
+                    .execute("INSERT INTO items VALUES ('a'), ('a'), ('b')", 1)
+                    .await?;
+                let snippets = host.snippets_for_autocomplete();
+                assert_eq!(snippets.len(), 3);
+                for (key, _, template) in snippets {
+                    let sql = template
+                        .replace("table_name", "items")
+                        .replace("column_name", "kind");
+                    let grid = session.execute(&sql, 25).await?.grid;
+                    match key.as_str() {
+                        "sample_rows" => assert_eq!(grid.row_count, 3),
+                        "duplicate_keys" => assert_eq!(grid.row_count, 1),
+                        "group_counts" => {
+                            assert_eq!(grid.row_count, 2);
+                            assert_eq!(grid.get(0, 1), Some(&Value::I64(2)));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                session.close().await?;
+            }
+        }
+        Ok(())
     }
 }

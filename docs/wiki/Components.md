@@ -30,6 +30,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo xtask build
 cargo xtask smoke
+KOSH_DRIVER_DIR="$PWD/dist/drivers" cargo test --release --locked -p desktop-application packaged_marketplace -- --ignored
 ```
+
+The desktop build checks all eight filenames, sizes and SHA-256 digests before embedding the index. The native Marketplace test stages all eight packages, checks that installation requires approval, connects to an in-memory SQLite fixture and runs the three SQL Essentials examples against known rows. Run it separately from workspace tests because workspace feature unification also builds the bundled drivers. A passing test covers this host build and the local installation path. Repeat it on each architecture and verify the hosted downloads before general availability.
 
 A component release never silently changes an installed desktop. Build the target-specific packages first, embed their size and digest index in the matching desktop, and exercise installation, disconnection and reconnection on that target before publishing.

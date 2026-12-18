@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 use database_domain::{
     CatalogSnapshot, ConnectionProfile, EngineKind, TableRef,
 };
 use database_drivers::extract_first_statement;
-use extension_runtime::ExtensionHost;
 
 use crate::theme_and_preferences_bridge::{
     ResolvedKoshTheme,
@@ -166,77 +164,6 @@ pub(super) fn open_path_in_os(path: &std::path::Path) {
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     #[cfg(target_os = "windows")]
     let _ = std::process::Command::new("explorer").arg(path).spawn();
-}
-
-pub(super) async fn install_github_extension_archive(
-    source: &str,
-    host: &ExtensionHost,
-) -> anyhow::Result<extension_runtime::ExtensionManifest> {
-    let trimmed = source.trim().trim_end_matches('/');
-    let repo_path = trimmed
-        .strip_prefix("https://github.com/")
-        .or_else(|| trimmed.strip_prefix("http://github.com/"))
-        .or_else(|| trimmed.strip_prefix("github.com/"))
-        .unwrap_or(trimmed);
-    let mut segs = repo_path.split('/').filter(|s| !s.is_empty());
-    let (Some(owner), Some(repo)) = (segs.next(), segs.next()) else {
-        anyhow::bail!("Enter a valid folder path or GitHub repo URL (https://github.com/owner/repo).");
-    };
-    let repo = repo.trim_end_matches(".git");
-    let client = reqwest::Client::builder()
-        .user_agent("Kosh-Extension-Installer")
-        .timeout(Duration::from_secs(30))
-        .build()?;
-
-    let mut archive_bytes = None;
-    for branch in ["main", "master"] {
-        let url = format!("https://codeload.github.com/{owner}/{repo}/tar.gz/refs/heads/{branch}");
-        if let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-            && let Ok(bytes) = resp.bytes().await
-        {
-            archive_bytes = Some(bytes);
-            break;
-        }
-    }
-    let bytes = archive_bytes.ok_or_else(|| {
-        anyhow::anyhow!("Could not download GitHub extension archive from '{owner}/{repo}'.")
-    })?;
-
-    let tmp_dir = std::env::temp_dir().join(format!("kosh-ext-{}", Uuid::new_v4()));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir)?;
-
-    let gz = flate2::read::GzDecoder::new(bytes.as_ref());
-    let mut ar = tar::Archive::new(gz);
-    ar.unpack(&tmp_dir)?;
-
-    let ext_root = find_extension_manifest_root(&tmp_dir, 2).ok_or_else(|| {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        anyhow::anyhow!("Downloaded repository does not contain an extension.toml manifest.")
-    })?;
-    let res = host.install_extension_from_folder(&ext_root);
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    res
-}
-
-pub(super) fn find_extension_manifest_root(dir: &std::path::Path, depth: usize) -> Option<PathBuf> {
-    if dir.join("extension.toml").exists() {
-        return Some(dir.to_path_buf());
-    }
-    if depth == 0 {
-        return None;
-    }
-    let entries = std::fs::read_dir(dir).ok()?;
-    for ent in entries.flatten() {
-        let p = ent.path();
-        if p.is_dir()
-            && let Some(found) = find_extension_manifest_root(&p, depth - 1)
-        {
-            return Some(found);
-        }
-    }
-    None
 }
 
 pub(super) fn load_saved_profiles(config_dir: &std::path::Path) -> Vec<ConnectionProfile> {

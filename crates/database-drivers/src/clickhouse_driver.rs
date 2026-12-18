@@ -6,7 +6,6 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
     GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode, Value,
@@ -271,17 +270,22 @@ impl DatabaseSession for ClickHouseSession {
                 continue;
             }
 
-            let mut reader = client
-                .query(trimmed)
-                .fetch_bytes("JSONCompact")?
-                .take(database_domain::PREVIEW_BYTES as u64 + 1);
-            let mut buf = Vec::new();
-            tokio::time::timeout(self.query_timeout, reader.read_to_end(&mut buf))
-                .await
-                .context("ClickHouse response body read timed out")??;
-
-            anyhow::ensure!(buf.len() <= database_domain::PREVIEW_BYTES,
-                "ClickHouse response exceeds 4 MiB. Use LIMIT or select fewer columns.");
+            // Consume complete HTTP chunks. An AsyncRead adapter may return
+            // Pending between the JSON header and data in a single read.
+            let mut reader = client.query(trimmed).fetch_bytes("JSONCompact")?;
+            let buf = tokio::time::timeout(self.query_timeout, async {
+                let mut buf = Vec::new();
+                while let Some(chunk) = reader.next().await? {
+                    anyhow::ensure!(
+                        chunk.len() <= database_domain::PREVIEW_BYTES - buf.len(),
+                        "ClickHouse response exceeds 4 MiB. Use LIMIT or select fewer columns."
+                    );
+                    buf.extend_from_slice(&chunk);
+                }
+                anyhow::Ok(buf)
+            })
+            .await
+            .context("ClickHouse response body read timed out")??;
             let parsed: serde_json::Value =
                 serde_json::from_slice(&buf).context("Failed parsing ClickHouse JSONCompact response")?;
 

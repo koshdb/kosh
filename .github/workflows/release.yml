@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.6.0)"
+        description: "Release tag to build and publish (e.g. v0.6.1)"
         required: true
-        default: "v0.6.0"
+        default: "v0.6.1"
 
 permissions:
   contents: write
@@ -46,9 +46,11 @@ jobs:
           if echo "$TAG" | grep -q '-'; then
             IS_PRE="true"
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "is_prerelease=$IS_PRE"
+          } >> "$GITHUB_OUTPUT"
 
   macos-universal:
     name: macOS Universal (arm64 + x86_64)
@@ -68,6 +70,10 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target x86_64-apple-darwin
           cargo xtask verify --target x86_64-apple-darwin
           cargo xtask smoke
+      - name: Test the native Marketplace and extension lifecycle
+        run: |
+          cargo test --locked -p extension-runtime --test marketplace
+          cargo test --release --locked -p desktop-application --target aarch64-apple-darwin packaged_marketplace -- --ignored
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -124,6 +130,10 @@ jobs:
         run: |
           cargo xtask build --target ${{ matrix.target }}
           cargo xtask smoke
+      - name: Test the native Marketplace and extension lifecycle
+        run: |
+          cargo test --locked -p extension-runtime --test marketplace
+          cargo test --release --locked -p desktop-application --target ${{ matrix.target }} packaged_marketplace -- --ignored
       - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -281,6 +291,10 @@ jobs:
         run: |
           cargo xtask build
           cargo xtask smoke
+      - name: Test the native Marketplace and extension lifecycle
+        run: |
+          cargo test --locked -p extension-runtime --test marketplace
+          cargo test --release --locked -p desktop-application packaged_marketplace -- --ignored
       - run: cargo build --release --locked -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -293,12 +307,14 @@ jobs:
           mkdir -p dist/linux
           DEB_VER="${KOSH_VERSION//-/\~}"
           cargo deb -p desktop-application --no-build --deb-version "$DEB_VER"
-          DEB_SRC="$(ls target/debian/*.deb | head -n 1)"
-          cp "$DEB_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.deb_arch }}.deb"
+          debs=(target/debian/*.deb)
+          test "${#debs[@]}" = 1
+          cp "${debs[0]}" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.deb_arch }}.deb"
 
           cargo generate-rpm -p crates/desktop-application
-          RPM_SRC="$(ls target/generate-rpm/*.rpm | head -n 1)"
-          cp "$RPM_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
+          rpms=(target/generate-rpm/*.rpm)
+          test "${#rpms[@]}" = 1
+          cp "${rpms[0]}" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
 
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.file_arch }}.AppImage" -o /tmp/appimagetool
           chmod +x /tmp/appimagetool
@@ -347,7 +363,7 @@ jobs:
           find downloaded-artifacts -type f -exec mv -t release-assets {} +
           git archive --format=tar.gz --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.tar.gz"
           git archive --format=zip --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.zip"
-          (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          (cd release-assets && sha256sum -- * | sort -k2 > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
           X64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-x86_64.json || true)"

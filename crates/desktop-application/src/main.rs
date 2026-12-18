@@ -11,6 +11,7 @@ mod crash_diagnostics;
 mod workspace_layout_persistence;
 mod dialog_states;
 mod driver_store;
+mod extension_archive;
 mod package_integrity;
 mod registry;
 mod toast_notifications;

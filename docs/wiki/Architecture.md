@@ -24,12 +24,15 @@ MySQL and MariaDB release a browsing connection after two idle minutes. The next
 
 ## Reproducing the driver checks
 
-The ordinary workspace suite runs offline. The ignored tests use disposable servers on loopback. Each SQL fixture needs a table named `sample` with an integer `id` column and two rows.
+The ordinary workspace suite runs offline. The live driver tests use disposable servers on loopback. The MySQL and PostgreSQL fixtures each need a table named `sample` with an integer `id` column and two rows.
 
 | Engine | Port | Fixture |
 | --- | --- | --- |
 | MySQL | 33789 | Database `kosh`, user `root` |
 | PostgreSQL | 54789 | Database `postgres`, user `kosh` |
+| ClickHouse | 8431 | HTTP interface, database `default`, user `default`, read access to `system.one` |
 | Redis | 63789 | String `preview:large` with 1 million ASCII characters and set `preview:items` with three members |
 
 Run `cargo test -p database-drivers --test session_reuse -- --ignored` and `cargo test -p database-drivers --lib mysql_idle_browser -- --ignored`. The session test checks 32 concurrent opens, three schema refreshes, 24 page requests and a stale handle after disconnect. The idle test uses a shortened timer.
+
+Run `cargo test -p database-drivers --no-default-features --features driver-clickhouse --test clickhouse -- --ignored` for ClickHouse. It checks repeated page reads, 30,000 rows spanning multiple response chunks, the response size limit and a subsequent ping. The separate [desktop package test](Components.md) requires a native driver bundle.

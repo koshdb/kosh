@@ -433,7 +433,7 @@ impl KoshWorkspace {
                                             })),
                                     ),
                             )
-                            .child(div().text_xs().text_color(theme.text_muted).child("Drop an extension.toml + init.rhai folder or paste https://github.com/owner/repo.")),
+                            .child(div().text_xs().text_color(theme.text_muted).child("GitHub accepts themes and snippets. Only install scripts or native drivers from local folders you trust.")),
                     )
                     .children(
                         exts.into_iter()
@@ -477,7 +477,11 @@ impl KoshWorkspace {
                                                     .with_size(btn_sz)
                                                     .label("Remove")
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let _ = this.extensions.remove_extension(&id_rm);
+                                                        if let Err(error) = this.extensions.remove_extension(&id_rm) {
+                                                            this.status_notice = format!("Could not remove extension. {error:#}");
+                                                            cx.notify();
+                                                            return;
+                                                        }
                                                         this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                         this.sync_completion_context();
                                                         this.apply_preferences(cx);
@@ -486,7 +490,11 @@ impl KoshWorkspace {
                                                     })),
                                             )
                                             .child(Switch::new(SharedString::from(format!("ext-sw-{id}"))).with_size(in_sz).checked(enabled).on_click(cx.listener(move |this, val, _, cx| {
-                                                let _ = this.extensions.set_extension_enabled(&id, *val);
+                                                if let Err(error) = this.extensions.set_extension_enabled(&id, *val) {
+                                                    this.status_notice = format!("Could not change extension. {error:#}");
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
@@ -873,14 +881,13 @@ impl KoshWorkspace {
         let ext_host = self.extensions.clone();
         let manager = self.manager.clone();
         let src = raw.clone();
-        let src_err = src.clone();
         self.status_notice = format!("Downloading extension from {src}...");
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let host = ext_host.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                install_github_extension_archive(&src, &host).await
+                crate::extension_archive::install(&src, &host).await
             })
             .await;
 
@@ -897,7 +904,7 @@ impl KoshWorkspace {
                     }
                     Err(err) => {
                         let msg = format!("{err:#}");
-                        record_diag_error("extension", format!("Install failed ({src_err}): {msg}"), None);
+                        record_diag_error("extension", format!("Install failed. {msg}"), None);
                         this.status_notice = format!("Extension install failed: {msg}");
                     }
                 }
