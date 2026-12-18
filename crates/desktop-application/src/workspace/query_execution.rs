@@ -1218,6 +1218,14 @@ impl KoshWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
+        // A tab owns its editor and grid. Keep keyboard actions on the visible
+        // tab without taking focus away from the explorer or an open dialog.
+        let focused_section = [WorkspaceSection::QueryEditor, WorkspaceSection::DataGrid]
+            .into_iter()
+            .find(|section| {
+                self.section_focus_handle(*section, cx)
+                    .is_some_and(|handle| handle.is_focused(window))
+            });
         self.tab_use_seq = self.tab_use_seq.wrapping_add(1);
         let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
@@ -1251,6 +1259,11 @@ impl KoshWorkspace {
             }
         }
         self.sync_active_dock_panels_lazily(window, cx);
+        if let Some(section) = focused_section
+            && let Some(handle) = self.section_focus_handle(section, cx)
+        {
+            handle.focus(window);
+        }
         self.schedule_console_save(window, cx);
         cx.notify();
     }

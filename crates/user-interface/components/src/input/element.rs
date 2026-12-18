@@ -1445,11 +1445,12 @@ impl Element for TextElement {
             state.last_cursor = Some(state.cursor());
             state.set_input_bounds(input_bounds, cx);
             state.last_selected_range = Some(selected_range);
-            state.scroll_size = prepaint.scroll_size;
+            if state.scroll_size != prepaint.scroll_size {
+                state.scroll_size = prepaint.scroll_size;
+                cx.notify();
+            }
             state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
             state.deferred_scroll_offset = None;
-
-            cx.notify();
         });
 
         if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref() {
