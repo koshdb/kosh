@@ -58,6 +58,12 @@ Grid updates and deletes require a non-null primary key. Duplicate rows can make
 
 The status bar adds the desktop and connected driver processes in decimal MB. It samples resident memory on macOS and Linux and the working set on Windows. Click RAM or open Diagnostics to refresh the breakdown. Kosh also samples after opening the window, connecting and completing queries. It does not poll idle sessions. A dash means a process could not be measured. Shared pages can be counted more than once, and short peaks between samples can be missed.
 
+## Linux rendering
+
+On X11, Kosh uses Vulkan with a hardware GPU. On supported 24-bit displays, it can draw directly with the CPU when Vulkan is unavailable or emulated. This avoids loading a software Vulkan stack on systems without a graphics device. The CPU renderer uploads at most 4 MiB of pixels at a time and keeps a separate window-sized pixmap on the X server. Memory reported for Kosh and its drivers excludes the display server.
+
+If the window is blank or text looks wrong, try launching once with `KOSH_RENDERER=software kosh`. Use `KOSH_RENDERER=vulkan kosh` to force Vulkan for comparison. Omit the variable to restore automatic selection. These controls apply only to X11. Native Wayland, macOS and Windows use their usual renderers.
+
 ## Diagnostics and privacy
 
 A session marker helps Kosh recognize interrupted launches. A second instance cannot clear the running instance’s marker. An unclean shutdown alone cannot identify the cause.

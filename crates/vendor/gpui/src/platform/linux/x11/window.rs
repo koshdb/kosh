@@ -1,3 +1,4 @@
+use super::software::SoftwareRenderer;
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
@@ -227,6 +228,34 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
     set
 }
 
+enum Renderer {
+    Vulkan(Box<BladeRenderer>),
+    Software(SoftwareRenderer),
+}
+
+impl Renderer {
+    fn viewport_size(&self) -> gpu::Extent {
+        match self {
+            Self::Vulkan(renderer) => renderer.viewport_size(),
+            Self::Software(renderer) => renderer.size,
+        }
+    }
+
+    fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+        match self {
+            Self::Vulkan(renderer) => renderer.update_drawable_size(size),
+            Self::Software(renderer) => renderer.resize(size),
+        }
+    }
+
+    fn gpu_specs(&self) -> GpuSpecs {
+        match self {
+            Self::Vulkan(renderer) => renderer.gpu_specs(),
+            Self::Software(renderer) => renderer.specs(),
+        }
+    }
+}
+
 struct RawWindow {
     connection: *mut c_void,
     screen_id: usize,
@@ -257,7 +286,7 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
-    renderer: BladeRenderer,
+    renderer: Renderer,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -378,7 +407,7 @@ impl X11WindowState {
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
-        gpu_context: &BladeContext,
+        gpu_context: Option<&BladeContext>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         compositor_present: bool,
@@ -401,7 +430,7 @@ impl X11WindowState {
         // Software Vulkan on X11 can also fail to present 32-bit visuals
         // even when the alpha mode matches. Prefer the 24-bit visual there.
         let alpha_visual = visual_set.transparent.filter(|_| {
-            compositor_present && !gpu_context.is_software_emulated()
+            compositor_present && gpu_context.is_some_and(|gpu| !gpu.is_software_emulated())
         });
         let transparent = alpha_visual.is_some();
         let visual = alpha_visual.or(visual_set.opaque).unwrap_or(visual_set.inherit);
@@ -638,7 +667,7 @@ impl X11WindowState {
 
             xcb_flush(xcb);
 
-            let renderer = {
+            let renderer = if let Some(gpu_context) = gpu_context {
                 let raw_window = RawWindow {
                     connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
                         xcb,
@@ -653,7 +682,15 @@ impl X11WindowState {
                     size: query_render_extent(xcb, x_window)?,
                     transparent,
                 };
-                BladeRenderer::new(gpu_context, &raw_window, config)?
+                let renderer = BladeRenderer::new(gpu_context, &raw_window, config)?;
+                log::info!("Using the Vulkan renderer");
+                Renderer::Vulkan(Box::new(renderer))
+            } else {
+                Renderer::Software(SoftwareRenderer::new(
+                    xcb.clone(),
+                    x_window,
+                    query_render_extent(xcb, x_window)?,
+                )?)
             };
 
             let display = Rc::new(X11Display::new(xcb, scale_factor, x_screen_index)?);
@@ -711,7 +748,9 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 impl Drop for X11Window {
     fn drop(&mut self) {
         let mut state = self.0.state.borrow_mut();
-        state.renderer.destroy();
+        if let Renderer::Vulkan(renderer) = &mut state.renderer {
+            renderer.destroy();
+        }
 
         let destroy_x_window = maybe!({
             check_reply(
@@ -755,7 +794,7 @@ impl X11Window {
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
-        gpu_context: &BladeContext,
+        gpu_context: Option<&BladeContext>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
         compositor_present: bool,
@@ -1460,12 +1499,20 @@ impl PlatformWindow for X11Window {
 
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
-        inner.renderer.draw(scene);
+        match &mut inner.renderer {
+            Renderer::Vulkan(renderer) => renderer.draw(scene),
+            Renderer::Software(renderer) => {
+                renderer.draw(scene).log_err();
+            }
+        }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         let inner = self.0.state.borrow();
-        inner.renderer.sprite_atlas().clone()
+        match &inner.renderer {
+            Renderer::Vulkan(renderer) => renderer.sprite_atlas().clone(),
+            Renderer::Software(renderer) => renderer.atlas.clone(),
+        }
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {

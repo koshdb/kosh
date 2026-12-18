@@ -47,13 +47,13 @@ jobs:
           KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
         run: |
           cargo build --locked -p desktop-application
-          xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh target/debug/kosh
+          bash scripts/test_linux_renderers.sh target/debug/kosh
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: linux-workbench
-          path: ${{ runner.temp }}/workbench/*.png
+          path: ${{ runner.temp }}/workbench/*/*.png
           retention-days: 5
           if-no-files-found: ignore
 

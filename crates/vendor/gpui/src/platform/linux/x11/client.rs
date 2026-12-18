@@ -177,7 +177,7 @@ pub struct X11ClientState {
     pub(crate) last_location: Point<Pixels>,
     pub(crate) current_count: usize,
 
-    gpu_context: BladeContext,
+    gpu_context: Option<BladeContext>,
 
     pub(crate) scale_factor: f32,
 
@@ -412,7 +412,25 @@ impl X11Client {
             .to_string();
         let keyboard_layout = LinuxKeyboardLayout::new(layout_name.into());
 
-        let gpu_context = BladeContext::new().context("Unable to init GPU context")?;
+        let renderer = std::env::var("KOSH_RENDERER").unwrap_or_default();
+        let software_capable = super::software::supports_software(&xcb_connection);
+        let gpu_context = if renderer == "vulkan" || !software_capable {
+            Some(BladeContext::new().context("Unable to init GPU context")?)
+        } else if renderer == "software"
+            || std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
+            || (cfg!(target_os = "linux") && !std::path::Path::new("/dev/dri").exists())
+        {
+            None
+        } else {
+            match BladeContext::new() {
+                Ok(gpu) if !gpu.is_software_emulated() => Some(gpu),
+                Ok(_) => None,
+                Err(error) => {
+                    log::warn!("Unable to init GPU context, using X11 software rendering: {error}");
+                    None
+                }
+            }
+        };
 
         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
             .context("Failed to create resource database")?;
@@ -1463,7 +1481,7 @@ impl LinuxClient for X11Client {
             handle,
             X11ClientStatePtr(Rc::downgrade(&self.0)),
             state.common.foreground_executor.clone(),
-            &state.gpu_context,
+            state.gpu_context.as_ref(),
             params,
             &state.xcb_connection,
             state.compositor_present,

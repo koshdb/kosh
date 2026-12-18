@@ -70,6 +70,10 @@ for _ in {1..30}; do
         fi
         if (( colors >= 64 )); then
             echo "Rendered Kosh window ($colors distinct colors)"
+            case "${KOSH_RENDERER:-}" in
+                auto|software) grep -q 'Using the X11 software renderer' "$HOME/launch.log" ;;
+                vulkan) grep -q 'Using the Vulkan renderer' "$HOME/launch.log" ;;
+            esac
             if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
                 mkdir -p "$KOSH_UI_CAPTURE_DIR"
                 cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/startup.png"

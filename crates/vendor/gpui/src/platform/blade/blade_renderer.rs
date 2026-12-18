@@ -990,7 +990,7 @@ fn create_msaa_texture_if_needed(
 }
 
 /// A set of parameters that can be set using a corresponding environment variable.
-struct RenderingParameters {
+pub(crate) struct RenderingParameters {
     // Env var: ZED_PATH_SAMPLE_COUNT
     // workaround for https://github.com/zed-industries/zed/issues/26143
     path_sample_count: u32,
@@ -1022,6 +1022,17 @@ impl RenderingParameters {
                     .find(|&n| (context.gpu.capabilities().sample_count_mask & n) != 0)
             })
             .unwrap_or(1);
+        let (gamma_ratios, grayscale_enhanced_contrast) = Self::font_parameters();
+        Self {
+            path_sample_count,
+            gamma_ratios,
+            grayscale_enhanced_contrast,
+        }
+    }
+
+    pub(crate) fn font_parameters() -> ([f32; 4], f32) {
+        use std::env;
+
         let gamma = env::var("ZED_FONTS_GAMMA")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1034,11 +1045,7 @@ impl RenderingParameters {
             .unwrap_or(1.0_f32)
             .max(0.0);
 
-        Self {
-            path_sample_count,
-            gamma_ratios,
-            grayscale_enhanced_contrast,
-        }
+        (gamma_ratios, grayscale_enhanced_contrast)
     }
 
     // Gamma ratios for brightening/darkening edges for better contrast

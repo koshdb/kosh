@@ -382,12 +382,12 @@ jobs:
           KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
+          bash scripts/test_linux_renderers.sh "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: appimage-workbench-${{ matrix.file_arch }}
-          path: ${{ runner.temp }}/workbench/*.png
+          path: ${{ runner.temp }}/workbench/*/*.png
           retention-days: 5
           if-no-files-found: ignore
       - name: Verify installed Linux executables
