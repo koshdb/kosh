@@ -60,7 +60,11 @@ EOF
 chmod +x "$APPDIR/AppRun"
 
 if command -v appimagetool >/dev/null 2>&1; then
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool "$APPDIR" "$DIST_DIR/Kosh-${VERSION}-${ARCH}.AppImage"
+    args=()
+    if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
+        args+=(--runtime-file "$APPIMAGE_RUNTIME")
+    fi
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool "${args[@]}" "$APPDIR" "$DIST_DIR/Kosh-${VERSION}-${ARCH}.AppImage"
 else
     echo "AppDir staged at $APPDIR (install appimagetool to produce .AppImage)"
 fi

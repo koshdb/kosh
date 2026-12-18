@@ -8,7 +8,9 @@ export XDG_DATA_HOME="$HOME/data"
 export LIBGL_ALWAYS_SOFTWARE=1
 export RUST_LOG=warn,gpui::platform::linux::x11=info
 export APPIMAGE_EXTRACT_AND_RUN=1
+export XDG_RUNTIME_DIR="$HOME/run"
 mkdir -p "$XDG_CONFIG_HOME/kosh"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
 printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.json"
 "$1" > "$HOME/launch.log" 2>&1 &
 pid=$!
@@ -69,6 +71,8 @@ for _ in {1..30}; do
         if (( colors >= 64 )); then
             echo "Rendered Kosh window ($colors distinct colors)"
             if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
+                mkdir -p "$KOSH_UI_CAPTURE_DIR"
+                cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/startup.png"
                 exercise_keyboard "$KOSH_UI_CAPTURE_DIR"
             fi
             exit 0
@@ -76,6 +80,10 @@ for _ in {1..30}; do
     fi
     sleep 1
 done
+if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" && -f "$HOME/window.png" ]]; then
+    mkdir -p "$KOSH_UI_CAPTURE_DIR"
+    cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/failed-startup.png"
+fi
 xdotool search --onlyvisible --name . getwindowname %@ || true
 echo "Kosh did not render a populated window" >&2
 exit 1

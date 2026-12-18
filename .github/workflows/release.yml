@@ -308,6 +308,7 @@ jobs:
       KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-22.04
@@ -325,7 +326,7 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm cpio desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm cpio file desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
       - name: Build and pin optional drivers
         run: |
           cargo xtask build
@@ -355,13 +356,12 @@ jobs:
           test "${#rpms[@]}" = 1
           cp "${rpms[0]}" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
 
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.file_arch }}.AppImage" -o /tmp/appimagetool
-          chmod +x /tmp/appimagetool
-          export PATH="/tmp:$PATH"
+          bash scripts/fetch_appimage_tools.sh "$APPIMAGE_ARCH" "$RUNNER_TEMP/appimage"
+          export PATH="$RUNNER_TEMP/appimage:$PATH"
+          export APPIMAGE_RUNTIME="$RUNNER_TEMP/appimage/runtime"
 
           chmod +x packaging/linux/appimage/build_appimage.sh
           ./packaging/linux/appimage/build_appimage.sh
-          xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
 
           # Standalone binary tarball
           STAGE="dist/linux/stage-${{ matrix.file_arch }}"
@@ -371,6 +371,19 @@ jobs:
           cp README.md LICENSE "$STAGE/"
           tar -C "$STAGE" -czf "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.target }}.tar.gz" kosh README.md LICENSE
           rm -rf "$STAGE"
+      - name: Check AppImage rendering and keyboard navigation
+        env:
+          KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: appimage-workbench-${{ matrix.file_arch }}
+          path: ${{ runner.temp }}/workbench/*.png
+          retention-days: 5
+          if-no-files-found: ignore
       - name: Verify installed Linux executables
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
