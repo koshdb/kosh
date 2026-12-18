@@ -35,22 +35,90 @@ pub fn saved_queries_path(config_dir: &Path) -> PathBuf {
     config_dir.join("saved_queries.json")
 }
 
-pub fn load_saved_queries(config_dir: &Path) -> Vec<SavedQuery> {
-    let path = saved_queries_path(config_dir);
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<SavedQuery>>(&raw).unwrap_or_default()
+pub struct SavedQueries {
+    path: PathBuf,
+    entries: Vec<SavedQuery>,
+    pub load_error: Option<String>,
 }
 
-pub fn save_saved_queries(config_dir: &Path, queries: &[SavedQuery]) -> anyhow::Result<()> {
-    fs::create_dir_all(config_dir)?;
-    let path = saved_queries_path(config_dir);
-    let tmp = config_dir.join(format!("saved_queries.json.tmp.{}", std::process::id()));
-    let json = serde_json::to_string_pretty(queries)?;
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+impl SavedQueries {
+    pub fn open(config_dir: &Path) -> Self {
+        let path = saved_queries_path(config_dir);
+        let result = fs::File::open(&path).and_then(|file| {
+            serde_json::from_reader(std::io::BufReader::new(file)).map_err(Into::into)
+        });
+        let (entries, load_error) = match result {
+            Ok(data) => (data, None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+            Err(error) => (
+                Vec::new(),
+                Some(format!(
+                    "Could not read saved queries. Restore saved_queries.json and reopen Kosh. {error}"
+                )),
+            ),
+        };
+        Self {
+            path,
+            entries,
+            load_error,
+        }
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, SavedQuery> {
+        self.entries.iter()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    // Write the replacement before changing the visible library. Borrow the
+    // SQL strings so saving one query never copies all the other scripts.
+    fn persist(&self, entries: &[&SavedQuery]) -> anyhow::Result<()> {
+        use std::io::{BufWriter, Write};
+        if let Some(error) = &self.load_error {
+            anyhow::bail!("{error}");
+        }
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("Missing saved queries directory"))?;
+        fs::create_dir_all(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        {
+            let mut writer = BufWriter::new(tmp.as_file_mut());
+            serde_json::to_writer_pretty(&mut writer, entries)?;
+            writer.flush()?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(&self.path)?;
+        Ok(())
+    }
+
+    pub fn save(&mut self, query: SavedQuery) -> anyhow::Result<()> {
+        let mut next: Vec<_> = self.entries.iter().collect();
+        if let Some(index) = next.iter().position(|q| q.id == query.id) {
+            next[index] = &query;
+            self.persist(&next)?;
+            self.entries[index] = query;
+        } else {
+            next.insert(0, &query);
+            self.persist(&next)?;
+            self.entries.insert(0, query);
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: Uuid) -> anyhow::Result<SavedQuery> {
+        let mut next: Vec<_> = self.entries.iter().collect();
+        let index = next
+            .iter()
+            .position(|q| q.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Query is no longer saved"))?;
+        next.remove(index);
+        self.persist(&next)?;
+        Ok(self.entries.remove(index))
+    }
 }
 
 /// Derive a clear default saved query name from the query body or active tab title.
@@ -118,7 +186,8 @@ pub fn auto_format_text(raw: &str, mode: AutoFormatMode) -> AutoFormatOutcome {
         return AutoFormatOutcome {
             detected_label: "Empty",
             formatted: String::new(),
-            summary: "Paste JSON, SQL, XML, URL query params, or a JWT token to format.".to_string(),
+            summary: "Paste JSON, SQL, XML, URL query params, or a JWT token to format."
+                .to_string(),
             ok: false,
         };
     }
@@ -170,7 +239,9 @@ pub fn auto_format_text(raw: &str, mode: AutoFormatMode) -> AutoFormatOutcome {
         return AutoFormatOutcome {
             detected_label: "Escaped JSON",
             formatted: pretty,
-            summary: format!("Detected JSON-escaped string · unescaped & formatted ({lines} lines)."),
+            summary: format!(
+                "Detected JSON-escaped string · unescaped & formatted ({lines} lines)."
+            ),
             ok: true,
         };
     }
@@ -330,7 +401,10 @@ fn format_query_params_json(trimmed: &str) -> String {
     let query = trimmed.split('?').next_back().unwrap_or(trimmed);
     let mut map = serde_json::Map::new();
     for pair in url::form_urlencoded::parse(query.as_bytes()) {
-        map.insert(pair.0.into_owned(), serde_json::Value::String(pair.1.into_owned()));
+        map.insert(
+            pair.0.into_owned(),
+            serde_json::Value::String(pair.1.into_owned()),
+        );
     }
     serde_json::to_string_pretty(&serde_json::Value::Object(map))
         .unwrap_or_else(|_| trimmed.to_string())
@@ -401,7 +475,8 @@ fn format_xml_pretty(raw: &str) -> String {
                 }
             }
             let is_close = tag.starts_with("</");
-            let is_self_close = tag.ends_with("/>") || tag.starts_with("<?") || tag.starts_with("<!");
+            let is_self_close =
+                tag.ends_with("/>") || tag.starts_with("<?") || tag.starts_with("<!");
             if is_close {
                 indent = indent.saturating_sub(1);
             }
@@ -446,10 +521,61 @@ mod tests {
             sql: "SELECT id, email FROM users WHERE active = true;".to_string(),
             updated_at: "2026-12-09T11:30:00Z".to_string(),
         };
-        save_saved_queries(&dir, std::slice::from_ref(&q)).expect("save queries");
-        let loaded = load_saved_queries(&dir);
-        assert_eq!(loaded, vec![q]);
+        let mut library = SavedQueries::open(&dir);
+        library.save(q.clone()).unwrap();
+        let mut loaded = SavedQueries::open(&dir);
+        assert_eq!(loaded.entries, std::slice::from_ref(&q));
+        let id = q.id;
+        loaded
+            .save(SavedQuery {
+                sql: "SELECT '雪';".into(),
+                ..q
+            })
+            .unwrap();
+        assert_eq!(SavedQueries::open(&dir).entries[0].sql, "SELECT '雪';");
+        loaded.remove(id).unwrap();
+        assert!(SavedQueries::open(&dir).is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_saves_and_deletes_leave_the_open_library_intact() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut library = SavedQueries::open(root.path());
+        let original = SavedQuery {
+            sql: "SELECT 1".into(),
+            ..Default::default()
+        };
+        library.save(original.clone())?;
+        // A directory at the destination reliably forces replacement to fail.
+        let backup = root.path().join("backup.json");
+        fs::rename(&library.path, &backup)?;
+        fs::create_dir(&library.path)?;
+        assert!(
+            library
+                .save(SavedQuery {
+                    sql: "edit".into(),
+                    ..original.clone()
+                })
+                .is_err()
+        );
+        assert!(library.save(SavedQuery::default()).is_err());
+        assert!(library.remove(original.id).is_err());
+        assert_eq!(library.entries, [original]);
+        assert_eq!(fs::read_dir(root.path())?.count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_library_is_never_replaced_by_an_empty_session() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = saved_queries_path(root.path());
+        fs::write(&path, "[{")?;
+        let mut library = SavedQueries::open(root.path());
+        assert!(library.load_error.is_some());
+        assert!(library.save(SavedQuery::default()).is_err());
+        assert_eq!(fs::read_to_string(path)?, "[{");
+        Ok(())
     }
 
     #[test]
@@ -473,7 +599,10 @@ mod tests {
         assert_eq!(esc_res.detected_label, "Escaped JSON");
         assert!(esc_res.formatted.contains("\"ok\": true"));
 
-        let sql_res = auto_format_text("select id, name from users where id = 1", AutoFormatMode::Auto);
+        let sql_res = auto_format_text(
+            "select id, name from users where id = 1",
+            AutoFormatMode::Auto,
+        );
         assert!(sql_res.ok);
         assert_eq!(sql_res.detected_label, "SQL");
         assert!(sql_res.formatted.contains("SELECT"));

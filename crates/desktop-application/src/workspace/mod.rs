@@ -46,7 +46,7 @@ use crate::dialog_states::{
 };
 use crate::dock_panel_host::{WorkspaceDockPanel, WorkspaceSection};
 use crate::saved_query_library::{
-    AutoFormatMode, SavedQuery, auto_format_text, load_saved_queries,
+    AutoFormatMode, SavedQueries, auto_format_text,
 };
 use crate::structured_value_viewer::build_syntax_folded_lines;
 use crate::theme_and_preferences_bridge::{
@@ -135,7 +135,7 @@ pub struct KoshWorkspace {
     pub(crate) customize_depth: u8,
 
     // Saved Queries
-    pub(crate) saved_queries: Vec<SavedQuery>,
+    pub(crate) saved_queries: SavedQueries,
     pub(crate) save_query_modal: Option<SaveQueryModalState>,
 
     // Inspector & DDL (syntax-highlighted + collapsible scopes)
@@ -317,7 +317,7 @@ impl KoshWorkspace {
         let (restored_tabs, restored_active_idx) =
             if let Some(session) = saved_session {
                 let target_idx = session.active_idx.min(session.tabs.len().saturating_sub(1));
-                let mut built: Vec<_> = session.tabs.into_iter().map(QueryTab::restore).collect();
+                let mut built = session.tabs;
                 if let Some(active) = built.get_mut(target_idx) {
                     Self::hydrate_tab(active, &theme, &prefs, &completion_provider, window, cx);
                 }
@@ -840,7 +840,9 @@ impl KoshWorkspace {
             async {}
         }));
 
-        let saved_queries = load_saved_queries(extensions.config_dir());
+        let saved_queries = SavedQueries::open(extensions.config_dir());
+        let initial_status = saved_queries.load_error.clone()
+            .unwrap_or_else(|| "Ready · Connect or run a query to start".to_string());
         let initial_probe = {
             let raw = tool_input.read(cx).value().to_string();
             auto_format_text(&raw, AutoFormatMode::Auto)
@@ -971,7 +973,7 @@ impl KoshWorkspace {
             color_picker: None,
             previous_focus: None,
             history: load_history(extensions.config_dir(), max_history_limit),
-            status_notice: "Ready · Connect or run a query to start".to_string(),
+            status_notice: initial_status,
             rss_mb: read_process_rss_mb(),
             console_save_gen: 0,
             tab_use_seq: 1,

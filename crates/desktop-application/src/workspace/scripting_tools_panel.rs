@@ -382,12 +382,17 @@ impl KoshWorkspace {
                                             .with_size(btn_sz)
                                             .label("Reload")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                let _ = this.extensions.reload_all();
+                                                if let Err(error) = this.extensions.reload_all() {
+                                                    this.status_notice = format!("Could not reload extensions. {error:#}");
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 let _ = window;
-                                                this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
+                                                this.status_notice = this.extensions.load_issue()
+                                                    .unwrap_or_else(|| "Reloaded extensions.".into());
                                                 cx.notify();
                                             })),
                                     ),
@@ -503,6 +508,9 @@ impl KoshWorkspace {
                                     ),
                             )
                             .child(div().text_xs().text_color(theme.text_muted).child(ext.manifest.description))
+                            .when(enabled && ext.status != "Active", |column| {
+                                column.child(div().text_xs().text_color(theme.danger).child(ext.status))
+                            })
                     }))
                     .child(
                         h_flex()

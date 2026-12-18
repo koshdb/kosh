@@ -309,7 +309,7 @@ impl KoshWorkspace {
 
         // 4. Saved Queries & Cached Workspace Files (QuickOpen & Everything)
         if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
-            for q in &self.saved_queries {
+            for q in self.saved_queries.iter() {
                 let conn_hint = q
                     .connection_id
                     .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))

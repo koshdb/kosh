@@ -134,7 +134,7 @@ impl QueryTab {
 
 pub(crate) struct SaveQueryModalState {
     pub(crate) existing_id: Option<Uuid>,
-    pub(crate) tab_idx: usize,
+    pub(crate) tab_id: Uuid,
     pub(crate) name_input: Entity<InputState>,
     pub(crate) folder_input: Entity<InputState>,
 }

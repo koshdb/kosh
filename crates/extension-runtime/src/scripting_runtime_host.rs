@@ -20,11 +20,19 @@ struct SharedExtensionState {
     drivers: Vec<DriverManifest>,
     logs: std::collections::VecDeque<String>,
     logs_written: usize,
+    load_issue: Option<String>,
     registration_bytes: usize,
     ui_overrides: Option<UiPreferences>,
 }
 
 impl SharedExtensionState {
+    fn report_issue(&mut self, message: &str) {
+        self.log(message);
+        if self.load_issue.is_none() {
+            self.load_issue = self.logs.back().cloned();
+        }
+    }
+
     fn log(&mut self, message: &str) {
         if self.logs.len() == 256 {
             self.logs.pop_front();
@@ -229,6 +237,15 @@ impl ExtensionHost {
     }
 
     fn reload(&self) -> Result<()> {
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(&self.extensions_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.')
+            {
+                paths.push(entry.path());
+            }
+        }
+        paths.sort();
         let mut engine = self.engine.lock();
         *engine = None;
         {
@@ -239,21 +256,13 @@ impl ExtensionHost {
             st.drivers.clear();
             st.logs.clear();
             st.logs_written = 0;
+            st.load_issue = None;
             st.registration_bytes = 0;
             st.ui_overrides = None;
         }
 
         let mut loaded_list: Vec<LoadedExtension> = Vec::new();
 
-        let mut paths = Vec::new();
-        for entry in fs::read_dir(&self.extensions_dir)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() && !entry.file_name().to_string_lossy().starts_with('.')
-            {
-                paths.push(entry.path());
-            }
-        }
-        paths.sort();
         for dir in paths {
             if !dir.join("extension.toml").exists() {
                 continue;
@@ -263,21 +272,21 @@ impl ExtensionHost {
                 Err(err) => {
                     self.state
                         .lock()
-                        .log(&format!("Cannot load {}: {err}", dir.display()));
+                        .report_issue(&format!("Cannot load {}: {err}", dir.display()));
                     continue;
                 }
             };
             if loaded_list.iter().any(|ext| ext.manifest.id == manifest.id) {
                 self.state
                     .lock()
-                    .log(&format!("Duplicate extension ID {}", manifest.id));
+                    .report_issue(&format!("Duplicate extension ID {}", manifest.id));
                 continue;
             }
             let status = if !manifest.enabled {
                 "Disabled".into()
             } else if let Err(err) = self.activate(&dir, &manifest, &mut engine) {
                 let message = format!("{} failed: {err}", manifest.id);
-                self.state.lock().log(&message);
+                self.state.lock().report_issue(&message);
                 message
             } else {
                 "Active".into()
@@ -391,6 +400,10 @@ impl ExtensionHost {
 
     pub fn loaded_extensions(&self) -> Vec<LoadedExtension> {
         self.loaded.lock().clone()
+    }
+
+    pub fn load_issue(&self) -> Option<String> {
+        self.state.lock().load_issue.clone()
     }
 
     pub fn logs(&self) -> Vec<String> {

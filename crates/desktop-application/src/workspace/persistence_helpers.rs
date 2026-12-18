@@ -207,9 +207,17 @@ pub(crate) struct PersistedConsoleSession<T = Vec<PersistedConsoleTab>> {
     pub(crate) active_idx: usize,
 }
 
-pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<PersistedConsoleSession> {
+// Decode each tab as it arrives. Clean tabs discard their duplicate SQL
+// before the next tab is allocated, even for old session files.
+impl<'de> serde::Deserialize<'de> for QueryTab {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        PersistedConsoleTab::deserialize(reader).map(Self::restore)
+    }
+}
+
+pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<PersistedConsoleSession<Vec<QueryTab>>> {
     let path = config_dir.join("console_tabs.json");
-    let session: PersistedConsoleSession = read_json(&path)?;
+    let session: PersistedConsoleSession<Vec<QueryTab>> = read_json(&path)?;
     if session.tabs.is_empty() {
         None
     } else {
@@ -972,10 +980,11 @@ mod tests {
         let restored = load_console_session(root.path()).unwrap();
         assert_eq!(restored.active_idx, 9);
         assert_eq!(restored.tabs.len(), 12);
-        assert_eq!(restored.tabs[11].sql, "SELECT '雪', 11;\n");
+        assert_eq!(restored.tabs[11].lazy_sql.as_deref(), Some("SELECT '雪', 11;\n"));
         assert_eq!(restored.tabs[11].saved_snapshot, "SELECT 1;");
         assert!(restored.tabs[0].minimized);
-        let mut sample = restored.tabs.into_iter().next().unwrap();
+        let serialized: PersistedConsoleSession = read_json(&root.path().join("console_tabs.json")).unwrap();
+        let mut sample = serialized.tabs.into_iter().next().unwrap();
         sample.sql.clone_from(&sample.saved_snapshot);
         let clean = QueryTab::restore(sample.clone());
         assert!(!clean.dirty && clean.lazy_sql.is_none());

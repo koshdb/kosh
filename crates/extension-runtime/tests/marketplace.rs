@@ -155,3 +155,25 @@ fn script_logging_is_bounded_and_scaffold_names_are_literal() -> Result<()> {
     assert_eq!(host.logs().len(), 256);
     Ok(())
 }
+
+#[test]
+fn reload_reports_invalid_manifests_and_preserves_state_if_folder_disappears() -> Result<()> {
+    let root = tempdir()?;
+    let host = open(root.path())?;
+    host.install_sql_essentials()?;
+    let folder = root.path().join("extensions");
+    let moved = root.path().join("moved");
+    fs::rename(&folder, &moved)?;
+    assert!(host.reload_all().is_err());
+    assert_eq!(host.snippets_for_autocomplete().len(), 3);
+    fs::rename(moved, &folder)?;
+    let bad = folder.join("incomplete");
+    fs::create_dir(&bad)?;
+    fs::write(bad.join("extension.toml"), "id = ")?;
+    host.reload_all()?;
+    assert!(host.load_issue().unwrap().contains("incomplete"));
+    fs::remove_dir_all(bad)?;
+    host.reload_all()?;
+    assert!(host.load_issue().is_none());
+    Ok(())
+}

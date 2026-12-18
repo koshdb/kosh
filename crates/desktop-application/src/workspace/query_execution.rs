@@ -23,7 +23,7 @@ use crate::toast_notifications::{
 };
 use crate::dock_panel_host::WorkspaceSection;
 use crate::saved_query_library::{
-    AutoFormatMode, SavedQuery, auto_format_text, save_saved_queries,
+    AutoFormatMode, SavedQuery, auto_format_text,
     suggest_query_name,
 };
 use crate::theme_and_preferences_bridge::{
@@ -963,6 +963,7 @@ impl KoshWorkspace {
         };
         let tab_idx = self.active_tab_idx;
         let sql = tab.current_sql(cx);
+        let tab_id = tab.id;
         let tab_saved_id = tab.saved_query_id;
         let tab_title = tab.title.clone();
         let tab_engine = tab.engine.clone();
@@ -970,15 +971,23 @@ impl KoshWorkspace {
         let existing_id = if force_modal { None } else { tab_saved_id };
 
         if let Some(qid) = existing_id
-            && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == qid)
+            && let Some(entry) = self.saved_queries.iter().find(|q| q.id == qid)
         {
-            entry.sql = sql.clone();
-            entry.engine = tab_engine;
-            entry.connection_id = tab_conn_id;
-            entry.updated_at = chrono::Utc::now()
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let name = entry.name.clone();
-            let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+            let updated = SavedQuery {
+                id: qid,
+                name: name.clone(),
+                folder: entry.folder.clone(),
+                sql: sql.clone(),
+                engine: tab_engine,
+                connection_id: tab_conn_id,
+                updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            };
+            if let Err(error) = self.saved_queries.save(updated) {
+                self.status_notice = format!("Query was not saved. {error:#}");
+                cx.notify();
+                return;
+            }
             if let Some(tab) = self.tabs.get_mut(tab_idx) {
                 tab.title = name.clone();
                 tab.saved_snapshot = sql;
@@ -1012,7 +1021,7 @@ impl KoshWorkspace {
         let focus_target = name_input.clone();
         self.save_query_modal = Some(SaveQueryModalState {
             existing_id,
-            tab_idx,
+            tab_id,
             name_input,
             folder_input,
         });
@@ -1026,9 +1035,10 @@ impl KoshWorkspace {
         };
         let raw_name = modal.name_input.read(cx).value().trim().to_string();
         let raw_folder = modal.folder_input.read(cx).value().trim().to_string();
-        let tab_idx = modal.tab_idx.min(self.tabs.len().saturating_sub(1));
-        let Some(tab) = self.tabs.get(tab_idx) else {
+        let Some((tab_idx, tab)) = self.tabs.iter().enumerate().find(|(_, t)| t.id == modal.tab_id) else {
             self.close_all_modals(window, cx);
+            self.status_notice = "Query was not saved. The original tab has closed.".into();
+            cx.notify();
             return;
         };
         let sql = tab.current_sql(cx);
@@ -1046,32 +1056,22 @@ impl KoshWorkspace {
         let connection_id = tab.connection_id;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-        let saved_id = if let Some(eid) = modal.existing_id
-            && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == eid)
-        {
-            entry.name = name.clone();
-            entry.folder = folder;
-            entry.engine = engine;
-            entry.connection_id = connection_id;
-            entry.sql = sql.clone();
-            entry.updated_at = now;
-            eid
-        } else {
-            let entry = SavedQuery {
-                id: Uuid::new_v4(),
-                name: name.clone(),
-                folder,
-                engine,
-                connection_id,
-                sql: sql.clone(),
-                updated_at: now,
-            };
-            let id = entry.id;
-            self.saved_queries.insert(0, entry);
-            id
+        let saved_id = modal.existing_id.unwrap_or_else(Uuid::new_v4);
+        let entry = SavedQuery {
+            id: saved_id,
+            name: name.clone(),
+            folder,
+            engine,
+            connection_id,
+            sql: sql.clone(),
+            updated_at: now,
         };
-
-        let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+        if let Err(error) = self.saved_queries.save(entry) {
+            self.status_notice = format!("Query was not saved. {error:#}");
+            self.save_query_modal = Some(modal);
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.saved_query_id = Some(saved_id);
             tab.title = name.clone();
@@ -1122,17 +1122,20 @@ impl KoshWorkspace {
     }
 
     pub(super) fn delete_saved_query(&mut self, query_id: Uuid, cx: &mut Context<Self>) {
-        let Some(pos) = self.saved_queries.iter().position(|q| q.id == query_id) else {
-            return;
+        let removed = match self.saved_queries.remove(query_id) {
+            Ok(removed) => removed,
+            Err(error) => {
+                self.status_notice = format!("Query was not deleted. {error:#}");
+                cx.notify();
+                return;
+            }
         };
-        let removed = self.saved_queries.remove(pos);
         for tab in &mut self.tabs {
             if tab.saved_query_id == Some(query_id) {
                 tab.saved_query_id = None;
                 tab.dirty = true;
             }
         }
-        let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
         self.status_notice = format!("Deleted saved query \"{}\".", removed.name);
         cx.notify();
     }

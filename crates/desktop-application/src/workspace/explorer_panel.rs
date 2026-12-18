@@ -968,7 +968,7 @@ impl KoshWorkspace {
                 .into_any_element(),
             ExplorerRowSpec::SavedQuery(qid) => {
                 let qid = *qid;
-                let Some(q) = self.saved_queries.iter().find(|q| q.id == qid).cloned() else {
+                let Some(q) = self.saved_queries.iter().find(|q| q.id == qid) else {
                     return div().h(row_h).into_any_element();
                 };
                 let eng_col = engine_color(&q.engine);
@@ -1017,14 +1017,14 @@ impl KoshWorkspace {
                                 div()
                                     .text_size(rems(0.84))
                                     .text_color(theme.text_primary)
-                                    .child(q.name),
+                                    .child(q.name.clone()),
                             )
                             .when(!q.folder.is_empty() && q.folder != "General", |h| {
                                 h.child(
                                     div()
                                         .text_size(rems(0.72))
                                         .text_color(theme.text_muted)
-                                        .child(q.folder),
+                                        .child(q.folder.clone()),
                                 )
                             }),
                     )
