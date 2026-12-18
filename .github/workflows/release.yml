@@ -10,6 +10,10 @@ on:
         description: "Release tag to build (e.g. v0.6.1)"
         required: true
         default: "v0.6.1"
+      intel_rehearsal:
+        description: "Run macOS verification on Intel when Apple silicon hosts are unavailable (rehearsals only)"
+        type: boolean
+        default: false
       publish:
         description: "Publish this build and submit packages (main branch only)"
         type: boolean
@@ -63,7 +67,7 @@ jobs:
     needs: meta
     env:
       KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.intel_rehearsal && 'macos-15-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -74,12 +78,14 @@ jobs:
         run: |
           MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target aarch64-apple-darwin
           MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target x86_64-apple-darwin
+          cargo xtask verify --target aarch64-apple-darwin
           cargo xtask verify --target x86_64-apple-darwin
           cargo xtask smoke
       - name: Test the native Marketplace and extension lifecycle
         run: |
           cargo test --locked -p extension-runtime --test marketplace
-          cargo test --release --locked -p desktop-application --target aarch64-apple-darwin packaged_marketplace -- --ignored
+          host="$(rustc -vV | awk '/^host:/ {print $2}')"
+          cargo test --release --locked -p desktop-application --target "$host" packaged_marketplace -- --ignored
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -397,6 +403,16 @@ jobs:
           for package in deb rpm; do
             python3 scripts/test_packaged_desktop.py "$RUNNER_TEMP/$package/usr/bin/kosh" "$KOSH_VERSION"
           done
+      - name: Check restored tabs, driver reuse and memory in the RPM
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+          ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$ENFORCE_MEMORY" = true ]]; then args+=(--require-budget); fi
+          python3 scripts/test_linux_session.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
+            dist/drivers/kosh-driver-sqlite-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION" "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-linux-${{ matrix.file_arch }}

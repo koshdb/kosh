@@ -24,6 +24,8 @@ Source builds without an index can still use the included MySQL driver. Use `car
 
 ## Keyboard and mouse
 
+Use **Mod+1** to focus the SQL editor, then **Ctrl+Tab** or **Ctrl+Shift+Tab** to change tabs. The editor in the new tab keeps keyboard focus. By default the text cursor stays visible without a timer. To enable blinking, open **Focus, Cursor & Explorer** in settings and turn on **Blink text cursor**.
+
 Mod means Command on macOS and Control on Windows and Linux. First launch offers VS Code, DataGrip, DBeaver and Kosh layouts. Each preset changes a subset of bindings. Settings → Shortcuts lets you record individual overrides. Switching presets retains bindings that differ from the previous preset.
 
 | Command | Default | Mouse |
@@ -109,3 +111,6 @@ cargo test --workspace --locked
 ```
 
 The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The Linux packaging workflow checks the AppImage tool and embedded runtime against pinned SHA-256 hashes. It launches the AppImage on Xvfb, rejects a single-color window, then tests keyboard navigation through the marketplace at 720 × 480. Software Vulkan uses a single sample for paths to reduce buffer memory. Hardware rendering retains multisampling where supported.
+
+
+The Linux session test launches the extracted RPM in a private Xvfb display. It restores twelve SQL tabs without opening a database, runs four queries through keyboard shortcuts and checks the saved SQL and database for each one. Three SQLite driver processes must remain alive and the fourth query must reuse one of them. The test reports idle CPU, the desktop resident high-water mark and samples of combined desktop and driver RSS. The larger memory value must stay below 100,000,000 bytes when publishing. Rehearsals report an overrun as a warning so installer verification can finish. Passing this workload alone cannot establish an upper bound for all sessions.
