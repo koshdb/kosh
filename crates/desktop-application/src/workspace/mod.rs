@@ -71,6 +71,7 @@ mod query_and_diff_panels;
 mod query_execution;
 mod scripting_tools_panel;
 mod state;
+mod tab_text;
 mod workbench;
 mod schema_view;
 use workbench::{Page, Sheet};
@@ -1257,19 +1258,22 @@ impl KoshWorkspace {
         let tabs = self
             .tabs
             .iter()
-            .map(|t| PersistedConsoleTab {
-                id: t.id,
-                title: t.title.clone(),
-                connection_id: t.connection_id,
-                database_name: t.database_name.clone(),
-                table_context: t.table_context.clone(),
-                active_table_where: t.active_table_where.clone(),
-                engine: t.engine.clone(),
-                file_path: t.file_path.clone(),
-                saved_query_id: t.saved_query_id,
-                sql: t.current_sql(cx),
-                saved_snapshot: t.saved_snapshot.clone(),
-                minimized: t.minimized,
+            .map(|t| {
+                let saved_snapshot = t.saved_snapshot.text().into_owned();
+                PersistedConsoleTab {
+                    id: t.id,
+                    title: t.title.clone(),
+                    connection_id: t.connection_id,
+                    database_name: t.database_name.clone(),
+                    table_context: t.table_context.clone(),
+                    active_table_where: t.active_table_where.clone(),
+                    engine: t.engine.clone(),
+                    file_path: t.file_path.clone(),
+                    saved_query_id: t.saved_query_id,
+                    sql: t.draft_sql(cx).unwrap_or_else(|| saved_snapshot.clone()),
+                    saved_snapshot,
+                    minimized: t.minimized,
+                }
             });
         save_console_session(self.extensions.config_dir(), tabs, self.active_tab_idx);
     }

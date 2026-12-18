@@ -871,20 +871,43 @@ mod tests {
         let restored = load_console_session(root.path()).unwrap();
         assert_eq!(restored.active_idx, 9);
         assert_eq!(restored.tabs.len(), 12);
-        assert_eq!(restored.tabs[11].lazy_sql.as_deref(), Some("SELECT '雪', 11;\n"));
-        assert_eq!(restored.tabs[11].saved_snapshot, "SELECT 1;");
+        assert_eq!(restored.tabs[11].lazy_sql.as_ref().map(|sql| sql.text()).as_deref(), Some("SELECT '雪', 11;\n"));
+        assert_eq!(restored.tabs[11].saved_snapshot.text(), "SELECT 1;");
         assert!(restored.tabs[0].minimized);
         let serialized: PersistedConsoleSession = read_json(&root.path().join("console_tabs.json")).unwrap();
         let mut sample = serialized.tabs.into_iter().next().unwrap();
         sample.sql.clone_from(&sample.saved_snapshot);
         let clean = QueryTab::restore(sample.clone());
         assert!(!clean.dirty && clean.lazy_sql.is_none());
-        assert_eq!(clean.saved_snapshot, "SELECT 1;");
+        assert_eq!(clean.saved_snapshot.text(), "SELECT 1;");
         sample.sql.clear();
         let draft = QueryTab::restore(sample);
         assert!(draft.dirty);
-        assert_eq!(draft.lazy_sql.as_deref(), Some(""));
-        assert_eq!(draft.saved_snapshot, "SELECT 1;");
+        assert_eq!(draft.lazy_sql.as_ref().map(|sql| sql.text()).as_deref(), Some(""));
+        assert_eq!(draft.saved_snapshot.text(), "SELECT 1;");
+    }
+
+    #[test]
+    fn large_inactive_tab_restores_the_draft_and_saved_copy_separately() {
+        let home = tempfile::tempdir().unwrap();
+        let sql = "SELECT 'draft 雪';\n".repeat(18_000);
+        let saved = "SELECT 'previous';\n".repeat(18_000);
+        let tab: PersistedConsoleTab = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "title": "Large.sql",
+            "engine": {"kind":"Sqlite"},
+            "sql": sql,
+            "saved_snapshot": saved,
+        })).unwrap();
+        save_console_session(home.path(), std::iter::once(tab), 0);
+        let mut session = load_console_session(home.path()).unwrap();
+        let restored = &mut session.tabs[0];
+        assert!(restored.dirty && restored.editor.is_none());
+        assert_eq!(restored.lazy_sql.as_ref().unwrap().text(), sql);
+        assert_eq!(restored.saved_snapshot.text(), saved);
+        restored.saved_snapshot.expand();
+        assert_eq!(restored.saved_snapshot.text(), saved);
+        assert_eq!(restored.lazy_sql.as_ref().unwrap().text(), sql);
     }
 
     #[test]

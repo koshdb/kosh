@@ -50,6 +50,8 @@ The registry shows package versions and publisher-declared permissions. Select a
 
 ## Editing and recovery
 
+Kosh restores saved tabs without running their SQL. Inactive scripts and unsaved drafts of at least 256 KiB are compressed in memory when that saves at least 25%. Opening a tab restores its full text. A blank draft stays distinct from the last saved version. The session file still contains plain SQL, so protect local app data and avoid putting credentials in queries.
+
 Matching selection compares typed values, including NULLs, within visible loaded rows. It includes pending values. Filtering a page locally never fetches more pages to fill the viewport. Automatic paging pauses during inserts so new data cannot change staged row indices. An append stops if the grid estimate plus the incoming page exceeds 4 MiB or if the columns changed. SQL previews stop at a whole row before the estimated decoded cell buffer would exceed 4 MiB. The **Partial result** indicator explains when data was omitted. A single large value can leave the grid empty. Narrow the projection or filter in SQL. Manual console results never append pages from an inferred table, so filters, ordering and expressions cannot silently change on scroll.
 
 This limit covers the retained grid. Individual values, database engine buffers, labels and serialized data can still allocate extra memory. SQLite uses existing planner statistics in the explorer and reads one extra row per table page to detect more results. MongoDB paging also uses one extra document, avoiding a separate count request.

@@ -210,7 +210,7 @@ impl KoshWorkspace {
                         let diag = validate_query_syntax(&tab.engine, text.as_str());
                         tab.diagnostic = diag.summary;
                         tab.diagnostic_ok = diag.valid;
-                        tab.dirty = text.as_str() != tab.saved_snapshot;
+                        tab.dirty = text.as_str() != tab.saved_snapshot.text();
                         should_save = true;
                     }
                     if should_save {
@@ -392,7 +392,10 @@ impl KoshWorkspace {
         if tab.editor.is_some() && tab.grid.is_some() {
             return;
         }
-        let sql = tab.lazy_sql.as_deref().unwrap_or(&tab.saved_snapshot);
+        tab.saved_snapshot.expand();
+        let saved = tab.saved_snapshot.text();
+        let draft = tab.lazy_sql.as_ref().map(|text| text.text());
+        let sql = draft.as_deref().unwrap_or(&saved);
         let (editor, grid, subs) = Self::create_tab_entities(
             tab.id, &tab.engine, sql, theme, prefs, completion_provider, window, cx,
         );
@@ -402,7 +405,7 @@ impl KoshWorkspace {
         let diag = validate_query_syntax(&tab.engine, sql);
         tab.diagnostic = diag.summary;
         tab.diagnostic_ok = diag.valid;
-        tab.dirty = sql != tab.saved_snapshot;
+        tab.dirty = sql != saved;
         tab.editor = Some(editor);
         tab.grid = Some(grid);
         tab._subs = subs;
@@ -450,12 +453,13 @@ impl KoshWorkspace {
             if let Some(tab) = self.tabs.get_mut(ix) {
                 // Keep a changed editor alive even if its change event is still queued.
                 if let Some(editor) = &tab.editor
-                    && editor.read(cx).value().as_str() != tab.saved_snapshot
+                    && editor.read(cx).value().as_str() != tab.saved_snapshot.text()
                 {
                     tab.dirty = true;
                     continue;
                 }
                 tab.editor = None;
+                tab.saved_snapshot.compact();
                 tab.grid = None;
                 tab._subs.clear();
                 tab.diagnostic = "Open the tab to resume".to_string();
@@ -990,7 +994,7 @@ impl KoshWorkspace {
             }
             if let Some(tab) = self.tabs.get_mut(tab_idx) {
                 tab.title = name.clone();
-                tab.saved_snapshot = sql;
+                tab.saved_snapshot = sql.into();
                 tab.dirty = false;
             }
             self.status_notice = format!("Saved query \"{name}\".");
@@ -1075,7 +1079,7 @@ impl KoshWorkspace {
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.saved_query_id = Some(saved_id);
             tab.title = name.clone();
-            tab.saved_snapshot = sql;
+            tab.saved_snapshot = sql.into();
             tab.dirty = false;
         }
         self.expanded_nodes.insert("exp:saved-queries".to_string());
@@ -1111,7 +1115,7 @@ impl KoshWorkspace {
             cx,
         );
         tab.saved_query_id = Some(q.id);
-        tab.saved_snapshot = q.sql.clone();
+        tab.saved_snapshot = q.sql.clone().into();
         tab.dirty = false;
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;

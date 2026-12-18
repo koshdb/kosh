@@ -1,3 +1,4 @@
+use super::tab_text::TabText;
 use gpui::{
     Entity, EntityId, IntoElement, Pixels, Point, Styled as _, Subscription, img, px,
 };
@@ -59,8 +60,8 @@ pub(crate) struct QueryTab {
     pub(crate) minimized: bool,
     pub(crate) file_path: Option<PathBuf>,
     pub(crate) saved_query_id: Option<Uuid>,
-    pub(crate) saved_snapshot: String,
-    pub(crate) lazy_sql: Option<String>,
+    pub(super) saved_snapshot: TabText,
+    pub(super) lazy_sql: Option<TabText>,
     pub(crate) last_used_seq: u64,
     pub(crate) dirty: bool,
     pub(crate) engine: EngineKind,
@@ -89,7 +90,7 @@ impl QueryTab {
             minimized: false,
             file_path: None,
             saved_query_id: None,
-            saved_snapshot,
+            saved_snapshot: saved_snapshot.into(),
             lazy_sql: None,
             last_used_seq: 0,
             dirty: false,
@@ -116,19 +117,23 @@ impl QueryTab {
         tab.minimized = saved.minimized;
         // A clean background tab needs just its saved text. An unsaved draft
         // can be empty and still has to override a nonempty saved snapshot.
-        tab.dirty = saved.sql != tab.saved_snapshot;
-        tab.lazy_sql = tab.dirty.then_some(saved.sql);
+        tab.dirty = saved.sql != tab.saved_snapshot.text();
+        tab.saved_snapshot.compact();
+        if tab.dirty {
+            let mut draft = TabText::from(saved.sql);
+            draft.compact();
+            tab.lazy_sql = Some(draft);
+        }
         tab
     }
 
+    pub(super) fn draft_sql(&self, cx: &gpui::App) -> Option<String> {
+        self.lazy_sql.as_ref().map(|text| text.text().into_owned())
+            .or_else(|| self.editor.as_ref().map(|ed| ed.read(cx).value().to_string()))
+    }
+
     pub(crate) fn current_sql(&self, cx: &gpui::App) -> String {
-        if let Some(sql) = &self.lazy_sql {
-            sql.clone()
-        } else if let Some(ed) = &self.editor {
-            ed.read(cx).value().to_string()
-        } else {
-            self.saved_snapshot.clone()
-        }
+        self.draft_sql(cx).unwrap_or_else(|| self.saved_snapshot.text().into_owned())
     }
 }
 
