@@ -80,6 +80,12 @@ On X11, Kosh uses Vulkan with a hardware GPU. On supported 24-bit displays, it c
 
 If the window is blank or text looks wrong, try launching once with `KOSH_RENDERER=software kosh`. Use `KOSH_RENDERER=vulkan kosh` to force Vulkan for comparison. Omit the variable to restore automatic selection. These controls apply only to X11. Native Wayland, macOS and Windows use their usual renderers.
 
+## Update checks
+
+Use **Check for Updates Automatically** in settings to allow a check on launch. Kosh waits six hours between automatic attempts, including unsuccessful attempts. To change the interval, set `update_interval_hours` in `preferences.json` while Kosh is closed. The minimum is one hour. No timer runs while the app is idle.
+
+**Check for Updates Now** skips the launch interval. Overlapping checks are ignored. If the service requests a delay, automatic checks, manual checks and installer downloads wait for that deadline, even after a restart. The app never schedules automatic retries.
+
 ## Diagnostics and privacy
 
 A session marker helps Kosh recognize interrupted launches. A second instance cannot clear the running instance’s marker. An unclean shutdown alone cannot identify the cause.
