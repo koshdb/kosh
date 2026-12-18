@@ -1,18 +1,19 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use compact_str::ToCompactString;
 use parking_lot::Mutex;
-use rusqlite::{Connection, types::ValueRef};
+use rusqlite::Connection;
 use std::sync::Arc;
 use std::time::Instant;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    ForeignKeyInfo, GridData, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
-    TableKind, TableRef, TriggerInfo, Value,
+    ForeignKeyInfo, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
+    TableKind, TableRef, TriggerInfo,
 };
 
 use crate::session_manager::{DatabaseSession, ObjectKind};
 use crate::sample_playground_datasets::SAMPLE_SQLITE_SEED_SQL;
+
+mod preview;
 
 pub struct SqliteSession {
     conn: Arc<Mutex<Connection>>,
@@ -314,25 +315,7 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut budget = database_domain::PreviewBudget::default();
-            let mut grid = GridData::with_capacity(col_count, max_rows.min(1024));
-            let mut stmt = stmt;
-            let mut rows = stmt.query([])?;
-            let mut has_more = false;
-            while let Some(row) = rows.next()? {
-                if grid.row_count >= max_rows {
-                    has_more = true;
-                    break;
-                }
-                let mut vals = Vec::with_capacity(col_count);
-                for c in 0..col_count {
-                    vals.push(decode_sqlite_value(row.get_ref(c)?));
-                }
-                if !budget.push(&mut grid, vals) {
-                    break;
-                }
-            }
-
+            let (grid, budget, has_more) = preview::read(stmt, max_rows)?;
             Ok(QueryResult {
                 columns,
                 grid,
@@ -340,7 +323,7 @@ impl DatabaseSession for SqliteSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: None,
                 page_offset: 0,
-                has_more: has_more && !budget.full(),
+                has_more,
                 source_table: None,
                 warnings: budget.warnings(),
                 messages: Vec::new(),
@@ -416,8 +399,7 @@ impl DatabaseSession for SqliteSession {
                 offset,
                 eff_limit,
             );
-            let mut stmt = guard.prepare(&query_sql)?;
-            let col_count = stmt.column_count();
+            let stmt = guard.prepare(&query_sql)?;
             let columns: Vec<ColumnMeta> = stmt
                 .columns()
                 .map(|c| {
@@ -441,25 +423,7 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut budget = database_domain::PreviewBudget::default();
-            let mut grid = GridData::with_capacity(col_count, eff_limit.min(1024));
-            let mut rows = stmt.query([])?;
-            let mut fetched_more = false;
-            while let Some(row) = rows.next()? {
-                if grid.row_count >= eff_limit {
-                    fetched_more = true;
-                    break;
-                }
-                let mut vals = Vec::with_capacity(col_count);
-                for c in 0..col_count {
-                    vals.push(decode_sqlite_value(row.get_ref(c)?));
-                }
-                if !budget.push(&mut grid, vals) {
-                    break;
-                }
-            }
-
-            let has_more = fetched_more;
+            let (grid, budget, has_more) = preview::read(stmt, eff_limit)?;
             let total = (!has_more && !budget.full() && (offset == 0 || grid.row_count > 0))
                 .then_some(offset.saturating_add(grid.row_count) as u64);
 
@@ -470,7 +434,7 @@ impl DatabaseSession for SqliteSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: total,
                 page_offset: offset,
-                has_more: has_more && !budget.full(),
+                has_more,
                 source_table: Some(TableRef::new(schema_owned, table_owned)),
                 warnings: budget.warnings(),
                 messages: Vec::new(),
@@ -555,26 +519,6 @@ impl DatabaseSession for SqliteSession {
 
     async fn close(&self) -> Result<()> {
         Ok(())
-    }
-}
-
-fn decode_sqlite_value(v: ValueRef<'_>) -> Value {
-    match v {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => Value::I64(i),
-        ValueRef::Real(f) => Value::F64(f),
-        ValueRef::Text(bytes) => {
-            let s = String::from_utf8_lossy(bytes);
-            let trimmed = s.trim();
-            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
-                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
-                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
-            {
-                return Value::Json(Arc::from(s.as_ref()));
-            }
-            Value::Text(s.to_compact_string())
-        }
-        ValueRef::Blob(b) => Value::Bytes(Arc::from(b)),
     }
 }
 

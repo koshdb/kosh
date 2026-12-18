@@ -7,7 +7,7 @@
   <Identity
     Name="cd.cc.kosh.Kosh"
     Publisher="CN=Amit Anand"
-    Version="0.6.0.0"
+    Version="0.6.1.0"
     ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Kosh</DisplayName>
