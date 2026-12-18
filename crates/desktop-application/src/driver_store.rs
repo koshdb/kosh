@@ -17,11 +17,14 @@ use std::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 pub struct Package {
     asset: String,
     bytes: u64,
     sha256: String,
+    // Redis and Valkey share the same entry. Unrelated packages can install in parallel.
+    #[serde(skip)]
+    installing: tokio::sync::Mutex<()>,
 }
 
 pub fn package(engine: &EngineKind) -> Option<&'static Package> {
@@ -62,11 +65,15 @@ impl Package {
             self.bytes > 0 && self.bytes <= MAX_PACKAGE_BYTES,
             "Unsupported driver size"
         );
+        let origin = "https://github.com";
+        let client = reqwest::Client::builder();
+        #[cfg(test)]
+        let (client, origin) = tests::fixture_server(client, origin)?;
         let url = format!(
-            "https://github.com/koshdb/kosh/releases/download/v{VERSION}/{}",
+            "{origin}/koshdb/kosh/releases/download/v{VERSION}/{}",
             self.asset
         );
-        let response = reqwest::Client::builder()
+        let response = client
             .user_agent(concat!("Kosh/", env!("CARGO_PKG_VERSION")))
             .https_only(true)
             .timeout(Duration::from_secs(120))
@@ -129,7 +136,14 @@ impl Package {
         let path = self.path(root);
         if !path.try_exists()? {
             ensure!(consent, "Driver installation needs approval");
-            self.download(&path).await?;
+            let _guard = self.installing.lock().await;
+            // A different profile may have installed the file while we waited.
+            // Recheck its digest even when this process performed the install.
+            if !path.try_exists()? {
+                self.download(&path).await?;
+            } else {
+                self.verify(&path)?;
+            }
         } else {
             self.verify(&path)?;
         }
@@ -165,12 +179,32 @@ impl Package {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    // The test certificate is trusted by this client only. The installer build
+    // has no environment override for its download origin or trust roots.
+    pub(super) fn fixture_server(
+        client: reqwest::ClientBuilder,
+        origin: &str,
+    ) -> Result<(reqwest::ClientBuilder, String)> {
+        let Some(port) = std::env::var_os("KOSH_TEST_HTTPS_PORT") else {
+            return Ok((client, origin.into()));
+        };
+        let port = port.to_str().context("Invalid port")?.parse::<u16>()?;
+        let root = std::env::var_os("KOSH_TEST_CA").context("Missing test CA")?;
+        let cert = reqwest::Certificate::from_pem(&fs::read(root)?)?;
+        Ok((
+            client.no_proxy().add_root_certificate(cert),
+            format!("https://127.0.0.1:{port}"),
+        ))
+    }
+
     #[test]
     fn refuses_modified_partial_or_replaced_drivers() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&root).unwrap();
         let path = root.join("binary");
         let package = Package {
+            installing: Default::default(),
             asset: "binary".into(),
             bytes: 4,
             sha256: hex::encode(Sha256::digest(b"good")),
@@ -195,6 +229,7 @@ mod tests {
         use futures::{FutureExt, stream};
         let dir = tempfile::tempdir()?;
         let pkg = Package {
+            installing: Default::default(),
             asset: "test".into(),
             bytes: 4,
             sha256: hex::encode(Sha256::digest(b"good")),
@@ -231,6 +266,7 @@ mod tests {
         use database_domain::{ConnectionProfile, Value};
         use database_drivers::{DatabaseSession, external_driver_process::ExternalProcessSession};
         use extension_runtime::ExtensionHost;
+        database_drivers::ensure_tls_crypto_provider();
         let source =
             PathBuf::from(std::env::var_os("KOSH_DRIVER_DIR").context("Set KOSH_DRIVER_DIR")?);
         let dir = tempfile::tempdir()?;
@@ -253,18 +289,36 @@ mod tests {
         ] {
             let pkg = package(&engine).context("Driver missing from the installed client")?;
             assert!(pkg.prepare(root, &engine, false).await.is_err());
-            let mut input = fs::File::open(source.join(&pkg.asset))?;
-            let mut buffer = [0; 32768];
-            let chunks = std::iter::from_fn(|| {
-                use std::io::Read;
-                match input.read(&mut buffer) {
-                    Ok(0) => None,
-                    Ok(n) => Some(Ok(buffer[..n].to_vec())),
-                    Err(e) => Some(Err(e.into())),
+            if std::env::var_os("KOSH_TEST_HTTPS_PORT").is_some() {
+                if engine == EngineKind::Sqlite {
+                    // HTTP error, truncation, and incorrect hash, in that order.
+                    for _ in 0..3 {
+                        assert!(pkg.prepare(root, &engine, true).await.is_err());
+                        assert!(!pkg.path(root).try_exists()?);
+                    }
+                    let (first, second) = tokio::join!(
+                        pkg.prepare(root, &engine, true),
+                        pkg.prepare(root, &engine, true),
+                    );
+                    first?;
+                    second?;
+                } else {
+                    pkg.prepare(root, &engine, true).await?;
                 }
-            });
-            pkg.install_stream(&pkg.path(root), futures::stream::iter(chunks))
-                .await?;
+            } else {
+                let mut input = fs::File::open(source.join(&pkg.asset))?;
+                let mut buffer = [0; 32768];
+                let chunks = std::iter::from_fn(|| {
+                    use std::io::Read;
+                    match input.read(&mut buffer) {
+                        Ok(0) => None,
+                        Ok(n) => Some(Ok(buffer[..n].to_vec())),
+                        Err(e) => Some(Err(e.into())),
+                    }
+                });
+                pkg.install_stream(&pkg.path(root), futures::stream::iter(chunks))
+                    .await?;
+            }
             let driver = pkg.prepare(root, &engine, false).await?;
             assert_eq!(driver.id, engine.id());
             if engine == EngineKind::Sqlite {

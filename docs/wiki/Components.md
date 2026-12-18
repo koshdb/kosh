@@ -31,8 +31,12 @@ cargo test --workspace --locked
 cargo xtask build
 cargo xtask smoke
 KOSH_DRIVER_DIR="$PWD/dist/drivers" cargo test --release --locked -p desktop-application packaged_marketplace -- --ignored
+KOSH_DRIVER_DIR="$PWD/dist/drivers" python3 scripts/test_driver_delivery.py
 ```
 
 The desktop build checks all eight filenames, sizes and SHA-256 digests before embedding the index. The native Marketplace test stages all eight packages, checks that installation requires approval, connects to an in-memory SQLite fixture and runs the three SQL Essentials examples against known rows. Run it separately from workspace tests because workspace feature unification also builds the bundled drivers. A passing test covers this host build and the local installation path. Repeat it on each architecture and verify the hosted downloads before general availability.
 
 A component release never silently changes an installed desktop. Build the target-specific packages first, embed their size and digest index in the matching desktop, and exercise installation, disconnection and reconnection on that target before publishing.
+
+
+The HTTPS check uses OpenSSL to generate a temporary certificate and binds a fixture server to loopback. Only the test client trusts the certificate. The server sends an error, a short response and altered bytes before a successful SQLite download. Two concurrent requests for the same driver must share that download. The test checks every other package is fetched exactly once. The production installer always uses its pinned release location and checks the size and digest before use.
