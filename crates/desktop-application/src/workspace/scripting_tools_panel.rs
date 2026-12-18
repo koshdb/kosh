@@ -740,33 +740,24 @@ impl KoshWorkspace {
         self.status_notice = format!("Downloading Kosh v{}...", info.version);
         cx.notify();
 
-        let upd_poll = updater.clone();
-        let poll_task = cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
-                let st = upd_poll.status();
-                let done = matches!(
-                    st,
-                    UpdateStatus::ReadyToRestart { .. }
-                        | UpdateStatus::Errored { .. }
-                        | UpdateStatus::Idle
-                        | UpdateStatus::UpToDate { .. }
-                );
-                let _ = this.update_in(cx, |_, _, cx| cx.notify());
-                if done {
+        // Redraw on progress events, coalescing updates while the window is busy.
+        let (mut progress, mut changes) = futures::channel::mpsc::channel::<()>(1);
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt as _;
+            while changes.next().await.is_some() {
+                if this.update_in(cx, |_, _, cx| cx.notify()).is_err() {
                     break;
                 }
             }
-        });
-        poll_task.detach();
+        }).detach();
 
         cx.spawn_in(window, async move |this, cx| {
             let upd = updater.clone();
             let rel = info.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                upd.download_and_install(&rel, |_| {}).await
+                upd.download_and_install(&rel, |_| {
+                    let _ = progress.try_send(());
+                }).await
             })
             .await;
 
