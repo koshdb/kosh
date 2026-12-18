@@ -7,12 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.6.1)"
+        description: "Release tag to build (e.g. v0.6.1)"
         required: true
         default: "v0.6.1"
+      publish:
+        description: "Publish this build and submit packages (main branch only)"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -27,6 +31,8 @@ jobs:
       is_prerelease: ${{ steps.info.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
+      - name: Test installer verification
+        run: python3 scripts/test_verify_release.py
       - name: Check component sources
         run: |
           rustc --edition=2024 -D warnings scripts/check_components.rs -o "$RUNNER_TEMP/check-components"
@@ -141,7 +147,6 @@ jobs:
         shell: pwsh
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
-          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
           KOSH_MSIX_IDENTITY_NAME: ${{ vars.KOSH_MSIX_IDENTITY_NAME }}
           KOSH_MSIX_PUBLISHER: ${{ vars.KOSH_MSIX_PUBLISHER }}
         run: |
@@ -194,28 +199,27 @@ jobs:
           if (-not $makeappx) {
             $makeappx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           }
-          if ($makeappx) {
-            $msixStage = "dist/windows/msix-$fileArch"
-            New-Item -ItemType Directory -Force -Path "$msixStage\Assets" | Out-Null
-            Copy-Item "$targetDir\kosh.exe" "$msixStage\kosh.exe"
-            Copy-Item "packaging\windows\msix\Assets\*.png" "$msixStage\Assets\"
-            $manifestTxt = Get-Content "packaging\windows\msix\AppxManifest.xml" -Raw
-            $manifestTxt = $manifestTxt -creplace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
-            $manifestTxt = $manifestTxt -creplace 'Version="[0-9.]+"', "Version=`"$verNumeric.0`""
-            if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_IDENTITY_NAME)) {
-              $manifestTxt = $manifestTxt -creplace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
-            }
-            if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_PUBLISHER)) {
-              $manifestTxt = $manifestTxt -creplace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
-            }
-            Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding utf8NoBOM
-            $msixOut = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msix"
-            & $makeappx.FullName pack /d $msixStage /p $msixOut /o
-            if ($LASTEXITCODE -ne 0) {
-              throw "makeappx.exe pack failed with exit code $LASTEXITCODE"
-            }
-            Remove-Item -Recurse -Force $msixStage
+          if (-not $makeappx) { throw "Windows SDK makeappx.exe is required" }
+          $msixStage = "dist/windows/msix-$fileArch"
+          New-Item -ItemType Directory -Force -Path "$msixStage\Assets" | Out-Null
+          Copy-Item "$targetDir\kosh.exe" "$msixStage\kosh.exe"
+          Copy-Item "packaging\windows\msix\Assets\*.png" "$msixStage\Assets\"
+          $manifestTxt = Get-Content "packaging\windows\msix\AppxManifest.xml" -Raw
+          $manifestTxt = $manifestTxt -creplace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
+          $manifestTxt = $manifestTxt -creplace '\bVersion="[0-9.]+"', "Version=`"$verNumeric.0`""
+          if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_IDENTITY_NAME)) {
+            $manifestTxt = $manifestTxt -creplace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
           }
+          if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_PUBLISHER)) {
+            $manifestTxt = $manifestTxt -creplace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
+          }
+          Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding utf8NoBOM
+          $msixOut = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msix"
+          & $makeappx.FullName pack /d $msixStage /p $msixOut /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx.exe pack failed with exit code $LASTEXITCODE"
+          }
+          Remove-Item -Recurse -Force $msixStage
 
           # 4. NSIS Installer (.exe) + Chocolatey (.nupkg) on x64
           if ($winArch -eq "x64") {
@@ -342,8 +346,8 @@ jobs:
             dist/linux/*.AppImage
             dist/linux/*.tar.gz
 
-  release:
-    name: Publish GitHub Release & Checksums
+  stage:
+    name: Verify installers and stage registry manifests
     needs: [meta, macos-universal, windows, linux]
     runs-on: ubuntu-24.04
     steps:
@@ -352,22 +356,30 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
+          pattern: kosh-*
           path: downloaded-artifacts
       - name: Stage release assets, source bundles, and SHA256SUMS.txt
         env:
           KOSH_TAG: ${{ needs.meta.outputs.tag }}
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p release-assets registry-staging
+          set -euo pipefail
+          mkdir release-assets registry-staging
+          duplicates="$(find downloaded-artifacts -type f -printf '%f\n' | sort | uniq -d)"
+          if [[ -n "$duplicates" ]]; then
+            echo "Duplicate artifact names: $duplicates" >&2
+            exit 1
+          fi
           find downloaded-artifacts -type f -name 'msi-metadata-*.json' -exec mv -t registry-staging {} +
           find downloaded-artifacts -type f -exec mv -t release-assets {} +
           git archive --format=tar.gz --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.tar.gz"
           git archive --format=zip --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.zip"
-          (cd release-assets && sha256sum -- * | sort -k2 > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
+          python3 scripts/verify_release.py "$KOSH_VERSION" release-assets registry-staging
+          (cd release-assets && sha256sum -- * | sort -k2) > SHA256SUMS.txt
+          mv SHA256SUMS.txt release-assets/
 
-          X64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-x86_64.json || true)"
-          ARM64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-aarch64.json || true)"
+          X64_PC="$(jq -er '.product_code' registry-staging/msi-metadata-x86_64.json)"
+          ARM64_PC="$(jq -er '.product_code' registry-staging/msi-metadata-aarch64.json)"
           COMMIT_SHA="$(git rev-parse HEAD)"
           python3 scripts/update_registry_manifests.py \
             --version "${KOSH_VERSION}" \
@@ -384,10 +396,39 @@ jobs:
         with:
           name: generated-registry-manifests
           path: registry-staging
+          include-hidden-files: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-release-assets
+          path: release-assets
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [meta, stage]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-release-assets
+          path: release-assets
+      - name: Verify downloaded release files
+        working-directory: release-assets
+        run: |
+          sha256sum --strict --check SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq "$(find . -type f ! -name SHA256SUMS.txt | wc -l)"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "Kosh ${{ needs.meta.outputs.tag }}"
           prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
           draft: false
