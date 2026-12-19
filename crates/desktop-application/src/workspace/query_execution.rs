@@ -810,25 +810,14 @@ impl KoshWorkspace {
                         if let Some(msg) = query_result.warnings.first() {
                             push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
                         }
-                        if query_result.source_table.is_none()
-                            && engine.query_language() == database_domain::QueryLanguage::Sql
-                        {
-                            query_result.source_table = infer_single_source_table(&sql);
+                        if engine.query_language() == database_domain::QueryLanguage::Sql {
+                            let source = infer_single_source_table(&engine, &sql);
+                            query_result.source_table = source.filter(|table| {
+                                this.catalogs.get(&conn_id).is_some_and(|catalog| {
+                                    bind_grid_keys(catalog, table, &mut query_result.columns)
+                                })
+                            });
                         }
-                        if let Some(tbl) = query_result.source_table.clone()
-                            && !query_result.columns.iter().any(|c| c.is_primary_key)
-                            && let Some(cat) = this.catalogs.get(&conn_id)
-                            && let Some(tinfo) = cat.find_table(tbl.schema.as_deref(), &tbl.name)
-                        {
-                            for col in &mut query_result.columns {
-                                if tinfo.columns.iter().any(|c| {
-                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
-                                }) {
-                                    col.is_primary_key = true;
-                                }
-                            }
-                        }
-
                         let elapsed = query_result.execution_time_ms;
                         let rows = query_result.grid.row_count;
                         let fks = this.fks_for_result(conn_id, &query_result);
@@ -1719,15 +1708,10 @@ impl KoshWorkspace {
                             });
                         }
                         if let Some(cat) = this.catalogs.get(&conn_id)
-                            && let Some(tinfo) = cat.find_table(schema.as_deref(), &tname)
+                            && let Some(table) = &res.source_table
+                            && !res.columns.iter().any(|c| c.is_primary_key)
                         {
-                            for col in &mut res.columns {
-                                if tinfo.columns.iter().any(|c| {
-                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
-                                }) {
-                                    col.is_primary_key = true;
-                                }
-                            }
+                            bind_grid_keys(cat, table, &mut res.columns);
                         }
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
