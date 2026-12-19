@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "koshdb/clickhouse",
+      "kind": "driver",
+      "name": "ClickHouse",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/duckdb",
+      "kind": "driver",
+      "name": "DuckDB",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "local-files",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/libsql",
+      "kind": "driver",
+      "name": "libSQL and Turso",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "local-files",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/mongodb",
+      "kind": "driver",
+      "name": "MongoDB",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "local-files",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/mysql",
+      "kind": "driver",
+      "name": "MySQL and MariaDB",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "local-files",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/postgresql",
+      "kind": "driver",
+      "name": "PostgreSQL",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "local-files",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/redis",
+      "kind": "driver",
+      "name": "Redis and Valkey",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/sql-essentials",
+      "kind": "plugin",
+      "name": "SQL Essentials",
+      "version": "1.0.0",
+      "repository": "https://github.com/koshdb/plugins",
+      "revision": "110ef353b2e556c0d1878431026baf8999c0c6ad",
+      "ownerId": 366121442,
+      "permissions": []
+    },
+    {
+      "id": "koshdb/sqlite",
+      "kind": "driver",
+      "name": "SQLite",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "local-files"
+      ]
+    },
+    {
+      "id": "koshdb/sqlserver",
+      "kind": "driver",
+      "name": "SQL Server",
+      "version": "0.6.1",
+      "repository": "https://github.com/koshdb/drivers",
+      "revision": "99f3a3687d57ec7a213946f54c6ee36f9455dc61",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/themes",
+      "kind": "package",
+      "name": "Themes",
+      "version": "0.6.0",
+      "repository": "https://github.com/koshdb/packages",
+      "revision": "914c144fad29c3cdc054ac90c52f34bd67de0d81",
+      "ownerId": 366121442,
+      "permissions": []
+    }
+  ]
+}

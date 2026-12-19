@@ -1,0 +1,146 @@
+# Workbench 0.6
+
+This branch is in development. The download links in the repository point to the last published build.
+
+## Start with a connection
+
+The default desktop build includes the MySQL driver. MariaDB uses the same client. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
+
+### Credentials and transport
+
+Use **Parse URI** or press Enter in the URI field to fill the connection form. A saved URI takes precedence over a manually entered host and port. Clear the URI to use individual fields. Changing database engines clears the URI, password, file path and driver options. Masked fields accept paste and block copy and cut.
+
+MySQL, MariaDB and PostgreSQL release an idle browsing connection after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, filters and edits keep a session open so temporary tables and transactions can survive.
+
+For remote connections choose **Require** or **Verify Full**. Both require a trusted server certificate in the built-in network drivers. A server using an untrusted certificate can stop connecting after this update. Configure a certificate trusted by the driver. **Prefer** is engine-specific and can use plaintext. PostgreSQL can proceed without encryption if the server explicitly declines TLS in Prefer mode. A failed handshake or login ends the attempt. Local files have no network transport.
+
+Kosh stores complete connection URIs, remote file URLs, passwords and recognized secret options in `credentials.vault`. Connection names, hosts, database names, usernames and local paths can appear in `connections.json`. Protect the configuration directory and back up `connections.json`, `credentials.vault` and `vault.key` together. Anyone who can read the vault and key can recover credentials. If Kosh reports an unreadable profile store, check permissions or restore the matching files before restarting. A failed save leaves the edit form open and the existing session connected.
+
+The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
+
+| Driver package | Engines |
+| --- | --- |
+| Included | MySQL, MariaDB |
+| postgresql | PostgreSQL |
+| sqlite | SQLite |
+| libsql | libSQL and Turso |
+| duckdb | DuckDB |
+| mongodb | MongoDB |
+| redis | Redis, Valkey |
+| clickhouse | ClickHouse |
+| sqlserver | SQL Server |
+
+Source builds without an index can still use the included MySQL driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
+
+## Keyboard and mouse
+
+Use **Mod+1** to focus the SQL editor, then **Ctrl+Tab** or **Ctrl+Shift+Tab** to change tabs. The editor in the new tab keeps keyboard focus. By default the text cursor stays visible without a timer. To enable blinking, open **Focus, Cursor & Explorer** in settings and turn on **Blink text cursor**.
+
+Mod means Command on macOS and Control on Windows and Linux. First launch offers VS Code, DataGrip, DBeaver and Kosh layouts. Each preset changes a subset of bindings. Settings → Shortcuts lets you record individual overrides. Switching presets retains bindings that differ from the previous preset.
+
+| Command | Default | Mouse |
+| --- | --- | --- |
+| Marketplace | Mod+Alt+M | Puzzle icon |
+| Choose keyboard layout | Mod+Alt+K | Search for “Choose keyboard layout” |
+| Edit bindings | Mod+Shift+/ | Info icon |
+| Schema diagram | Mod+Alt+D | Map icon |
+| Quick Open | Mod+P | Search loaded tables and open tabs from the title bar |
+| Select matching values | Mod+Alt+A | Right-click a cell → Select Matching Values in Column |
+| Edit selection | F2 | Right-click → Edit Cell In Place |
+| Review staged changes | Mod+S with grid focus | Commit in the grid |
+| Undo a staged edit | Mod+Z with grid focus | Undo in the grid |
+
+In Marketplace, D opens drivers, E opens extensions, T opens themes and R opens the source registry. Use arrows, Page Up, Page Down, Home, End and Enter to choose an entry. Escape closes the panel. SQL Essentials adds `sample_rows`, `duplicate_keys` and `group_counts` completions. Change the example identifiers before execution. The extension can be disabled from the same panel.
+
+GitHub imports accept a single theme or snippet pack from a repository’s main or master branch. The importer allows up to 1,024 entries and 16 MiB, both compressed and expanded. It rejects links, scripts and native driver declarations. For code, inspect the files first and install a local folder only if you trust its contents. Use the Extensions panel to disable or remove an installed package before replacing it. Removal deletes the installed copy, so keep your source folder separately. Kosh keeps the last 256 script log messages in memory, up to 1,024 bytes each.
+
+The schema view shows the source and referenced tables side by side, with the linking columns highlighted. Select a row with the mouse or arrow keys. Click a table card to inspect its DDL, or press Enter for the source and R for the reference. Tables without foreign keys have a single card. The list shows up to 8,192 entries, using the catalog snapshot from when the view opened. Close and reopen after refreshing the schema. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition. Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
+
+The registry shows package versions and publisher-declared permissions. Select a listing and press Enter to open its exact source revision in your browser. Browsing the list works offline and installs nothing. Permissions describe intended access and do not restrict a native program. See [component maintenance and registration](Components.md).
+
+## Editing and recovery
+
+Kosh restores saved tabs without running their SQL. Inactive scripts and unsaved drafts of at least 256 KiB are compressed in memory when that saves at least 25%. Opening a tab restores its full text. A blank draft stays distinct from the last saved version. The session file still contains plain SQL, so protect local app data and avoid putting credentials in queries.
+
+Matching selection compares typed values, including NULLs, within visible loaded rows. It includes pending values. Filtering a page locally never fetches more pages to fill the viewport. Automatic paging pauses during inserts so new data cannot change staged row indices. An append stops if the grid estimate plus the incoming page exceeds 4 MiB or if the columns changed. SQL previews stop at a whole row before the estimated decoded cell buffer would exceed 4 MiB. The **Partial result** indicator explains when data was omitted. A single large value can leave the grid empty. Narrow the projection or filter in SQL. Manual console results never append pages from an inferred table, so filters, ordering and expressions cannot silently change on scroll.
+
+This limit covers the retained grid. Individual values, database engine buffers, labels and serialized data can still allocate extra memory. SQLite uses existing planner statistics in the explorer and reads one extra row per table page to detect more results. MongoDB paging also uses one extra document, avoiding a separate count request.
+
+Grid updates and deletes require every column of the primary key, with no null values. For example, if the key is `(tenant_id, id)`, include both columns in the result. Kosh binds console edits only to direct columns from one identifiable table. Queries with aliases on columns, calculated fields, multiple statements or duplicate column names remain available for reading. Open the table directly if the result cannot be edited. Review the generated statements and the target database before committing. While changes are being applied, the grid blocks duplicate submissions. Edits stay staged if a write fails. An unfiltered table refreshes only when the same result and session are still active. For custom queries or filters, refresh the result yourself after checking the query. Undo covers staged changes. A failed transactional batch can roll back on engines that support it. Committed SQL, DDL, external writes and non-transactional operations have no general undo. Verify backups and the engine’s transaction semantics before destructive work. If a driver times out, check database state before submitting a write again.
+
+The status bar adds the desktop and connected driver processes in decimal MB. It samples resident memory on macOS and Linux and the working set on Windows. Click RAM or open Diagnostics to refresh the breakdown. Kosh also samples after opening the window, connecting and completing queries. It does not poll idle sessions. A dash means a process could not be measured. Shared pages can be counted more than once, and short peaks between samples can be missed.
+
+### Reproduce the session measurement
+
+After building the optional drivers for the host with `cargo xtask build`, set `KOSH_DRIVER_DIR` to the absolute path of `dist/drivers`. Build the separate check with `cargo build --locked --release -p desktop-application --features session-check --example session-check`. On a graphical desktop run `python3 scripts/test_desktop_session.py target/release/examples/session-check --require-budget`. On Windows use `python` and append `.exe` to the example path.
+
+The check creates a temporary profile and opens a real window. Leave the window untouched until it closes. It restores 12 short queries without connecting, then runs five console queries against three independent in-memory SQLite databases. It also tests a failed edit, a corrected edit, duplicate submission, switching tabs during the write and reading back the saved value. It checks each result and the driver process IDs. It samples the desktop and registered drivers about every five milliseconds. It can miss work during launch or between samples. A run at or above 100,000,000 bytes fails the publication check. A smaller sample describes this workload only. The installer never includes the test example.
+
+## Linux rendering
+
+On X11, Kosh uses Vulkan with a hardware GPU. On supported 24-bit displays, it can draw directly with the CPU when Vulkan is unavailable or emulated. This avoids loading a software Vulkan stack on systems without a graphics device. The CPU renderer uploads at most 4 MiB of pixels at a time and keeps a separate window-sized pixmap on the X server. Memory reported for Kosh and its drivers excludes the display server.
+
+If the window is blank or text looks wrong, try launching once with `KOSH_RENDERER=software kosh`. Use `KOSH_RENDERER=vulkan kosh` to force Vulkan for comparison. Omit the variable to restore automatic selection. These controls apply only to X11. Native Wayland, macOS and Windows use their usual renderers.
+
+## Update checks
+
+Use **Check for Updates Automatically** in settings to allow a check on launch. Kosh waits six hours between automatic attempts, including unsuccessful attempts. To change the interval, set `update_interval_hours` in `preferences.json` while Kosh is closed. The minimum is one hour. No timer runs while the app is idle.
+
+**Check for Updates Now** skips the launch interval. Overlapping checks are ignored. If the service requests a delay, automatic checks, manual checks and installer downloads wait for that deadline, even after a restart. The app never schedules automatic retries.
+
+## Diagnostics and privacy
+
+A session marker helps Kosh recognize interrupted launches. A second instance cannot clear the running instance’s marker. An unclean shutdown alone cannot identify the cause.
+
+Open **Diagnostics** to view recent events and memory totals. Kosh indexes up to 24 recent report files when you first open the list. It reads reports up to 2 MiB and shows up to six matches. Older and larger files remain in the diagnostics folder. After an interruption, recovery reads at most the last 128 KiB of the session log.
+
+**Open GitHub draft** prepares a form with the current build version and platform. It leaves the report local. **Copy details** includes the incident message and trace. **Copy diagnostics** in the Tools panel includes recent events and memory totals. Review copied text for private data before sharing it.
+
+## Local tools for editors and agents
+
+For editors that support portable plugins, install [Kosh Tools](https://github.com/koshdb/plugins/tree/c26eee57fd95597c0ae69ef42637a0b76126fb26/plugins/kosh-tools) from the [plugin marketplace](https://github.com/koshdb/plugins). The editor must resolve `kosh` to a trusted 0.6.1 executable. The plugin uses the same local protocol as the manual settings below. Use one integration per editor.
+
+Kosh implements a subset of the [Model Context Protocol over standard input and output](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Configure a client that supports local stdio servers to launch the installed binary with `--stdio`. This path skips the UI, driver startup and saved connection loading. It does not listen on a port.
+
+```json
+{
+  "mcpServers": {
+    "kosh": {
+      "command": "/absolute/path/to/kosh",
+      "args": ["--stdio"]
+    }
+  }
+}
+```
+
+For a client using TOML, the equivalent is
+
+```toml
+[mcp_servers.kosh]
+command = "/absolute/path/to/kosh"
+args = ["--stdio"]
+```
+
+- `list_drivers` reports built-in engines and whether the build carries an optional package entry.
+- `list_packages` reads the local source index, including revision and declared permissions. Pass `nextOffset` as `offset` to fetch the next 25 entries. A null value ends the list.
+- `check_sql` takes `engine` and `sql` and runs offline syntax checks up to 32 KiB. It cannot evaluate server semantics.
+- `describe_schema` requires a snapshot filename passed as a second launch argument. The file must be a Kosh catalog JSON file up to 4 MiB. Each page contains up to ten tables and views. Pass the returned `nextOffset` as `offset`. Each object is limited to 100 columns and 100 foreign keys.
+
+An operator can select a file from the application's `catalog_cache` directory. The client cannot choose another path via a tool request. A snapshot can contain sensitive metadata. Only grant access to clients trusted to see its database, schema, table and column names. This interface does not execute SQL or provide shared editing.
+
+## Package and verify
+
+Use a current Rust toolchain with edition 2024 support. At the repository root run
+
+```sh
+cargo xtask build
+cargo xtask smoke
+KOSH_DRIVER_DIR="$PWD/dist/drivers" cargo build --release --locked -p desktop-application
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The Linux packaging workflow checks the AppImage tool and embedded runtime against pinned SHA-256 hashes. It launches the AppImage on Xvfb, rejects a single-color window, then tests keyboard navigation through the marketplace at 720 × 480. Software Vulkan uses a single sample for paths to reduce buffer memory. Hardware rendering retains multisampling where supported.
+
+
+The Linux session test launches the extracted RPM in a private Xvfb display. It restores twelve SQL tabs without opening a database, runs four queries through keyboard shortcuts and checks the saved SQL and database for each one. Three SQLite driver processes must remain alive and the fourth query must reuse one of them. The test reports idle CPU, the desktop resident high-water mark and samples of combined desktop and driver RSS. The larger memory value must stay below 100,000,000 bytes when publishing. Rehearsals report an overrun as a warning so installer verification can finish. Passing this workload alone cannot establish an upper bound for all sessions.

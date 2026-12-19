@@ -6,10 +6,9 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode, Value,
+    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, Value,
 };
 
 use crate::session_manager::{
@@ -53,7 +52,7 @@ impl ClickHouseSession {
         {
             uri.clone()
         } else {
-            let scheme = if matches!(profile.tls_mode, TlsMode::Require | TlsMode::VerifyFull) {
+            let scheme = if profile.tls_mode.requires_tls() {
                 "https"
             } else {
                 "http"
@@ -61,6 +60,10 @@ impl ClickHouseSession {
             format!("{scheme}://{}:{}", profile.host, profile.effective_port())
         };
 
+        anyhow::ensure!(
+            !profile.tls_mode.requires_tls() || url.starts_with("https://"),
+            "This ClickHouse profile requires an https:// URL"
+        );
         let mut client = Client::default()
             .with_url(url)
             .with_setting("max_execution_time", query_timeout.as_secs().to_string());
@@ -271,21 +274,30 @@ impl DatabaseSession for ClickHouseSession {
                 continue;
             }
 
-            let mut reader = client
-                .query(trimmed)
-                .fetch_bytes("JSONCompact")?;
-            let mut buf = Vec::new();
-            tokio::time::timeout(self.query_timeout, reader.read_to_end(&mut buf))
-                .await
-                .context("ClickHouse response body read timed out")??;
-
+            // Consume complete HTTP chunks. An AsyncRead adapter may return
+            // Pending between the JSON header and data in a single read.
+            let mut reader = client.query(trimmed).fetch_bytes("JSONCompact")?;
+            let buf = tokio::time::timeout(self.query_timeout, async {
+                let mut buf = Vec::new();
+                while let Some(chunk) = reader.next().await? {
+                    anyhow::ensure!(
+                        chunk.len() <= database_domain::PREVIEW_BYTES - buf.len(),
+                        "ClickHouse response exceeds 4 MiB. Use LIMIT or select fewer columns."
+                    );
+                    buf.extend_from_slice(&chunk);
+                }
+                anyhow::Ok(buf)
+            })
+            .await
+            .context("ClickHouse response body read timed out")??;
             let parsed: serde_json::Value =
                 serde_json::from_slice(&buf).context("Failed parsing ClickHouse JSONCompact response")?;
 
+            drop(buf);
             let meta = parsed
                 .get("meta")
                 .and_then(|v| v.as_array())
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default();
             let columns: Vec<ColumnMeta> = meta
                 .iter()
@@ -300,11 +312,12 @@ impl DatabaseSession for ClickHouseSession {
             let data = parsed
                 .get("data")
                 .and_then(|v| v.as_array())
-                .cloned()
+                .map(Vec::as_slice)
                 .unwrap_or_default();
             let has_more = data.len() > max_rows;
+            let mut budget = database_domain::PreviewBudget::default();
             let mut grid = GridData::with_capacity(columns.len(), data.len().min(max_rows));
-            for row_val in data.into_iter().take(max_rows) {
+            for row_val in data.iter().take(max_rows) {
                 if let Some(arr) = row_val.as_array() {
                     let vals = arr
                         .iter()
@@ -317,7 +330,9 @@ impl DatabaseSession for ClickHouseSession {
                             json_to_value_typed(v, ty)
                         })
                         .collect();
-                    grid.push_row(vals);
+                    if !budget.push(&mut grid, vals) {
+                        break;
+                    }
                 }
             }
 
@@ -328,9 +343,9 @@ impl DatabaseSession for ClickHouseSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: None,
                 page_offset: 0,
-                has_more,
+                has_more: has_more && !budget.full(),
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             });
@@ -481,5 +496,19 @@ fn json_to_value_typed(v: &serde_json::Value, ch_type: &str) -> Value {
             ))
         }
         other => Value::Json(std::sync::Arc::from(other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn strict_transport_rejects_http_before_connecting() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::ClickHouse);
+        profile.tls_mode = database_domain::TlsMode::Require;
+        profile.uri = Some("http://127.0.0.1:1".into());
+        let err = ClickHouseSession::connect(&profile).await.err().expect("HTTP rejected");
+        assert!(err.to_string().contains("requires"));
     }
 }

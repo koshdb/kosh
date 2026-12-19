@@ -1,13 +1,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 use uuid::Uuid;
 use database_domain::{
     CatalogSnapshot, ConnectionProfile, EngineKind, TableRef,
 };
-use database_drivers::extract_first_statement;
-use extension_runtime::ExtensionHost;
+
 
 use crate::theme_and_preferences_bridge::{
     ResolvedKoshTheme,
@@ -50,6 +48,7 @@ where
 
 pub(super) fn starter_tab_for_engine(engine: &EngineKind) -> (&'static str, &'static str) {
     match engine {
+        EngineKind::MySql | EngineKind::MariaDb => ("Query.sql", "SELECT 1;"),
         EngineKind::MongoDb => (
             "Playground.json",
             "// Press Cmd/Ctrl+Enter to run a MongoDB JSON command\n{\n  \"listCollections\": 1\n}",
@@ -62,6 +61,27 @@ pub(super) fn starter_tab_for_engine(engine: &EngineKind) -> (&'static str, &'st
     }
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    let file = std::fs::File::open(path).ok()?;
+    serde_json::from_reader(std::io::BufReader::new(file)).ok()
+}
+
+// Keep the last readable snapshot if encoding or a write fails. A temporary
+// file in the same directory allows atomic replacement on all desktop targets.
+fn store_json<T: serde::Serialize + ?Sized>(path: &std::path::Path, value: &T) -> std::io::Result<()> {
+    use std::io::{BufWriter, Write};
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut writer = BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer(&mut writer, value)?;
+        writer.flush()?;
+    }
+    tmp.persist(path)?;
+    Ok(())
+}
+
 pub(super) fn catalog_cache_dir(config_dir: &std::path::Path) -> PathBuf {
     config_dir.join("catalog_cache")
 }
@@ -72,16 +92,12 @@ pub(super) fn migrate_legacy_catalog_cache_if_present(config_dir: &std::path::Pa
         return;
     }
     let dir = catalog_cache_dir(config_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(raw) = std::fs::read_to_string(&legacy)
-        && let Ok(map) = serde_json::from_str::<HashMap<Uuid, CatalogSnapshot>>(&raw)
-    {
+    if let Some(map) = read_json::<HashMap<Uuid, CatalogSnapshot>>(&legacy) {
         for (id, cat) in map {
             let p = dir.join(format!("{id}.json"));
-            if !p.exists()
-                && let Ok(json) = serde_json::to_string(&cat)
-            {
-                let _ = std::fs::write(p, json);
+            if !p.exists() && store_json(&p, &cat).is_err() {
+                // Retry missing entries at the next load.
+                return;
             }
         }
         let _ = std::fs::remove_file(&legacy);
@@ -94,9 +110,7 @@ pub(super) fn load_single_cached_catalog(
 ) -> Option<Arc<CatalogSnapshot>> {
     migrate_legacy_catalog_cache_if_present(config_dir);
     let path = catalog_cache_dir(config_dir).join(format!("{cid}.json"));
-    let raw = std::fs::read_to_string(path).ok()?;
-    let cat: CatalogSnapshot = serde_json::from_str(&raw).ok()?;
-    Some(Arc::new(cat))
+    read_json(&path).map(Arc::new)
 }
 
 pub(super) fn load_initial_cached_catalogs(
@@ -117,11 +131,9 @@ pub(super) fn save_single_cached_catalog(
     cid: Uuid,
     cat: &CatalogSnapshot,
 ) {
-    let dir = catalog_cache_dir(config_dir);
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{cid}.json"));
-    if let Ok(json) = serde_json::to_string(cat) {
-        let _ = std::fs::write(path, json);
+    let path = catalog_cache_dir(config_dir).join(format!("{cid}.json"));
+    if let Err(error) = store_json(&path, cat) {
+        tracing::warn!("Could not save the catalog cache: {error}");
     }
 }
 
@@ -154,85 +166,15 @@ pub(super) fn open_path_in_os(path: &std::path::Path) {
     let _ = std::process::Command::new("explorer").arg(path).spawn();
 }
 
-pub(super) async fn install_github_extension_archive(
-    source: &str,
-    host: &ExtensionHost,
-) -> anyhow::Result<extension_runtime::ExtensionManifest> {
-    let trimmed = source.trim().trim_end_matches('/');
-    let repo_path = trimmed
-        .strip_prefix("https://github.com/")
-        .or_else(|| trimmed.strip_prefix("http://github.com/"))
-        .or_else(|| trimmed.strip_prefix("github.com/"))
-        .unwrap_or(trimmed);
-    let mut segs = repo_path.split('/').filter(|s| !s.is_empty());
-    let (Some(owner), Some(repo)) = (segs.next(), segs.next()) else {
-        anyhow::bail!("Enter a valid folder path or GitHub repo URL (https://github.com/owner/repo).");
-    };
-    let repo = repo.trim_end_matches(".git");
-    let client = reqwest::Client::builder()
-        .user_agent("Kosh-Extension-Installer")
-        .timeout(Duration::from_secs(30))
-        .build()?;
+pub(super) const PROFILE_LOAD_ERROR: &str =
+    "Saved connections could not be read. Check connections.json, credentials.vault and vault.key, then restart.";
 
-    let mut archive_bytes = None;
-    for branch in ["main", "master"] {
-        let url = format!("https://codeload.github.com/{owner}/{repo}/tar.gz/refs/heads/{branch}");
-        if let Ok(resp) = client.get(&url).send().await
-            && resp.status().is_success()
-            && let Ok(bytes) = resp.bytes().await
-        {
-            archive_bytes = Some(bytes);
-            break;
-        }
-    }
-    let bytes = archive_bytes.ok_or_else(|| {
-        anyhow::anyhow!("Could not download GitHub extension archive from '{owner}/{repo}'.")
-    })?;
-
-    let tmp_dir = std::env::temp_dir().join(format!("kosh-ext-{}", Uuid::new_v4()));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir)?;
-
-    let gz = flate2::read::GzDecoder::new(bytes.as_ref());
-    let mut ar = tar::Archive::new(gz);
-    ar.unpack(&tmp_dir)?;
-
-    let ext_root = find_extension_manifest_root(&tmp_dir, 2).ok_or_else(|| {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
-        anyhow::anyhow!("Downloaded repository does not contain an extension.toml manifest.")
-    })?;
-    let res = host.install_extension_from_folder(&ext_root);
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    res
-}
-
-pub(super) fn find_extension_manifest_root(dir: &std::path::Path, depth: usize) -> Option<PathBuf> {
-    if dir.join("extension.toml").exists() {
-        return Some(dir.to_path_buf());
-    }
-    if depth == 0 {
-        return None;
-    }
-    let entries = std::fs::read_dir(dir).ok()?;
-    for ent in entries.flatten() {
-        let p = ent.path();
-        if p.is_dir()
-            && let Some(found) = find_extension_manifest_root(&p, depth - 1)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
-
-pub(super) fn load_saved_profiles(config_dir: &std::path::Path) -> Vec<ConnectionProfile> {
-    crate::encrypted_credential_vault::CredentialVault::load_profiles(config_dir)
-}
-
-pub(super) fn save_profiles(config_dir: &std::path::Path, profiles: &[ConnectionProfile]) {
-    if let Err(err) = crate::encrypted_credential_vault::CredentialVault::save_profiles(config_dir, profiles) {
-        tracing::error!("Failed saving connections safely: {err:#}");
-    }
+pub(super) fn save_profiles(config_dir: &std::path::Path, profiles: &[ConnectionProfile]) -> Result<(), String> {
+    crate::encrypted_credential_vault::CredentialVault::save_profiles(config_dir, profiles)
+        .map_err(|err| {
+            tracing::error!("Failed saving connections: {err:#}");
+            "Connection changes were not saved. Check vault access and available disk space.".into()
+        })
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -261,15 +203,22 @@ pub(crate) struct PersistedConsoleTab {
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
-pub(crate) struct PersistedConsoleSession {
-    pub(crate) tabs: Vec<PersistedConsoleTab>,
+pub(crate) struct PersistedConsoleSession<T = Vec<PersistedConsoleTab>> {
+    pub(crate) tabs: T,
     pub(crate) active_idx: usize,
 }
 
-pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<PersistedConsoleSession> {
+// Decode each tab as it arrives. Clean tabs discard their duplicate SQL
+// before the next tab is allocated, even for old session files.
+impl<'de> serde::Deserialize<'de> for QueryTab {
+    fn deserialize<D: serde::Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        PersistedConsoleTab::deserialize(reader).map(Self::restore)
+    }
+}
+
+pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<PersistedConsoleSession<Vec<QueryTab>>> {
     let path = config_dir.join("console_tabs.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    let session: PersistedConsoleSession = serde_json::from_str(&raw).ok()?;
+    let session: PersistedConsoleSession<Vec<QueryTab>> = read_json(&path)?;
     if session.tabs.is_empty() {
         None
     } else {
@@ -277,222 +226,175 @@ pub(super) fn load_console_session(config_dir: &std::path::Path) -> Option<Persi
     }
 }
 
+// Clone the lazy iterator, so only one tab's editor buffer is copied at a time.
+struct ConsoleTabs<I>(I);
+
+impl<I: Iterator<Item = PersistedConsoleTab> + Clone> serde::Serialize for ConsoleTabs<I> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
+}
+
 pub(super) fn save_console_session(
     config_dir: &std::path::Path,
-    session: &PersistedConsoleSession,
+    tabs: impl Iterator<Item = PersistedConsoleTab> + Clone,
+    active_idx: usize,
 ) {
-    let _ = std::fs::create_dir_all(config_dir);
-    let path = config_dir.join("console_tabs.json");
-    let tmp = config_dir.join("console_tabs.json.tmp");
-    if let Ok(json) = serde_json::to_string_pretty(session)
-        && std::fs::write(&tmp, json).is_ok()
-    {
-        let _ = std::fs::rename(tmp, path);
+    let session = PersistedConsoleSession { tabs: ConsoleTabs(tabs), active_idx };
+    if let Err(error) = store_json(&config_dir.join("console_tabs.json"), &session) {
+        tracing::warn!("Could not save open SQL tabs: {error}");
+    }
+}
+
+struct HistoryLimit(usize);
+
+impl<'de> serde::de::Visitor<'de> for HistoryLimit {
+    type Value = Vec<HistoryEntry>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a list of query history records")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        while entries.len() < self.0 {
+            let Some(entry) = seq.next_element()? else { return Ok(entries) };
+            entries.push(entry);
+        }
+        // Validate the remaining JSON without retaining older SQL and errors.
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+        Ok(entries)
     }
 }
 
 pub(super) fn load_history(config_dir: &std::path::Path, max_entries: usize) -> Vec<HistoryEntry> {
-    let limit = max_entries.clamp(1, 5000);
-    let path = config_dir.join("history.json");
-    if let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(mut list) = serde_json::from_str::<Vec<HistoryEntry>>(&raw)
-    {
-        list.truncate(limit);
-        return list;
+    use serde::Deserializer as _;
+    let Ok(file) = std::fs::File::open(config_dir.join("history.json")) else {
+        return Vec::new();
+    };
+    let mut stream = serde_json::Deserializer::from_reader(std::io::BufReader::new(file));
+    let limit = HistoryLimit(max_entries.clamp(1, 5000));
+    match stream.deserialize_seq(limit) {
+        Ok(entries) if stream.end().is_ok() => entries,
+        _ => Vec::new(),
     }
-    Vec::new()
 }
 
 pub(super) fn save_history(config_dir: &std::path::Path, history: &[HistoryEntry], max_entries: usize) {
     let limit = max_entries.clamp(1, 5000);
-    let _ = std::fs::create_dir_all(config_dir);
-    let path = config_dir.join("history.json");
     let slice = &history[..history.len().min(limit)];
-    if let Ok(json) = serde_json::to_string_pretty(slice) {
-        let _ = std::fs::write(path, json);
+    if let Err(error) = store_json(&config_dir.join("history.json"), slice) {
+        tracing::warn!("Could not save query history: {error}");
     }
 }
 
-/// Best-effort single-table inference for `SELECT ... FROM [schema.]table` queries so
-/// console results unlock inline editing and SQL Diff generation while rejecting JOINs/UNIONs/GROUP BY.
-pub(super) fn infer_single_source_table(sql: &str) -> Option<TableRef> {
-    let stmt = extract_first_statement(sql);
-    let trimmed = stmt.trim();
-    if trimmed.is_empty() {
+/// Only direct columns of a single base table can be mapped to editable cells.
+/// A result label alone cannot tell us whether an expression renamed a key.
+pub(super) fn infer_single_source_table(engine: &EngineKind, sql: &str) -> Option<TableRef> {
+    use sqlparser::ast::{
+        Expr, GroupByExpr, Ident, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, Statement,
+        TableFactor, WildcardAdditionalOptions,
+    };
+    use sqlparser::dialect::{
+        ClickHouseDialect, Dialect, DuckDbDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
+        SQLiteDialect,
+    };
+    use sqlparser::parser::Parser;
+
+    // Parsing is optional for editing. Large scripts can still run normally.
+    if sql.len() > 32 * 1024 {
         return None;
     }
-
-    #[derive(Clone, Debug)]
-    enum Tok {
-        Word(String),
-        Quoted(String),
-        Dot,
-        Comma,
-        LParen,
-        RParen,
-        Other,
-    }
-
-    let chars: Vec<char> = trimmed.chars().collect();
-    let mut i = 0usize;
-    let mut toks = Vec::new();
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if ch == '\'' {
-            i += 1;
-            let mut s = String::new();
-            while i < chars.len() {
-                if chars[i] == '\'' {
-                    if i + 1 < chars.len() && chars[i + 1] == '\'' {
-                        s.push('\'');
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                s.push(chars[i]);
-                i += 1;
-            }
-            toks.push(Tok::Quoted(s));
-            continue;
-        }
-        if ch == '"' || ch == '`' {
-            let q = ch;
-            i += 1;
-            let mut s = String::new();
-            while i < chars.len() {
-                if chars[i] == q {
-                    if i + 1 < chars.len() && chars[i + 1] == q {
-                        s.push(q);
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                s.push(chars[i]);
-                i += 1;
-            }
-            toks.push(Tok::Quoted(s));
-            continue;
-        }
-        if ch == '[' {
-            i += 1;
-            let mut s = String::new();
-            while i < chars.len() && chars[i] != ']' {
-                s.push(chars[i]);
-                i += 1;
-            }
-            if i < chars.len() && chars[i] == ']' {
-                i += 1;
-            }
-            toks.push(Tok::Quoted(s));
-            continue;
-        }
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
-            let start = i;
-            i += 1;
-            while i < chars.len()
-                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '$')
-            {
-                i += 1;
-            }
-            toks.push(Tok::Word(chars[start..i].iter().collect()));
-            continue;
-        }
-        match ch {
-            '.' => toks.push(Tok::Dot),
-            ',' => toks.push(Tok::Comma),
-            '(' => toks.push(Tok::LParen),
-            ')' => toks.push(Tok::RParen),
-            _ => toks.push(Tok::Other),
-        }
-        i += 1;
-    }
-
-    match toks.first()? {
-        Tok::Word(w) if w.eq_ignore_ascii_case("SELECT") => {}
-        _ => return None,
-    }
-
-    let mut depth = 0usize;
-    let mut from_pos = None;
-    for (idx, tok) in toks.iter().enumerate() {
-        match tok {
-            Tok::LParen => depth += 1,
-            Tok::RParen => depth = depth.saturating_sub(1),
-            Tok::Word(w) if depth == 0 => {
-                if w.eq_ignore_ascii_case("UNION")
-                    || w.eq_ignore_ascii_case("INTERSECT")
-                    || w.eq_ignore_ascii_case("EXCEPT")
-                    || w.eq_ignore_ascii_case("JOIN")
-                    || w.eq_ignore_ascii_case("GROUP")
-                {
-                    return None;
-                }
-                if w.eq_ignore_ascii_case("FROM") && from_pos.is_none() {
-                    from_pos = Some(idx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut cur = from_pos? + 1;
-    let first_id = match toks.get(cur)? {
-        Tok::Word(w) | Tok::Quoted(w) => w.clone(),
+    let dialect: &dyn Dialect = match engine {
+        EngineKind::PostgreSql => &PostgreSqlDialect {},
+        EngineKind::MySql | EngineKind::MariaDb => &MySqlDialect {},
+        EngineKind::Sqlite | EngineKind::LibSql => &SQLiteDialect {},
+        EngineKind::DuckDb => &DuckDbDialect {},
+        EngineKind::ClickHouse => &ClickHouseDialect {},
+        EngineKind::SqlServer => &MsSqlDialect {},
         _ => return None,
     };
-    cur += 1;
-
-    let (schema, name) = if matches!(toks.get(cur), Some(Tok::Dot)) {
-        cur += 1;
-        let second_id = match toks.get(cur)? {
-            Tok::Word(w) | Tok::Quoted(w) => w.clone(),
+    let statements = Parser::parse_sql(dialect, sql).ok()?;
+    let [Statement::Query(query)] = statements.as_slice() else { return None };
+    let SetExpr::Select(select) = query.body.as_ref() else { return None };
+    let [source] = select.from.as_slice() else { return None };
+    if query.with.is_some() || !query.pipe_operators.is_empty() || !source.joins.is_empty()
+        || select.distinct.is_some() || select.into.is_some() || select.exclude.is_some()
+        || select.having.is_some() || !select.lateral_views.is_empty()
+        || !matches!(&select.group_by, GroupByExpr::Expressions(items, _) if items.is_empty())
+    {
+        return None;
+    }
+    let TableFactor::Table {
+        name, alias, args: None, version: None, json_path: None, inheritance: None, ..
+    } = &source.relation else { return None };
+    if alias.as_ref().is_some_and(|a| !a.columns.is_empty()) {
+        return None;
+    }
+    let plain_star = |opts: &WildcardAdditionalOptions| {
+        opts.opt_ilike.is_none() && opts.opt_exclude.is_none() && opts.opt_except.is_none()
+            && opts.opt_replace.is_none() && opts.opt_rename.is_none() && opts.opt_alias.is_none()
+    };
+    for item in &select.projection {
+        match item {
+            SelectItem::UnnamedExpr(Expr::Identifier(_) | Expr::CompoundIdentifier(_)) => {}
+            SelectItem::Wildcard(opts)
+            | SelectItem::QualifiedWildcard(SelectItemQualifiedWildcardKind::ObjectName(_), opts)
+                if plain_star(opts) => {}
             _ => return None,
-        };
-        cur += 1;
-        (Some(first_id), second_id)
-    } else {
-        (None, first_id)
-    };
-
-    // Reject comma joins (`FROM a, b` or `FROM a AS x, b AS y`)
-    let mut scan = cur;
-    if let Some(Tok::Word(w)) = toks.get(scan) {
-        if w.eq_ignore_ascii_case("AS") {
-            scan += 2;
-        } else if !matches!(
-            w.to_ascii_uppercase().as_str(),
-            "WHERE"
-                | "ORDER"
-                | "LIMIT"
-                | "OFFSET"
-                | "HAVING"
-                | "FETCH"
-                | "FOR"
-                | "WINDOW"
-                | "INNER"
-                | "LEFT"
-                | "RIGHT"
-                | "FULL"
-                | "CROSS"
-                | "NATURAL"
-                | "ON"
-        ) {
-            scan += 1;
         }
     }
-    if matches!(toks.get(scan), Some(Tok::Comma)) {
-        return None;
+    let identifier = |id: &Ident| {
+        if matches!(engine, EngineKind::PostgreSql) && id.quote_style.is_none() {
+            id.value.to_ascii_lowercase()
+        } else {
+            id.value.clone()
+        }
+    };
+    match name.0.as_slice() {
+        [table] => Some(TableRef::new(None, identifier(table.as_ident()?))),
+        [schema, table] => Some(TableRef::new(
+            Some(identifier(schema.as_ident()?)), identifier(table.as_ident()?),
+        )),
+        _ => None,
     }
+}
 
-    Some(TableRef::new(schema, name))
+/// A partial composite key can identify many rows. Only install key metadata
+/// once each component is present exactly once and the schema is unambiguous.
+pub(super) fn bind_grid_keys(
+    catalog: &CatalogSnapshot,
+    source: &TableRef,
+    columns: &mut [database_domain::ColumnMeta],
+) -> bool {
+    let mut candidates = catalog.databases.iter().flat_map(|db| &db.schemas)
+        .filter(|schema| source.schema.as_deref().is_none_or(|s| schema.name.eq_ignore_ascii_case(s)))
+        .flat_map(|schema| &schema.tables)
+        .filter(|table| table.name.eq_ignore_ascii_case(&source.name));
+    let Some(table) = candidates.next() else { return false };
+    if candidates.next().is_some() || table.kind != database_domain::TableKind::Table {
+        return false;
+    }
+    let mut labels = std::collections::HashSet::with_capacity(columns.len());
+    if columns.iter().any(|column| !labels.insert(column.name.as_str())) {
+        return false;
+    }
+    let mut keys = std::collections::HashSet::new();
+    for field in &table.columns {
+        if field.is_primary_key {
+            if !labels.contains(field.name.as_str()) {
+                return false;
+            }
+            keys.insert(field.name.as_str());
+        }
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    for column in columns {
+        column.is_primary_key = keys.contains(column.name.as_str());
+    }
+    true
 }
 
 pub(super) fn diagnostic_sql_for(
@@ -800,40 +702,7 @@ pub(super) fn hsla_to_hex(col: gpui::Hsla) -> String {
 }
 
 #[cfg(target_os = "macos")]
-#[repr(C)]
-struct MachTaskVmInfo {
-    virtual_size: u64,
-    region_count: i32,
-    page_size: i32,
-    resident_size: u64,
-    resident_size_peak: u64,
-    device: u64,
-    device_peak: u64,
-    internal: u64,
-    internal_peak: u64,
-    external: u64,
-    external_peak: u64,
-    reusable: u64,
-    reusable_peak: u64,
-    purgeable_volatile_pmap: u64,
-    purgeable_volatile_resident: u64,
-    purgeable_volatile_virtual: u64,
-    compressed: u64,
-    compressed_peak: u64,
-    compressed_lifetime: u64,
-    phys_footprint: u64,
-    _tail: [u64; 32],
-}
-
-#[cfg(target_os = "macos")]
 unsafe extern "C" {
-    fn mach_task_self() -> u32;
-    fn task_info(
-        target_task: u32,
-        flavor: i32,
-        task_info_out: *mut i32,
-        task_info_out_cnt: *mut u32,
-    ) -> i32;
     fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
 }
 
@@ -850,82 +719,6 @@ pub(super) fn trim_allocator_caches() {
             fn malloc_trim(pad: usize) -> i32;
         }
         let _ = malloc_trim(0);
-    }
-}
-
-/// Zero-allocation OS memory footprint in MiB (`phys_footprint` on macOS, `VmRSS` on Linux,
-/// working set on Windows) without pulling in system-wide process enumeration.
-pub(super) fn read_process_rss_mb() -> f64 {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        const TASK_VM_INFO: i32 = 22;
-        let mut info: MachTaskVmInfo = std::mem::zeroed();
-        let mut count = (std::mem::size_of::<MachTaskVmInfo>() / std::mem::size_of::<i32>()) as u32;
-        let rc = task_info(
-            mach_task_self(),
-            TASK_VM_INFO,
-            (&mut info as *mut MachTaskVmInfo).cast::<i32>(),
-            &mut count,
-        );
-        if rc == 0 {
-            let bytes = if info.phys_footprint > 0 {
-                info.phys_footprint
-            } else {
-                info.resident_size
-            };
-            return bytes as f64 / (1024.0 * 1024.0);
-        }
-        0.0
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm")
-            && let Some(rss_pages) = statm
-                .split_whitespace()
-                .nth(1)
-                .and_then(|s| s.parse::<u64>().ok())
-        {
-            return (rss_pages * 4096) as f64 / (1024.0 * 1024.0);
-        }
-        0.0
-    }
-    #[cfg(target_os = "windows")]
-    {
-        #[repr(C)]
-        #[allow(dead_code)]
-        struct ProcessMemoryCounters {
-            cb: u32,
-            page_fault_count: u32,
-            peak_working_set_size: usize,
-            working_set_size: usize,
-            quota_peak_paged_pool_usage: usize,
-            quota_paged_pool_usage: usize,
-            quota_peak_non_paged_pool_usage: usize,
-            quota_non_paged_pool_usage: usize,
-            pagefile_usage: usize,
-            peak_pagefile_usage: usize,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetCurrentProcess() -> isize;
-            fn K32GetProcessMemoryInfo(
-                process: isize,
-                ppsmemcounters: *mut ProcessMemoryCounters,
-                cb: u32,
-            ) -> i32;
-        }
-        unsafe {
-            let mut counters: ProcessMemoryCounters = std::mem::zeroed();
-            counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
-            if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0 {
-                return counters.working_set_size as f64 / (1024.0 * 1024.0);
-            }
-        }
-        0.0
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        0.0
     }
 }
 
@@ -946,27 +739,159 @@ mod tests {
     #[test]
     fn infer_single_source_table_handles_plain_qualified_and_joins() {
         assert_eq!(
-            infer_single_source_table("SELECT * FROM shifts;"),
+            infer_single_source_table(&EngineKind::PostgreSql, "SELECT * FROM shifts;"),
             Some(TableRef::new(None, "shifts"))
         );
         assert_eq!(
-            infer_single_source_table(
+            infer_single_source_table(&EngineKind::PostgreSql,
                 "-- active users\nSELECT id, name FROM \"public\".\"users\" u WHERE u.active = 1 ORDER BY id DESC;",
             ),
             Some(TableRef::new(Some("public".to_string()), "users"))
         );
         assert_eq!(
-            infer_single_source_table("SELECT * FROM users u JOIN orders o ON u.id = o.user_id"),
+            infer_single_source_table(&EngineKind::PostgreSql, "SELECT * FROM users u JOIN orders o ON u.id = o.user_id"),
             None
         );
         assert_eq!(
-            infer_single_source_table("SELECT * FROM users, orders"),
+            infer_single_source_table(&EngineKind::PostgreSql, "SELECT * FROM users, orders"),
             None
         );
         assert_eq!(
-            infer_single_source_table("SELECT COUNT(*) FROM orders GROUP BY status"),
+            infer_single_source_table(&EngineKind::PostgreSql, "SELECT COUNT(*) FROM orders GROUP BY status"),
             None
         );
+    }
+
+    #[test]
+    fn ambiguous_or_derived_columns_are_not_editable() {
+        for sql in [
+            "SELECT user_id AS id, name FROM orders",
+            "SELECT 42 id, name FROM orders",
+            "SELECT id + 1, name FROM orders",
+            "SELECT DISTINCT id FROM orders",
+            "SELECT * FROM orders; SELECT * FROM customers",
+            "SELECT id FROM (SELECT * FROM orders) t",
+            "SELECT * FROM customers AS t(id, name)",
+            "SELECT * FROM orders UNION ALL SELECT * FROM customers",
+            "SELECT * FROM generate_series(1, 3)",
+        ] {
+            assert!(infer_single_source_table(&EngineKind::PostgreSql, sql).is_none(), "{sql}");
+        }
+        assert_eq!(
+            infer_single_source_table(&EngineKind::MySql, "SELECT t.* FROM `shop`.`items` t"),
+            Some(TableRef::new(Some("shop".into()), "items")),
+        );
+    }
+
+    #[test]
+    fn composite_keys_require_all_components_and_a_single_table() {
+        use database_domain::{ColumnInfo, ColumnMeta, DatabaseInfo, SchemaInfo, TableInfo, TableKind};
+        let field = |name: &str| ColumnInfo {
+            name: name.into(), data_type: "int".into(), nullable: false, default_value: None,
+            is_primary_key: true, is_unique: false, auto_increment: false, comment: None,
+        };
+        let schema = |name: &str| SchemaInfo {
+            name: name.into(),
+            tables: vec![TableInfo {
+                name: "orders".into(), schema: Some(name.into()), kind: TableKind::Table,
+                row_count_estimate: None, columns: vec![field("tenant"), field("id")],
+                indexes: vec![], foreign_keys: vec![], triggers: vec![], ddl: None,
+            }],
+            ..Default::default()
+        };
+        let catalog = CatalogSnapshot {
+            databases: vec![DatabaseInfo {
+                schemas: vec![schema("shop"), schema("archive")], ..Default::default()
+            }], ..Default::default()
+        };
+        let table = TableRef::new(Some("shop".into()), "orders");
+        let id = ColumnMeta::simple("id", "int");
+        let tenant = ColumnMeta::simple("tenant", "int");
+        let mut partial = vec![id.clone()];
+        assert!(!bind_grid_keys(&catalog, &table, &mut partial));
+        assert!(!partial[0].is_primary_key);
+        let mut duplicate = vec![tenant.clone(), id.clone(), id.clone()];
+        assert!(!bind_grid_keys(&catalog, &table, &mut duplicate));
+        let mut full = vec![id, tenant];
+        assert!(!bind_grid_keys(&catalog, &TableRef::new(None, "orders"), &mut full));
+        assert!(bind_grid_keys(&catalog, &table, &mut full));
+        assert!(full.iter().all(|c| c.is_primary_key));
+    }
+
+    #[test]
+    fn interrupted_snapshot_write_preserves_previous_file() {
+        struct Interrupted;
+        impl serde::Serialize for Interrupted {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("interrupted"))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("data.json");
+        store_json(&path, "saved").unwrap();
+        assert!(store_json(&path, &Interrupted).is_err());
+        assert_eq!(read_json::<String>(&path).as_deref(), Some("saved"));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn console_snapshot_streams_unsaved_text_and_active_index() {
+        let root = tempfile::tempdir().unwrap();
+        let tabs = (0..12).map(|i| PersistedConsoleTab {
+            id: Uuid::new_v4(),
+            title: format!("SQL {i}"),
+            connection_id: None,
+            database_name: None,
+            table_context: None,
+            active_table_where: None,
+            engine: EngineKind::Sqlite,
+            file_path: None,
+            saved_query_id: None,
+            sql: format!("SELECT '雪', {i};\n"),
+            saved_snapshot: "SELECT 1;".into(),
+            minimized: i % 2 == 0,
+        });
+        save_console_session(root.path(), tabs, 9);
+        let restored = load_console_session(root.path()).unwrap();
+        assert_eq!(restored.active_idx, 9);
+        assert_eq!(restored.tabs.len(), 12);
+        assert_eq!(restored.tabs[11].lazy_sql.as_ref().map(|sql| sql.text()).as_deref(), Some("SELECT '雪', 11;\n"));
+        assert_eq!(restored.tabs[11].saved_snapshot.text(), "SELECT 1;");
+        assert!(restored.tabs[0].minimized);
+        let serialized: PersistedConsoleSession = read_json(&root.path().join("console_tabs.json")).unwrap();
+        let mut sample = serialized.tabs.into_iter().next().unwrap();
+        sample.sql.clone_from(&sample.saved_snapshot);
+        let clean = QueryTab::restore(sample.clone());
+        assert!(!clean.dirty && clean.lazy_sql.is_none());
+        assert_eq!(clean.saved_snapshot.text(), "SELECT 1;");
+        sample.sql.clear();
+        let draft = QueryTab::restore(sample);
+        assert!(draft.dirty);
+        assert_eq!(draft.lazy_sql.as_ref().map(|sql| sql.text()).as_deref(), Some(""));
+        assert_eq!(draft.saved_snapshot.text(), "SELECT 1;");
+    }
+
+    #[test]
+    fn large_inactive_tab_restores_the_draft_and_saved_copy_separately() {
+        let home = tempfile::tempdir().unwrap();
+        let sql = "SELECT 'draft 雪';\n".repeat(18_000);
+        let saved = "SELECT 'previous';\n".repeat(18_000);
+        let tab: PersistedConsoleTab = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "title": "Large.sql",
+            "engine": {"kind":"Sqlite"},
+            "sql": sql,
+            "saved_snapshot": saved,
+        })).unwrap();
+        save_console_session(home.path(), std::iter::once(tab), 0);
+        let mut session = load_console_session(home.path()).unwrap();
+        let restored = &mut session.tabs[0];
+        assert!(restored.dirty && restored.editor.is_none());
+        assert_eq!(restored.lazy_sql.as_ref().unwrap().text(), sql);
+        assert_eq!(restored.saved_snapshot.text(), saved);
+        restored.saved_snapshot.expand();
+        assert_eq!(restored.saved_snapshot.text(), saved);
+        assert_eq!(restored.lazy_sql.as_ref().unwrap().text(), sql);
     }
 
     #[test]
@@ -996,6 +921,9 @@ mod tests {
         assert_eq!(loaded[0].connection_name.as_deref(), Some("Local DB"));
         assert_eq!(loaded[0].database_name.as_deref(), Some("main"));
         assert_eq!(loaded[2].sql, "SELECT 2;");
+        assert_eq!(load_history(&dir, 1).len(), 1);
+        save_history(&dir, &entries[..1], 3);
+        assert_eq!(load_history(&dir, 3).len(), 1);
 
         let legacy_json = r#"[{"timestamp":"09:00:00","engine":"PG","sql_preview":"SELECT 1","duration_ms":2.0,"rows":1,"ok":true,"error":null}]"#;
         let parsed_legacy: Vec<HistoryEntry> =

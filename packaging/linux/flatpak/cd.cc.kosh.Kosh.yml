@@ -23,7 +23,7 @@ modules:
         CARGO_HOME: /run/build/kosh/cargo
         LIBCLANG_PATH: /usr/lib/sdk/llvm21/lib
     build-commands:
-      - cargo build --release --locked --offline -p desktop-application
+      - cargo build --release --locked --offline -p desktop-application --features bundled
       - install -Dm755 target/release/kosh /app/bin/kosh
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.desktop /app/share/applications/cd.cc.kosh.Kosh.desktop
       - install -Dm644 packaging/linux/cd.cc.kosh.Kosh.metainfo.xml /app/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml
@@ -32,6 +32,6 @@ modules:
     sources:
       - type: git
         url: https://github.com/koshdb/kosh.git
-        tag: v0.5.4
-        commit: '07fd2aebf72d9d4446a4205d48ca92100eaebe92'
+        tag: v0.5.7
+        commit: '0236f2664bedf61a6a82c44ca461a18b5b3fb112'
       - cargo-sources.json

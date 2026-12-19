@@ -2,6 +2,7 @@ mod client;
 mod clipboard;
 mod display;
 mod event;
+mod software;
 mod window;
 mod xim_handler;
 

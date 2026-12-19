@@ -1,18 +1,19 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use compact_str::ToCompactString;
 use parking_lot::Mutex;
-use rusqlite::{Connection, types::ValueRef};
+use rusqlite::Connection;
 use std::sync::Arc;
 use std::time::Instant;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    ForeignKeyInfo, GridData, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
-    TableKind, TableRef, TriggerInfo, Value,
+    ForeignKeyInfo, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
+    TableKind, TableRef, TriggerInfo,
 };
 
 use crate::session_manager::{DatabaseSession, ObjectKind};
 use crate::sample_playground_datasets::SAMPLE_SQLITE_SEED_SQL;
+
+mod preview;
 
 pub struct SqliteSession {
     conn: Arc<Mutex<Connection>>,
@@ -107,6 +108,14 @@ impl DatabaseSession for SqliteSession {
                 .filter_map(|r| r.ok())
                 .collect();
 
+            // Reuse existing planner statistics if available. Never scan a table
+            // or run ANALYZE just to populate the explorer.
+            let mut estimates = std::collections::HashMap::new();
+            if let Ok(mut stats) = guard.prepare(
+                "SELECT tbl, MAX(CAST(stat AS INTEGER)) FROM main.sqlite_stat1 GROUP BY tbl"
+            ) && let Ok(entries) = stats.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))) {
+                estimates.extend(entries.flatten());
+            }
             for (name, kind_str, ddl) in objects {
                 let mut columns = Vec::new();
                 let pragma_cols = format!("PRAGMA table_info(\"{}\")", name.replace('"', "\"\""));
@@ -211,18 +220,7 @@ impl DatabaseSession for SqliteSession {
                     triggers.extend(iter.filter_map(|r| r.ok()));
                 }
 
-                let row_count_estimate: Option<u64> = if kind_str == "table" {
-                    let count_sql = format!(
-                        "SELECT COUNT(*) FROM (SELECT 1 FROM \"{}\" LIMIT 50001)",
-                        name.replace('"', "\"\"")
-                    );
-                    guard
-                        .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                        .ok()
-                        .map(|n| n.max(0) as u64)
-                } else {
-                    None
-                };
+                let row_count_estimate = estimates.get(&name).copied();
 
                 let info = TableInfo {
                     schema: Some("main".to_string()),
@@ -317,22 +315,7 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut grid = GridData::with_capacity(col_count, max_rows.min(1024));
-            let mut stmt = stmt;
-            let mut rows = stmt.query([])?;
-            let mut has_more = false;
-            while let Some(row) = rows.next()? {
-                if grid.row_count >= max_rows {
-                    has_more = true;
-                    break;
-                }
-                let mut vals = Vec::with_capacity(col_count);
-                for c in 0..col_count {
-                    vals.push(decode_sqlite_value(row.get_ref(c)?));
-                }
-                grid.push_row(vals);
-            }
-
+            let (grid, budget, has_more) = preview::read(stmt, max_rows)?;
             Ok(QueryResult {
                 columns,
                 grid,
@@ -342,7 +325,7 @@ impl DatabaseSession for SqliteSession {
                 page_offset: 0,
                 has_more,
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             })
@@ -408,16 +391,6 @@ impl DatabaseSession for SqliteSession {
                 fk_cols.extend(iter.filter_map(|r| r.ok()));
             }
 
-            let total: Option<u64> = if where_owned.as_deref().is_some_and(|w| !w.trim().is_empty()) {
-                None
-            } else {
-                let count_sql = format!("SELECT COUNT(*) FROM \"{quoted}\"");
-                guard
-                    .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                    .ok()
-                    .map(|n| n.max(0) as u64)
-            };
-
             let query_sql = crate::session_manager::format_sql_table_page_query(
                 &EngineKind::Sqlite,
                 schema_owned.as_deref(),
@@ -426,8 +399,7 @@ impl DatabaseSession for SqliteSession {
                 offset,
                 eff_limit,
             );
-            let mut stmt = guard.prepare(&query_sql)?;
-            let col_count = stmt.column_count();
+            let stmt = guard.prepare(&query_sql)?;
             let columns: Vec<ColumnMeta> = stmt
                 .columns()
                 .map(|c| {
@@ -451,23 +423,9 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut grid = GridData::with_capacity(col_count, eff_limit.min(1024));
-            let mut rows = stmt.query([])?;
-            let mut fetched_more = false;
-            while let Some(row) = rows.next()? {
-                if grid.row_count >= eff_limit {
-                    fetched_more = true;
-                    break;
-                }
-                let mut vals = Vec::with_capacity(col_count);
-                for c in 0..col_count {
-                    vals.push(decode_sqlite_value(row.get_ref(c)?));
-                }
-                grid.push_row(vals);
-            }
-
-            let has_more = fetched_more
-                || total.is_some_and(|t| (offset + grid.row_count) < t as usize);
+            let (grid, budget, has_more) = preview::read(stmt, eff_limit)?;
+            let total = (!has_more && !budget.full() && (offset == 0 || grid.row_count > 0))
+                .then_some(offset.saturating_add(grid.row_count) as u64);
 
             Ok(QueryResult {
                 columns,
@@ -478,7 +436,7 @@ impl DatabaseSession for SqliteSession {
                 page_offset: offset,
                 has_more,
                 source_table: Some(TableRef::new(schema_owned, table_owned)),
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             })
@@ -561,26 +519,6 @@ impl DatabaseSession for SqliteSession {
 
     async fn close(&self) -> Result<()> {
         Ok(())
-    }
-}
-
-fn decode_sqlite_value(v: ValueRef<'_>) -> Value {
-    match v {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => Value::I64(i),
-        ValueRef::Real(f) => Value::F64(f),
-        ValueRef::Text(bytes) => {
-            let s = String::from_utf8_lossy(bytes);
-            let trimmed = s.trim();
-            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
-                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
-                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
-            {
-                return Value::Json(Arc::from(s.as_ref()));
-            }
-            Value::Text(s.to_compact_string())
-        }
-        ValueRef::Blob(b) => Value::Bytes(Arc::from(b)),
     }
 }
 

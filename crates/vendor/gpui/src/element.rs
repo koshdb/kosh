@@ -271,9 +271,13 @@ impl<C: RenderOnce> IntoElement for Component<C> {
     }
 }
 
+// An optional path is embedded in every drawable. Keep shallow paths
+// inline and let SmallVec grow for nested components.
+pub(crate) type ElementIdPath = SmallVec<[ElementId; 4]>;
+
 /// A globally unique identifier for an element, used to track state across frames.
 #[derive(Deref, DerefMut, Default, Debug, Eq, PartialEq, Hash)]
-pub struct GlobalElementId(pub(crate) SmallVec<[ElementId; 32]>);
+pub struct GlobalElementId(pub(crate) ElementIdPath);
 
 impl Display for GlobalElementId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

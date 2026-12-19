@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist/linux"
 APPDIR="$DIST_DIR/Kosh.AppDir"
 ARCH="${APPIMAGE_ARCH:-$(uname -m)}"
-VERSION="${KOSH_VERSION:-0.5.5}"
+VERSION="${KOSH_VERSION:-0.6.1}"
 BIN_PATH="${KOSH_BIN_PATH:-$ROOT_DIR/target/release/kosh}"
 
 if [[ ! -x "$BIN_PATH" ]]; then
@@ -28,15 +28,43 @@ cp "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/cd.cc.kosh.Kosh.png"
 cp "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png"
 ln -sf cd.cc.kosh.Kosh.png "$APPDIR/.DirIcon"
 
+# Minimal X11 installations may lack the XKB extension libraries.
+# Resolve the native SONAMEs from the runner for both amd64 and arm64.
+mkdir -p "$APPDIR/usr/lib" "$APPDIR/usr/share/doc"
+dependencies="$(ldd "$APPDIR/usr/bin/kosh")"
+for soname in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1; do
+    lib="$(awk -v name="$soname" '$1 == name && $2 == "=>" {print $3}' <<< "$dependencies")"
+    if [[ ! -f "$lib" ]]; then
+        echo "Missing runtime dependency: $soname" >&2
+        exit 1
+    fi
+    install -m 0644 "$lib" "$APPDIR/usr/lib/$soname"
+done
+for package in libxkbcommon-x11-0 libxkbcommon0 libxcb-xkb1; do
+    if [[ -f "/usr/share/doc/$package/copyright" ]]; then
+        install -Dm644 "/usr/share/doc/$package/copyright" "$APPDIR/usr/share/doc/$package/copyright"
+    fi
+done
+resolved="$(LD_LIBRARY_PATH="$APPDIR/usr/lib" ldd "$APPDIR/usr/bin/kosh")"
+if grep -q 'not found' <<< "$resolved" || ! grep -Fq "libxkbcommon-x11.so.0 => $APPDIR/usr/lib/" <<< "$resolved"; then
+    echo "$resolved" >&2
+    exit 1
+fi
+
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env sh
 HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/kosh" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"
 
 if command -v appimagetool >/dev/null 2>&1; then
-    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool "$APPDIR" "$DIST_DIR/Kosh-${VERSION}-${ARCH}.AppImage"
+    args=()
+    if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
+        args+=(--runtime-file "$APPIMAGE_RUNTIME")
+    fi
+    APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" appimagetool "${args[@]}" "$APPDIR" "$DIST_DIR/Kosh-${VERSION}-${ARCH}.AppImage"
 else
     echo "AppDir staged at $APPDIR (install appimagetool to produce .AppImage)"
 fi

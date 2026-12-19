@@ -23,7 +23,7 @@ use crate::toast_notifications::{
 };
 use crate::dock_panel_host::WorkspaceSection;
 use crate::saved_query_library::{
-    AutoFormatMode, SavedQuery, auto_format_text, save_saved_queries,
+    AutoFormatMode, SavedQuery, auto_format_text,
     suggest_query_name,
 };
 use crate::theme_and_preferences_bridge::{
@@ -35,6 +35,17 @@ use super::persistence_helpers::*;
 use super::state::*;
 
 use super::KoshWorkspace;
+
+// Manual queries can contain joins, expressions, filters or an explicit order.
+// An inferred table name is never enough to reconstruct their next page.
+fn finish_console_preview(result: &mut database_domain::QueryResult) {
+    if std::mem::take(&mut result.has_more) {
+        result.warnings.push(format!(
+            "Showing the first {} rows. Narrow the query or adjust the row limit.",
+            result.grid.row_count
+        ));
+    }
+}
 
 impl KoshWorkspace {
     pub(super) fn grid_metrics_from(
@@ -147,75 +158,11 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> QueryTab {
-        Self::build_tab_inner(
-            None,
-            title,
-            connection_id,
-            engine,
-            initial_sql,
-            true,
-            theme,
-            prefs,
-            completion_provider,
-            window,
-            cx,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_tab_lazy_with_id(
-        explicit_id: Uuid,
-        title: impl Into<String>,
-        connection_id: Option<Uuid>,
-        engine: EngineKind,
-        initial_sql: &str,
-        theme: &ResolvedKoshTheme,
-        prefs: &UiPreferences,
-        completion_provider: &Rc<KoshCompletionProvider>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> QueryTab {
-        Self::build_tab_inner(
-            Some(explicit_id),
-            title,
-            connection_id,
-            engine,
-            initial_sql,
-            false,
-            theme,
-            prefs,
-            completion_provider,
-            window,
-            cx,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build_tab_with_id(
-        explicit_id: Uuid,
-        title: impl Into<String>,
-        connection_id: Option<Uuid>,
-        engine: EngineKind,
-        initial_sql: &str,
-        theme: &ResolvedKoshTheme,
-        prefs: &UiPreferences,
-        completion_provider: &Rc<KoshCompletionProvider>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> QueryTab {
-        Self::build_tab_inner(
-            Some(explicit_id),
-            title,
-            connection_id,
-            engine,
-            initial_sql,
-            true,
-            theme,
-            prefs,
-            completion_provider,
-            window,
-            cx,
-        )
+        let mut tab = QueryTab::unloaded(
+            Uuid::new_v4(), title.into(), connection_id, engine, initial_sql.to_owned(),
+        );
+        Self::hydrate_tab(&mut tab, theme, prefs, completion_provider, window, cx);
+        tab
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,7 +210,7 @@ impl KoshWorkspace {
                         let diag = validate_query_syntax(&tab.engine, text.as_str());
                         tab.diagnostic = diag.summary;
                         tab.diagnostic_ok = diag.valid;
-                        tab.dirty = text.as_str() != tab.saved_snapshot;
+                        tab.dirty = text.as_str() != tab.saved_snapshot.text();
                         should_save = true;
                     }
                     if should_save {
@@ -307,7 +254,9 @@ impl KoshWorkspace {
                     cx.notify();
                 }
                 DataGridEvent::CommitSql(stmts) => {
-                    this.commit_diff_modal = Some(stmts.clone());
+                    this.commit_diff_modal = this.tabs.get(this.active_tab_idx)
+                        .filter(|tab| tab.id == tab_id)
+                        .map(|tab| GridCommit::new(tab, stmts.clone()));
                     cx.notify();
                 }
                 DataGridEvent::StatusNotice(msg) => {
@@ -434,73 +383,35 @@ impl KoshWorkspace {
         (editor, grid, subs)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_tab_inner(
-        explicit_id: Option<Uuid>,
-        title: impl Into<String>,
-        connection_id: Option<Uuid>,
-        engine: EngineKind,
-        initial_sql: &str,
-        hydrate_now: bool,
+    pub(super) fn hydrate_tab(
+        tab: &mut QueryTab,
         theme: &ResolvedKoshTheme,
         prefs: &UiPreferences,
         completion_provider: &Rc<KoshCompletionProvider>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> QueryTab {
-        let tab_id = explicit_id.unwrap_or_else(Uuid::new_v4);
-        let (editor, grid, subs) = if hydrate_now {
-            let (ed, gr, sb) = Self::create_tab_entities(
-                tab_id,
-                &engine,
-                initial_sql,
-                theme,
-                prefs,
-                completion_provider,
-                window,
-                cx,
-            );
-            (Some(ed), Some(gr), sb)
-        } else {
-            (None, None, Vec::new())
-        };
-
-        let diag = if hydrate_now {
-            validate_query_syntax(&engine, initial_sql)
-        } else {
-            database_domain::SqlDiagnostic {
-                valid: true,
-                summary: "Idle (click tab to load)".to_string(),
-            }
-        };
-        QueryTab {
-            id: tab_id,
-            title: title.into(),
-            connection_id,
-            database_name: None,
-            table_context: None,
-            active_table_where: None,
-            result_generation: 0,
-            minimized: false,
-            file_path: None,
-            saved_query_id: None,
-            saved_snapshot: initial_sql.to_string(),
-            lazy_sql: if hydrate_now {
-                None
-            } else {
-                Some(initial_sql.to_string())
-            },
-            last_used_seq: 0,
-            dirty: false,
-            engine,
-            editor,
-            grid,
-            explain_text: String::new(),
-            diagnostic: diag.summary,
-            diagnostic_ok: diag.valid,
-            last_error: None,
-            _subs: subs,
+    ) {
+        if tab.editor.is_some() && tab.grid.is_some() {
+            return;
         }
+        tab.saved_snapshot.expand();
+        let saved = tab.saved_snapshot.text();
+        let draft = tab.lazy_sql.as_ref().map(|text| text.text());
+        let sql = draft.as_deref().unwrap_or(&saved);
+        let (editor, grid, subs) = Self::create_tab_entities(
+            tab.id, &tab.engine, sql, theme, prefs, completion_provider, window, cx,
+        );
+        if let Some(filter) = tab.active_table_where.as_deref() {
+            grid.update(cx, |g, cx| g.set_where_clause(filter, window, cx));
+        }
+        let diag = validate_query_syntax(&tab.engine, sql);
+        tab.diagnostic = diag.summary;
+        tab.diagnostic_ok = diag.valid;
+        tab.dirty = sql != saved;
+        tab.editor = Some(editor);
+        tab.grid = Some(grid);
+        tab._subs = subs;
+        tab.lazy_sql = None;
     }
 
     pub(super) fn ensure_tab_hydrated(
@@ -509,63 +420,10 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tabs.get(ix) else {
-            return;
-        };
-        let needs_entities = tab.editor.is_none() || tab.grid.is_none();
-        let has_lazy = tab.lazy_sql.is_some();
-        if !needs_entities && !has_lazy {
-            return;
-        }
-        let tab_id = tab.id;
-        let engine = tab.engine.clone();
-        let sql_owned = tab
-            .lazy_sql
-            .clone()
-            .unwrap_or_else(|| tab.current_sql(cx));
-        let where_opt = tab.active_table_where.clone();
-
-        if needs_entities {
-            let (ed, gr, subs) = Self::create_tab_entities(
-                tab_id,
-                &engine,
-                &sql_owned,
-                &self.theme,
-                &self.prefs,
-                &self.completion_provider,
-                window,
-                cx,
+        if let Some(tab) = self.tabs.get_mut(ix) {
+            Self::hydrate_tab(
+                tab, &self.theme, &self.prefs, &self.completion_provider, window, cx,
             );
-            if let Some(w) = where_opt.as_deref() {
-                gr.update(cx, |g, cx| g.set_where_clause(w, window, cx));
-            }
-            if let Some(tab) = self.tabs.get_mut(ix) {
-                tab.editor = Some(ed);
-                tab.grid = Some(gr);
-                tab._subs = subs;
-                tab.lazy_sql = None;
-                let diag = validate_query_syntax(&tab.engine, &sql_owned);
-                tab.diagnostic = diag.summary;
-                tab.diagnostic_ok = diag.valid;
-                tab.dirty = sql_owned != tab.saved_snapshot;
-            }
-        } else if let Some(tab) = self.tabs.get_mut(ix) {
-            tab.lazy_sql = None;
-            let lang = match tab.engine.query_language() {
-                database_domain::QueryLanguage::Sql => "sql",
-                database_domain::QueryLanguage::MongoJson => "json",
-                database_domain::QueryLanguage::RedisCommand => "plaintext",
-            };
-            if let Some(ed) = &tab.editor {
-                ed.update(cx, |ed, cx| {
-                    ed.set_highlighter(lang, cx);
-                    ed.set_value(sql_owned.clone(), window, cx);
-                });
-            }
-            let diag = validate_query_syntax(&tab.engine, &sql_owned);
-            tab.diagnostic = diag.summary;
-            tab.diagnostic_ok = diag.valid;
-            tab.dirty = sql_owned != tab.saved_snapshot;
         }
     }
 
@@ -595,12 +453,18 @@ impl KoshWorkspace {
         let mut compacted = false;
         for (ix, _) in hydrated_bg.into_iter().take(to_evict) {
             if let Some(tab) = self.tabs.get_mut(ix) {
-                let cur_sql = tab.current_sql(cx);
-                tab.lazy_sql = Some(cur_sql);
+                // Keep a changed editor alive even if its change event is still queued.
+                if let Some(editor) = &tab.editor
+                    && editor.read(cx).value().as_str() != tab.saved_snapshot.text()
+                {
+                    tab.dirty = true;
+                    continue;
+                }
                 tab.editor = None;
+                tab.saved_snapshot.compact();
                 tab.grid = None;
                 tab._subs.clear();
-                tab.diagnostic = "Idle (click tab to resume)".to_string();
+                tab.diagnostic = "Open the tab to resume".to_string();
                 compacted = true;
             }
         }
@@ -741,8 +605,9 @@ impl KoshWorkspace {
             cx.notify();
             return;
         };
-        let Some(session) = self.manager.get_session(conn_id) else {
-            self.connect_profile(conn_id, true, window, cx);
+        let Some(profile) = self.profiles.iter().find(|p| p.id == conn_id) else {
+            self.status_notice = "Choose a saved connection for this tab.".into();
+            cx.notify();
             return;
         };
 
@@ -757,7 +622,7 @@ impl KoshWorkspace {
                 (tab.current_sql(cx), None, 0)
             }
         };
-        let engine = session.engine().clone();
+        let engine = profile.engine.clone();
         let sql = if let Some(sel) = selected_sql.filter(|s| !s.trim().is_empty()) {
             sel
         } else if !run_entire_script && engine.query_language() == database_domain::QueryLanguage::Sql {
@@ -800,8 +665,13 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_applying_changes(tab_id, cx) {
+            return;
+        }
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.connect_profile(conn_id, true, window, cx);
+            self.close_all_modals(window, cx);
+            self.pending_operations.insert(conn_id, super::PendingOperation::Query(tab_id, sql, run_entire_script));
+            self.connect_profile(conn_id, false, window, cx);
             return;
         };
         let engine = session.engine().clone();
@@ -929,32 +799,25 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
                 trim_allocator_caches();
-                this.rss_mb = read_process_rss_mb();
+                this.sample_memory();
                 let preview: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
                 let short_preview: String = preview.chars().take(90).collect();
                 let now = chrono::Local::now().format("%H:%M:%S").to_string();
 
                 match res {
                     Ok(mut query_result) => {
-                        if query_result.source_table.is_none()
-                            && engine.query_language() == database_domain::QueryLanguage::Sql
-                        {
-                            query_result.source_table = infer_single_source_table(&sql);
+                        finish_console_preview(&mut query_result);
+                        if let Some(msg) = query_result.warnings.first() {
+                            push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
                         }
-                        if let Some(tbl) = query_result.source_table.clone()
-                            && !query_result.columns.iter().any(|c| c.is_primary_key)
-                            && let Some(cat) = this.catalogs.get(&conn_id)
-                            && let Some(tinfo) = cat.find_table(tbl.schema.as_deref(), &tbl.name)
-                        {
-                            for col in &mut query_result.columns {
-                                if tinfo.columns.iter().any(|c| {
-                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
-                                }) {
-                                    col.is_primary_key = true;
-                                }
-                            }
+                        if engine.query_language() == database_domain::QueryLanguage::Sql {
+                            let source = infer_single_source_table(&engine, &sql);
+                            query_result.source_table = source.filter(|table| {
+                                this.catalogs.get(&conn_id).is_some_and(|catalog| {
+                                    bind_grid_keys(catalog, table, &mut query_result.columns)
+                                })
+                            });
                         }
-
                         let elapsed = query_result.execution_time_ms;
                         let rows = query_result.grid.row_count;
                         let fks = this.fks_for_result(conn_id, &query_result);
@@ -975,9 +838,8 @@ impl KoshWorkspace {
                             this.ensure_tab_hydrated(tab_ix, window, cx);
                             if let Some(tab) = this.tabs.get_mut(tab_ix) {
                                 tab.last_error = None;
-                                if let Some(ref st) = src_tbl {
-                                    tab.table_context = Some((conn_id, st.schema.clone(), st.name.clone()));
-                                }
+                                tab.table_context = src_tbl.map(|st| (conn_id, st.schema, st.name));
+                                tab.origin = Some(ResultOrigin::new(conn_id, &session, false));
                                 if let Some(grid) = &tab.grid {
                                     grid.update(cx, |g, cx| {
                                         g.set_loading(None, cx);
@@ -1098,6 +960,7 @@ impl KoshWorkspace {
         };
         let tab_idx = self.active_tab_idx;
         let sql = tab.current_sql(cx);
+        let tab_id = tab.id;
         let tab_saved_id = tab.saved_query_id;
         let tab_title = tab.title.clone();
         let tab_engine = tab.engine.clone();
@@ -1105,18 +968,26 @@ impl KoshWorkspace {
         let existing_id = if force_modal { None } else { tab_saved_id };
 
         if let Some(qid) = existing_id
-            && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == qid)
+            && let Some(entry) = self.saved_queries.iter().find(|q| q.id == qid)
         {
-            entry.sql = sql.clone();
-            entry.engine = tab_engine;
-            entry.connection_id = tab_conn_id;
-            entry.updated_at = chrono::Utc::now()
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             let name = entry.name.clone();
-            let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+            let updated = SavedQuery {
+                id: qid,
+                name: name.clone(),
+                folder: entry.folder.clone(),
+                sql: sql.clone(),
+                engine: tab_engine,
+                connection_id: tab_conn_id,
+                updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            };
+            if let Err(error) = self.saved_queries.save(updated) {
+                self.status_notice = format!("Query was not saved. {error:#}");
+                cx.notify();
+                return;
+            }
             if let Some(tab) = self.tabs.get_mut(tab_idx) {
                 tab.title = name.clone();
-                tab.saved_snapshot = sql;
+                tab.saved_snapshot = sql.into();
                 tab.dirty = false;
             }
             self.status_notice = format!("Saved query \"{name}\".");
@@ -1147,7 +1018,7 @@ impl KoshWorkspace {
         let focus_target = name_input.clone();
         self.save_query_modal = Some(SaveQueryModalState {
             existing_id,
-            tab_idx,
+            tab_id,
             name_input,
             folder_input,
         });
@@ -1161,9 +1032,10 @@ impl KoshWorkspace {
         };
         let raw_name = modal.name_input.read(cx).value().trim().to_string();
         let raw_folder = modal.folder_input.read(cx).value().trim().to_string();
-        let tab_idx = modal.tab_idx.min(self.tabs.len().saturating_sub(1));
-        let Some(tab) = self.tabs.get(tab_idx) else {
+        let Some((tab_idx, tab)) = self.tabs.iter().enumerate().find(|(_, t)| t.id == modal.tab_id) else {
             self.close_all_modals(window, cx);
+            self.status_notice = "Query was not saved. The original tab has closed.".into();
+            cx.notify();
             return;
         };
         let sql = tab.current_sql(cx);
@@ -1181,36 +1053,26 @@ impl KoshWorkspace {
         let connection_id = tab.connection_id;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
-        let saved_id = if let Some(eid) = modal.existing_id
-            && let Some(entry) = self.saved_queries.iter_mut().find(|q| q.id == eid)
-        {
-            entry.name = name.clone();
-            entry.folder = folder;
-            entry.engine = engine;
-            entry.connection_id = connection_id;
-            entry.sql = sql.clone();
-            entry.updated_at = now;
-            eid
-        } else {
-            let entry = SavedQuery {
-                id: Uuid::new_v4(),
-                name: name.clone(),
-                folder,
-                engine,
-                connection_id,
-                sql: sql.clone(),
-                updated_at: now,
-            };
-            let id = entry.id;
-            self.saved_queries.insert(0, entry);
-            id
+        let saved_id = modal.existing_id.unwrap_or_else(Uuid::new_v4);
+        let entry = SavedQuery {
+            id: saved_id,
+            name: name.clone(),
+            folder,
+            engine,
+            connection_id,
+            sql: sql.clone(),
+            updated_at: now,
         };
-
-        let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
+        if let Err(error) = self.saved_queries.save(entry) {
+            self.status_notice = format!("Query was not saved. {error:#}");
+            self.save_query_modal = Some(modal);
+            cx.notify();
+            return;
+        }
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.saved_query_id = Some(saved_id);
             tab.title = name.clone();
-            tab.saved_snapshot = sql;
+            tab.saved_snapshot = sql.into();
             tab.dirty = false;
         }
         self.expanded_nodes.insert("exp:saved-queries".to_string());
@@ -1246,7 +1108,7 @@ impl KoshWorkspace {
             cx,
         );
         tab.saved_query_id = Some(q.id);
-        tab.saved_snapshot = q.sql.clone();
+        tab.saved_snapshot = q.sql.clone().into();
         tab.dirty = false;
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;
@@ -1257,17 +1119,20 @@ impl KoshWorkspace {
     }
 
     pub(super) fn delete_saved_query(&mut self, query_id: Uuid, cx: &mut Context<Self>) {
-        let Some(pos) = self.saved_queries.iter().position(|q| q.id == query_id) else {
-            return;
+        let removed = match self.saved_queries.remove(query_id) {
+            Ok(removed) => removed,
+            Err(error) => {
+                self.status_notice = format!("Query was not deleted. {error:#}");
+                cx.notify();
+                return;
+            }
         };
-        let removed = self.saved_queries.remove(pos);
         for tab in &mut self.tabs {
             if tab.saved_query_id == Some(query_id) {
                 tab.saved_query_id = None;
                 tab.dirty = true;
             }
         }
-        let _ = save_saved_queries(self.extensions.config_dir(), &self.saved_queries);
         self.status_notice = format!("Deleted saved query \"{}\".", removed.name);
         cx.notify();
     }
@@ -1350,6 +1215,14 @@ impl KoshWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
+        // A tab owns its editor and grid. Keep keyboard actions on the visible
+        // tab without taking focus away from the explorer or an open dialog.
+        let focused_section = [WorkspaceSection::QueryEditor, WorkspaceSection::DataGrid]
+            .into_iter()
+            .find(|section| {
+                self.section_focus_handle(*section, cx)
+                    .is_some_and(|handle| handle.is_focused(window))
+            });
         self.tab_use_seq = self.tab_use_seq.wrapping_add(1);
         let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
@@ -1383,6 +1256,11 @@ impl KoshWorkspace {
             }
         }
         self.sync_active_dock_panels_lazily(window, cx);
+        if let Some(section) = focused_section
+            && let Some(handle) = self.section_focus_handle(section, cx)
+        {
+            handle.focus(window);
+        }
         self.schedule_console_save(window, cx);
         cx.notify();
     }
@@ -1518,7 +1396,7 @@ impl KoshWorkspace {
         let cached = self.table_cache.remove(&cache_key);
 
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.pending_reads.insert(conn_id, super::PendingRead::Table(schema, tname));
+            self.pending_operations.insert(conn_id, super::PendingOperation::Table(schema, tname));
             self.connect_profile(conn_id, false, window, cx);
             return;
         };
@@ -1599,10 +1477,12 @@ impl KoshWorkspace {
             });
         }
 
+        let cached = cached.filter(|page| page.origin.matches(&session));
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
         if let Some(entry) = cached {
+            self.tabs[target_ix].origin = Some(entry.origin);
             if let Some(grid) = &self.tabs[target_ix].grid {
                 grid.update(cx, |g, cx| {
                     g.set_result_with_fks(engine.clone(), entry.result, entry.fks, cx);
@@ -1654,6 +1534,9 @@ impl KoshWorkspace {
             return;
         };
         self.ensure_tab_hydrated(tab_ix, window, cx);
+        if self.is_applying_changes(tab_id, cx) {
+            return;
+        }
         let trimmed = clause.trim().to_string();
         let grid_source = self.tabs[tab_ix]
             .grid
@@ -1673,7 +1556,7 @@ impl KoshWorkspace {
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.pending_reads.insert(conn_id, super::PendingRead::Filter(tab_id, trimmed.clone()));
+            self.pending_operations.insert(conn_id, super::PendingOperation::Filter(tab_id, trimmed.clone()));
             self.status_notice = format!("Reconnecting to filter {tname}...");
             self.connect_profile(conn_id, false, window, cx);
             return;
@@ -1788,7 +1671,7 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
                 trim_allocator_caches();
-                this.rss_mb = read_process_rss_mb();
+                this.sample_memory();
                 let filter_sql = where_clause.as_deref().filter(|s| !s.trim().is_empty()).map(|w| {
                     if engine == EngineKind::MongoDb {
                         format!("db.{tname}.find({w}).limit({page_size})")
@@ -1805,6 +1688,9 @@ impl KoshWorkspace {
                 });
                 match page {
                     Ok(mut res) => {
+                        if let Some(msg) = res.warnings.first() {
+                            push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
+                        }
                         if let Some(fsql) = filter_sql {
                             let short_p: String = fsql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(90).collect();
                             this.record_history_entry(HistoryEntry {
@@ -1822,15 +1708,10 @@ impl KoshWorkspace {
                             });
                         }
                         if let Some(cat) = this.catalogs.get(&conn_id)
-                            && let Some(tinfo) = cat.find_table(schema.as_deref(), &tname)
+                            && let Some(table) = &res.source_table
+                            && !res.columns.iter().any(|c| c.is_primary_key)
                         {
-                            for col in &mut res.columns {
-                                if tinfo.columns.iter().any(|c| {
-                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
-                                }) {
-                                    col.is_primary_key = true;
-                                }
-                            }
+                            bind_grid_keys(cat, table, &mut res.columns);
                         }
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
@@ -1865,6 +1746,7 @@ impl KoshWorkspace {
                                 this.table_cache.insert(
                                     cache_key.clone(),
                                     CachedTablePage {
+                                        origin: ResultOrigin::new(conn_id, &session, true),
                                         bytes: entry_bytes,
                                         result: res.clone(),
                                         fks: fks.clone(),
@@ -1877,6 +1759,7 @@ impl KoshWorkspace {
                             && tab.result_generation == expected_gen
                         {
                             tab.last_error = None;
+                            tab.origin = Some(ResultOrigin::new(conn_id, &session, where_clause.is_none()));
                             if let Some(grid) = &tab.grid {
                                 grid.update(cx, |g, cx| {
                                     g.set_loading(None, cx);
@@ -1950,13 +1833,13 @@ impl KoshWorkspace {
             (cid, src.schema, src.name)
         } else {
             if let Some(grid) = &tab.grid {
-                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                grid.update(cx, |g, cx| g.stop_paging(cx));
             }
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
             if let Some(grid) = &tab.grid {
-                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                grid.update(cx, |g, cx| g.stop_paging(cx));
             }
             return;
         };
@@ -1999,29 +1882,26 @@ impl KoshWorkspace {
             let _ = this.update_in(cx, |this, _, cx| {
                 this.paging_tabs.remove(&tab_id);
                 trim_allocator_caches();
-                this.rss_mb = read_process_rss_mb();
+                this.sample_memory();
                 match next_res {
                     Ok(res) => {
                         let added = res.grid.row_count;
-                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            if tab.result_generation == expected_gen {
-                                if let Some(grid) = &tab.grid {
-                                    grid.update(cx, |g, cx| {
-                                        g.append_result_page(res, cx);
-                                    });
-                                }
-                                this.status_notice =
-                                    format!("Loaded +{added} more rows for {tname}");
-                            } else if let Some(grid) = &tab.grid {
-                                grid.update(cx, |g, cx| g.set_loading_more(false, cx));
-                            }
+                        if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == expected_gen
+                            && let Some(grid) = &tab.grid
+                        {
+                            this.status_notice = match grid.update(cx, |g, cx| g.append_result_page(res, cx)) {
+                                Ok(()) => format!("Loaded {added} more rows for {tname}"),
+                                Err(message) => message.into(),
+                            };
                         }
                     }
                     Err(err) => {
                         if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == expected_gen
                             && let Some(grid) = &tab.grid
                         {
-                            grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                            grid.update(cx, |g, cx| g.stop_paging(cx));
                         }
                         this.status_notice = format!("Paging {tname} failed: {err:#}");
                     }
@@ -2081,64 +1961,86 @@ impl KoshWorkspace {
         .detach();
     }
 
-    pub(super) fn execute_commit_statements(&mut self, stmts: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
-            return;
-        };
-        let tab_id = tab.id;
-        let conn_id = tab.connection_id.or(self.active_connection_id);
-        let Some(session) = conn_id.and_then(|id| self.manager.get_session(id)) else {
-            return;
-        };
+    fn is_applying_changes(&self, tab_id: Uuid, cx: &App) -> bool {
+        self.tabs.iter().find(|t| t.id == tab_id)
+            .and_then(|t| t.grid.as_ref())
+            .is_some_and(|grid| grid.read(cx).applying_changes())
+    }
 
+    pub(super) fn execute_commit_statements(
+        &mut self, commit: GridCommit, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         self.close_all_modals(window, cx);
-        self.status_notice = format!("Committing {} statement(s)...", stmts.len());
+        let target = self.tabs.get(self.active_tab_idx)
+            .filter(|t| commit.matches(t))
+            .filter(|t| !self.loading_tabs.contains(&t.id) && !self.paging_tabs.contains(&t.id))
+            .and_then(|tab| {
+                let origin = tab.origin.as_ref()?;
+                let session = self.manager.get_session(origin.profile)?;
+                if !origin.matches(&session)
+                    || tab.connection_id.is_some_and(|id| id != origin.profile)
+                {
+                    return None;
+                }
+                Some((origin.clone(), session, tab.grid.clone()?))
+            });
+        let Some((origin, session, grid)) = target else {
+            self.status_notice = "The grid or connection changed. Review the source before applying edits.".into();
+            cx.notify();
+            return;
+        };
+        if !grid.update(cx, |g, cx| g.begin_commit(&commit.statements, cx)) {
+            self.status_notice = "Finish the current edit or save, then review the changes again.".into();
+            cx.notify();
+            return;
+        }
+        self.status_notice = "Applying grid changes…".into();
         cx.notify();
 
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
+            let statements = commit.statements.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                sess.execute_batch_statements(&stmts).await
-            })
-            .await;
-
+                sess.execute_batch_statements(&statements).await
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                grid.update(cx, |g, cx| g.finish_commit(res.is_ok(), cx));
+                this.table_cache.retain(|(id, _, _), _| *id != origin.profile);
                 match res {
                     Ok(count) => {
-                        if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
-                            && let Some(grid) = &tab.grid
-                        {
-                            grid.update(cx, |g, cx| g.discard_staged(cx));
-                        }
-                        this.status_notice = format!("Committed {count} change(s) cleanly.");
+                        // Never rerun arbitrary editor text or a user filter after a write.
+                        let refresh = origin.unfiltered_page
+                            && this.tabs.get(this.active_tab_idx).is_some_and(|tab| {
+                                commit.matches(tab) && tab.table_context.as_ref()
+                                    .is_some_and(|(id, _, _)| *id == origin.profile)
+                            })
+                            && this.manager.get_session(origin.profile).is_some_and(|s| origin.matches(&s));
+                        let detail = if refresh {
+                            "Refreshing the table."
+                        } else {
+                            "Refresh the result to see current values."
+                        };
+                        this.status_notice = format!("Applied {count} SQL statements. {detail}");
                         push_simple_toast(
-                            "commit-ok",
-                            ToastLevel::Success,
-                            "Changes Committed",
-                            format!("Applied {count} SQL statement(s) inside transaction."),
-                            window,
-                            cx,
+                            "commit-ok", ToastLevel::Success, "Changes applied", detail, window, cx,
                         );
-                        this.run_active_query(window, cx);
+                        if refresh {
+                            this.apply_table_where_filter(commit.tab, String::new(), window, cx);
+                        }
                     }
                     Err(err) => {
-                        let msg = format!("{err:#}");
-                        this.status_notice = format!("Commit failed (rolled back): {msg}");
+                        // A transport error can arrive after the server has committed.
+                        let msg = format!("{err:#}. Verify the rows before retrying. Edits are still staged.");
+                        this.status_notice = msg.clone();
                         push_simple_toast(
-                            "commit-err",
-                            ToastLevel::Error,
-                            "Commit Rolled Back",
-                            msg,
-                            window,
-                            cx,
+                            "commit-err", ToastLevel::Error, "Could not confirm changes", msg, window, cx,
                         );
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
 
     pub(super) fn new_console_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2520,6 +2422,21 @@ fn strip_sql_strings_and_comments(sql: &str) -> String {
 #[cfg(test)]
 mod destructive_sql_tests {
     use super::*;
+
+    #[test]
+    fn console_results_never_request_an_unfiltered_table_page() {
+        let mut result = database_domain::QueryResult {
+            source_table: Some(TableRef::new(None, "orders")),
+            has_more: true,
+            ..database_domain::QueryResult::empty()
+        };
+        finish_console_preview(&mut result);
+        assert!(!result.has_more);
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.source_table.is_some());
+        finish_console_preview(&mut result);
+        assert_eq!(result.warnings.len(), 1);
+    }
 
     #[test]
     fn detects_unfiltered_mutations_and_ignores_comments_or_safe_where() {

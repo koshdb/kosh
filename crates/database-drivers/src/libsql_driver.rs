@@ -38,6 +38,10 @@ impl LibSqlSession {
         let target = Self::remote_target(profile).context(
             "Remote libSQL / Turso connections require a libsql://, https://, or http:// URL",
         )?;
+        anyhow::ensure!(
+            !profile.tls_mode.requires_tls() || !target.starts_with("http://"),
+            "This libSQL profile requires an https:// or libsql:// URL"
+        );
         let auth_token = profile
             .options
             .get("auth_token")
@@ -188,6 +192,7 @@ impl DatabaseSession for LibSqlSession {
             })
             .collect();
 
+        let mut budget = database_domain::PreviewBudget::default();
         let mut grid = GridData::with_capacity(col_count, max_rows.min(1024));
         let mut has_more = false;
         while let Some(row) = rows.next().await? {
@@ -200,7 +205,9 @@ impl DatabaseSession for LibSqlSession {
                 let val = row.get_value(c as i32)?;
                 vals.push(decode_libsql_value(val));
             }
-            grid.push_row(vals);
+            if !budget.push(&mut grid, vals) {
+                break;
+            }
         }
 
         Ok(QueryResult {
@@ -210,9 +217,9 @@ impl DatabaseSession for LibSqlSession {
             execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
             total_estimated_rows: None,
             page_offset: 0,
-            has_more,
+            has_more: has_more && !budget.full(),
             source_table: None,
-            warnings: Vec::new(),
+            warnings: budget.warnings(),
             messages: Vec::new(),
             explain_plan: None,
         })
@@ -321,5 +328,19 @@ fn decode_libsql_value(val: LibSqlValue) -> Value {
         LibSqlValue::Blob(b) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(&b)
             .map(|wkt| Value::Text(wkt.to_compact_string()))
             .unwrap_or_else(|| Value::Bytes(Arc::from(b.as_slice()))),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn strict_transport_rejects_http_before_connecting() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::LibSql);
+        profile.tls_mode = database_domain::TlsMode::Require;
+        profile.uri = Some("http://127.0.0.1:1".into());
+        let err = LibSqlSession::connect(&profile).await.err().expect("HTTP rejected");
+        assert!(err.to_string().contains("requires"));
     }
 }

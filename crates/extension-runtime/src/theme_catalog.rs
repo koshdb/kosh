@@ -672,6 +672,9 @@ impl KoshThemeSpec {
 
 pub fn parse_hex_color_rgba(hex: &str) -> Option<(u8, u8, u8, u8)> {
     let clean = hex.trim().trim_start_matches('#');
+    if !clean.is_ascii() {
+        return None;
+    }
     match clean.len() {
         6 => {
             let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
@@ -693,6 +696,12 @@ pub fn parse_hex_color_rgba(hex: &str) -> Option<(u8, u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_unicode_color_is_rejected_without_slicing_a_codepoint() {
+        assert_eq!(parse_hex_color_rgba("#1é234"), None);
+        assert_eq!(parse_hex_color_rgba("#1é23456"), None);
+    }
 
     #[test]
     fn all_builtin_themes_have_valid_colors_and_oled_visibility() {
@@ -735,7 +744,13 @@ mod tests {
         assert_eq!(oled.bg_sidebar, "#000000");
         assert_eq!(oled.bg_row_alt, "#000000");
         let (br, bg, bb, _) = parse_hex_color_rgba(&oled.border).unwrap();
-        assert!(br > 30 && bg > 30 && bb > 40, "OLED borders must remain clearly visible");
-        assert_eq!(KoshThemeSpec::canonical_id("vscode-modern-dark"), "modern-dark");
+        assert!(
+            br > 30 && bg > 30 && bb > 40,
+            "OLED borders must remain clearly visible"
+        );
+        assert_eq!(
+            KoshThemeSpec::canonical_id("vscode-modern-dark"),
+            "modern-dark"
+        );
     }
 }

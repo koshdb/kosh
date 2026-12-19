@@ -15,6 +15,10 @@ pub enum TlsMode {
 }
 
 impl TlsMode {
+    pub fn requires_tls(self) -> bool {
+        matches!(self, Self::Require | Self::VerifyFull)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             TlsMode::Disable => "Disable",
@@ -89,7 +93,7 @@ impl fmt::Debug for ConnectionProfile {
             .field("database", &self.database)
             .field("username", &self.username)
             .field("password", &if self.password.is_empty() { "<empty>" } else { "<redacted>" })
-            .field("file_path", &self.file_path)
+            .field("file_path", &self.file_path.as_ref().map(|_| "<set>"))
             .field("tls_mode", &self.tls_mode)
             .field("read_only", &self.read_only)
             .field("environment", &self.environment)
@@ -150,11 +154,14 @@ impl ConnectionProfile {
         if let Some(uri) = &self.uri
             && !uri.is_empty()
         {
-            return redact_uri_password(uri);
+            return connection_target(uri);
         }
         if let Some(path) = &self.file_path
             && !path.is_empty()
         {
+            if path.contains("://") {
+                return connection_target(path);
+            }
             return path.clone();
         }
         if self.engine.is_embedded() {
@@ -169,18 +176,41 @@ impl ConnectionProfile {
     }
 }
 
-fn redact_uri_password(uri: &str) -> String {
-    if let Ok(mut parsed) = url::Url::parse(uri) {
-        if parsed.password().is_some() {
-            let _ = parsed.set_password(Some("***"));
-        }
-        return parsed.to_string();
+// URI user info, path, query, and fragment may all contain credentials.
+// A malformed URL (including a PostgreSQL key/value DSN) must never be echoed.
+fn connection_target(uri: &str) -> String {
+    let Ok(parsed) = url::Url::parse(uri) else {
+        return "Connection URI".into();
+    };
+    let Some(host) = parsed.host() else {
+        return "Connection URI".into();
+    };
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
     }
-    uri.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionFolder {
     pub name: String,
     pub expanded: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_omit_credentials_and_unparseable_connection_strings() {
+        let mut p = ConnectionProfile::new("Example", EngineKind::PostgreSql);
+        p.uri = Some("postgres://user:secret@[::1]:5432/db?password=secret#secret".into());
+        assert_eq!(p.summary_target(), "postgres://[::1]:5432");
+        p.uri = Some("host=example.test user=test password=secret".into());
+        assert_eq!(p.summary_target(), "Connection URI");
+        p.uri = None;
+        p.file_path = Some("libsql://example.test/secret?auth=secret".into());
+        assert_eq!(p.summary_target(), "libsql://example.test");
+        assert!(!format!("{p:?}").contains("secret"));
+    }
 }

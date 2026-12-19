@@ -8,7 +8,6 @@ use gpui::{
 use parking_lot::RwLock;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,7 +46,7 @@ use crate::dialog_states::{
 };
 use crate::dock_panel_host::{WorkspaceDockPanel, WorkspaceSection};
 use crate::saved_query_library::{
-    AutoFormatMode, SavedQuery, auto_format_text, load_saved_queries,
+    AutoFormatMode, SavedQueries, auto_format_text,
 };
 use crate::structured_value_viewer::build_syntax_folded_lines;
 use crate::theme_and_preferences_bridge::{
@@ -62,6 +61,9 @@ mod appearance_studio_panel;
 mod connection_actions;
 mod explorer_panel;
 mod inspector_panel;
+mod memory;
+#[cfg(feature = "session-check")]
+pub(crate) mod session_check;
 mod keyboard_commands;
 mod modal_overlays;
 mod persistence_helpers;
@@ -69,11 +71,16 @@ mod query_and_diff_panels;
 mod query_execution;
 mod scripting_tools_panel;
 mod state;
+mod tab_text;
+mod workbench;
+mod schema_view;
+use workbench::{Page, Sheet};
 
 use persistence_helpers::*;
 use state::*;
 
-enum PendingRead {
+enum PendingOperation {
+    Query(Uuid, String, bool),
     Table(Option<String>, String),
     Filter(Uuid, String),
 }
@@ -93,6 +100,7 @@ pub struct KoshWorkspace {
 
     // Connections & Introspection
     pub(crate) profiles: Vec<ConnectionProfile>,
+    profile_load_failed: bool,
     pub(crate) active_connection_id: Option<Uuid>,
     pub(crate) active_table_context: Option<(Uuid, Option<String>, String)>,
     pub(crate) catalogs: HashMap<Uuid, Arc<CatalogSnapshot>>,
@@ -132,7 +140,7 @@ pub struct KoshWorkspace {
     pub(crate) customize_depth: u8,
 
     // Saved Queries
-    pub(crate) saved_queries: Vec<SavedQuery>,
+    pub(crate) saved_queries: SavedQueries,
     pub(crate) save_query_modal: Option<SaveQueryModalState>,
 
     // Inspector & DDL (syntax-highlighted + collapsible scopes)
@@ -189,13 +197,12 @@ pub struct KoshWorkspace {
     // Non-macOS fallback menu bar + Search & Modals
     #[cfg(not(target_os = "macos"))]
     pub(crate) non_mac_menu_bar: Entity<ui_components::menu::AppMenuBar>,
+    sheet: Option<Sheet>,
     pub(crate) show_search_everywhere: bool,
     pub(crate) search_mode: SearchMode,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_scroll: ScrollHandle,
     pub(crate) search_selected_idx: usize,
-    pub(crate) cached_workspace_files: Vec<PathBuf>,
-    pub(crate) cached_workspace_files_at: Option<std::time::Instant>,
     pub(crate) cached_search_results: Vec<SearchCandidate>,
     pub(crate) show_hidden_connections: bool,
     pub(crate) hovered_connection_id: Option<Uuid>,
@@ -206,7 +213,7 @@ pub struct KoshWorkspace {
     pub(crate) crash_report_modal: Option<CrashReport>,
     pub(crate) connection_modal: Option<ConnectionModalState>,
     pub(crate) table_designer_modal: Option<TableDesignerModalState>,
-    pub(crate) commit_diff_modal: Option<Vec<String>>,
+    pub(crate) commit_diff_modal: Option<GridCommit>,
     pub(crate) destructive_sql_modal: Option<DestructiveSqlModalState>,
     pub(crate) context_menu: Option<WorkspaceContextMenu>,
     pub(crate) show_console_info_popover: bool,
@@ -216,10 +223,10 @@ pub struct KoshWorkspace {
     // Metrics & History
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) status_notice: String,
-    pub(crate) rss_mb: f64,
+    memory: memory::MemorySample,
     pub(crate) console_save_gen: u64,
     pub(crate) tab_use_seq: u64,
-    pending_reads: HashMap<Uuid, PendingRead>,
+    pending_operations: HashMap<Uuid, PendingOperation>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -246,6 +253,11 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut prefs = extensions.load_preferences();
+        if !extensions.config_dir().join("preferences.json").exists()
+            && matches!(window.appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight)
+        {
+            prefs.active_theme_id = "modern-light".into();
+        }
         if !ui_assets::BUNDLED_UI_FONTS.contains(&prefs.ui_font_family.as_str())
             && !ui_assets::BUNDLED_MONO_FONTS.contains(&prefs.ui_font_family.as_str())
         {
@@ -257,6 +269,7 @@ impl KoshWorkspace {
         if prefs.ui_scale <= 0.1 {
             prefs.ui_scale = 1.0;
         }
+        let offer_keys = !extensions.config_dir().join("keymap.json").exists();
         let keymap = extensions.load_keymap();
         cx.set_global(GlobalKeymap(keymap.clone()));
         let theme_spec = extensions.theme_by_id(&prefs.active_theme_id);
@@ -266,8 +279,15 @@ impl KoshWorkspace {
             prefs.background_opacity,
         );
 
-        let mut profiles = load_saved_profiles(extensions.config_dir());
-        if profiles.is_empty() {
+        let (mut profiles, mut profile_error) = match crate::encrypted_credential_vault::CredentialVault::load_profiles(extensions.config_dir()) {
+            Ok(profiles) => (profiles, None),
+            Err(err) => {
+                tracing::error!("Failed reading saved connections: {err:#}");
+                (Vec::new(), Some(PROFILE_LOAD_ERROR.to_string()))
+            }
+        };
+        let profile_load_failed = profile_error.is_some();
+        if !profile_load_failed && profiles.is_empty() && database_drivers::session_manager::is_builtin(&EngineKind::Sqlite) {
             let demo_sqlite_path = extensions.config_dir().join("kosh_sample_playground.sqlite");
             let mut sqlite_demo =
                 ConnectionProfile::new("Kosh Sample SQLite", EngineKind::Sqlite);
@@ -282,12 +302,10 @@ impl KoshWorkspace {
             duck_demo.file_path = Some(demo_duckdb_path.to_string_lossy().to_string());
             duck_demo.database = demo_duckdb_path.to_string_lossy().to_string();
             profiles = vec![sqlite_demo, duck_demo];
-            save_profiles(extensions.config_dir(), &profiles);
+            profile_error = save_profiles(extensions.config_dir(), &profiles).err();
         }
 
-        for drv in extensions.external_drivers() {
-            manager.register_external_driver(drv);
-        }
+        manager.replace_external_drivers(extensions.external_drivers());
 
         let initial_conn_id = profiles
             .iter()
@@ -297,7 +315,7 @@ impl KoshWorkspace {
         let initial_engine = initial_conn_id
             .and_then(|id| profiles.iter().find(|p| p.id == id))
             .map(|p| p.engine.clone())
-            .unwrap_or(EngineKind::Sqlite);
+            .unwrap_or(EngineKind::MySql);
 
         let completion_snapshot = Arc::new(RwLock::new(CompletionSnapshot {
             engine: initial_engine.clone(),
@@ -311,55 +329,10 @@ impl KoshWorkspace {
         let (restored_tabs, restored_active_idx) =
             if let Some(session) = saved_session {
                 let target_idx = session.active_idx.min(session.tabs.len().saturating_sub(1));
-                let built: Vec<QueryTab> = session
-                    .tabs
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, saved)| {
-                        let hydrate_now = ix == target_idx;
-                        let mut t = if hydrate_now {
-                            Self::build_tab_with_id(
-                                saved.id,
-                                saved.title,
-                                saved.connection_id,
-                                saved.engine,
-                                &saved.sql,
-                                &theme,
-                                &prefs,
-                                &completion_provider,
-                                window,
-                                cx,
-                            )
-                        } else {
-                            Self::build_tab_lazy_with_id(
-                                saved.id,
-                                saved.title,
-                                saved.connection_id,
-                                saved.engine,
-                                &saved.sql,
-                                &theme,
-                                &prefs,
-                                &completion_provider,
-                                window,
-                                cx,
-                            )
-                        };
-                        t.database_name = saved.database_name;
-                        t.table_context = saved.table_context;
-                        t.active_table_where = saved.active_table_where;
-                        if let Some(w) = t.active_table_where.as_deref()
-                            && let Some(grid) = &t.grid
-                        {
-                            grid.update(cx, |g, cx| g.set_where_clause(w, window, cx));
-                        }
-                        t.file_path = saved.file_path;
-                        t.saved_query_id = saved.saved_query_id;
-                        t.saved_snapshot = saved.saved_snapshot;
-                        t.minimized = saved.minimized;
-                        t.dirty = saved.sql != t.saved_snapshot;
-                        t
-                    })
-                    .collect();
+                let mut built = session.tabs;
+                if let Some(active) = built.get_mut(target_idx) {
+                    Self::hydrate_tab(active, &theme, &prefs, &completion_provider, window, cx);
+                }
                 (built, target_idx)
             } else {
                 let (starter_title, starter_query) = starter_tab_for_engine(&initial_engine);
@@ -879,7 +852,9 @@ impl KoshWorkspace {
             async {}
         }));
 
-        let saved_queries = load_saved_queries(extensions.config_dir());
+        let saved_queries = SavedQueries::open(extensions.config_dir());
+        let initial_status = profile_error.or_else(|| saved_queries.load_error.clone())
+            .unwrap_or_else(|| "Ready · Connect or run a query to start".to_string());
         let initial_probe = {
             let raw = tool_input.read(cx).value().to_string();
             auto_format_text(&raw, AutoFormatMode::Auto)
@@ -904,6 +879,7 @@ impl KoshWorkspace {
             completion_snapshot,
             completion_provider,
             profiles,
+            profile_load_failed,
             active_connection_id: active_conn_from_tab,
             active_table_context: None,
             catalogs: load_initial_cached_catalogs(extensions.config_dir(), active_conn_from_tab),
@@ -933,15 +909,10 @@ impl KoshWorkspace {
             inspector_filter_input,
             tools_filter_input,
             customize_filter_input,
-            expanded_settings_branches: [
-                "layer:root",
-                "branch:workspace",
-                "branch:grid",
-                "branch:themes",
-            ]
-            .into_iter()
-            .map(str::to_string)
-            .collect(),
+            expanded_settings_branches: ["layer:root", "branch:workspace"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
             customize_depth: 1,
             saved_queries,
             save_query_modal: None,
@@ -992,13 +963,12 @@ impl KoshWorkspace {
             ext_install_source_input,
             #[cfg(not(target_os = "macos"))]
             non_mac_menu_bar: ui_components::menu::AppMenuBar::new(window, cx),
+            sheet: None,
             show_search_everywhere: false,
             search_mode: SearchMode::Everything,
             search_input,
             search_scroll: ScrollHandle::new(),
             search_selected_idx: 0,
-            cached_workspace_files: Vec::new(),
-            cached_workspace_files_at: None,
             cached_search_results: Vec::new(),
             show_hidden_connections: false,
             hovered_connection_id: None,
@@ -1016,16 +986,18 @@ impl KoshWorkspace {
             color_picker: None,
             previous_focus: None,
             history: load_history(extensions.config_dir(), max_history_limit),
-            status_notice: "Ready · Connect or run a query to start".to_string(),
-            rss_mb: read_process_rss_mb(),
+            status_notice: initial_status,
+            memory: memory::MemorySample::default(),
             console_save_gen: 0,
             tab_use_seq: 1,
-            pending_reads: HashMap::new(),
+            pending_operations: HashMap::new(),
             _subscriptions: subs,
         };
 
         ws.expanded_nodes.insert("exp:saved-queries".to_string());
         ws.sync_completion_context();
+        // Sample on the existing frame. A separate refresh can allocate another drawable.
+        ws.sample_memory();
         // Never run restored SQL or open a remote connection on startup.
         if first_launch
             && let Some(profile) = ws.profiles.iter().find(|p| Some(p.id) == initial_conn_id)
@@ -1035,6 +1007,12 @@ impl KoshWorkspace {
             ws.connect_profile(profile.id, true, window, cx);
         }
 
+        if ws.crash_report_modal.is_some() || ws.post_update_notes_modal.is_some() {
+            ws.previous_focus = window.focused(cx);
+            ws.focus_handle.focus(window);
+        } else if offer_keys && first_launch && !ws.has_modal_open() {
+            ws.open_sheet(Page::Keys, window, cx);
+        }
         if auto_check_on_launch {
             ws.schedule_background_update_check(window, cx);
         }
@@ -1289,26 +1267,24 @@ impl KoshWorkspace {
         let tabs = self
             .tabs
             .iter()
-            .map(|t| PersistedConsoleTab {
-                id: t.id,
-                title: t.title.clone(),
-                connection_id: t.connection_id,
-                database_name: t.database_name.clone(),
-                table_context: t.table_context.clone(),
-                active_table_where: t.active_table_where.clone(),
-                engine: t.engine.clone(),
-                file_path: t.file_path.clone(),
-                saved_query_id: t.saved_query_id,
-                sql: t.current_sql(cx),
-                saved_snapshot: t.saved_snapshot.clone(),
-                minimized: t.minimized,
-            })
-            .collect();
-        let session = PersistedConsoleSession {
-            tabs,
-            active_idx: self.active_tab_idx,
-        };
-        save_console_session(self.extensions.config_dir(), &session);
+            .map(|t| {
+                let saved_snapshot = t.saved_snapshot.text().into_owned();
+                PersistedConsoleTab {
+                    id: t.id,
+                    title: t.title.clone(),
+                    connection_id: t.connection_id,
+                    database_name: t.database_name.clone(),
+                    table_context: t.table_context.clone(),
+                    active_table_where: t.active_table_where.clone(),
+                    engine: t.engine.clone(),
+                    file_path: t.file_path.clone(),
+                    saved_query_id: t.saved_query_id,
+                    sql: t.draft_sql(cx).unwrap_or_else(|| saved_snapshot.clone()),
+                    saved_snapshot,
+                    minimized: t.minimized,
+                }
+            });
+        save_console_session(self.extensions.config_dir(), tabs, self.active_tab_idx);
     }
 
     pub(crate) fn schedule_console_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1837,6 +1813,8 @@ impl Render for KoshWorkspace {
         }
 
         let theme = self.theme.clone();
+        let width = window.viewport_size().width;
+        let compact_chrome = width < px(940.0 * self.prefs.ui_scale);
         let active_profile = self
             .active_connection_id
             .and_then(|id| self.profiles.iter().find(|p| p.id == id))
@@ -1920,9 +1898,7 @@ impl Render for KoshWorkspace {
             }))
             .on_action(cx.listener(|this, _: &ReloadExtensions, _, cx| {
                 let _ = this.extensions.reload_all();
-                for drv in this.extensions.external_drivers() {
-                    this.manager.register_external_driver(drv);
-                }
+                this.manager.replace_external_drivers(this.extensions.external_drivers());
                 this.sync_completion_context();
                 this.apply_preferences(cx);
                 this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
@@ -2188,6 +2164,7 @@ impl Render for KoshWorkspace {
                 this.open_release_notes_modal(win, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenDiagnostics, win, cx| {
+                this.sample_memory();
                 this.tools_subtab = ToolsSubTab::Diagnostics;
                 this.reveal_section(WorkspaceSection::Tools, win, cx);
                 cx.notify();
@@ -2258,13 +2235,13 @@ impl Render for KoshWorkspace {
                                 .size(px(15.0))
                                 .text_color(theme.accent),
                         )
-                        .child(
+                        .when(cfg!(target_os = "macos"), |group| group.child(
                             div()
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(theme.accent)
-                                .child("KOSH"),
-                        );
+                                .child("Kosh"),
+                        ));
                     #[cfg(not(target_os = "macos"))]
                     {
                         left_group = left_group.child(div().h(px(24.0)).child(self.non_mac_menu_bar.clone()));
@@ -2282,9 +2259,10 @@ impl Render for KoshWorkspace {
                                     h_flex()
                                         .gap_1()
                                         .max_w(px(180.0))
+                                        .min_w_0()
                                         .items_center()
-                                        .child(div().w(px(6.0)).h(px(6.0)).rounded(r_pill(cx)).bg(env_col))
-                                        .child(
+                                        .child(div().flex_shrink_0().w(px(6.0)).h(px(6.0)).rounded(r_pill(cx)).bg(env_col))
+                                        .when(!compact_chrome, |group| group.child(
                                             div()
                                                 .text_xs()
                                                 .truncate()
@@ -2294,7 +2272,7 @@ impl Render for KoshWorkspace {
                                                     prof.name,
                                                     prof.engine.short_badge()
                                                 )),
-                                        ),
+                                        )),
                                 )
                             }),
                         )
@@ -2302,14 +2280,14 @@ impl Render for KoshWorkspace {
                         .child(
                             h_flex()
                                 .id("tb-search-everywhere")
-                                .flex_1()
-                                .min_w(px(140.0))
-                                .max_w(px(360.0))
+                                .map(|search| if compact_chrome {
+                                    search.flex_none().w(px(26.0)).justify_center()
+                                } else {
+                                    search.flex_1().min_w(px(90.0)).max_w(px(264.0)).px_2().justify_between()
+                                })
                                 .h(px(24.0))
-                                .px_2()
                                 .gap_1p5()
                                 .items_center()
-                                .justify_between()
                                 .rounded(r_md(cx))
                                 .bg(theme.bg_base.opacity(0.78))
                                 .border_1()
@@ -2317,35 +2295,22 @@ impl Render for KoshWorkspace {
                                 .hover(|s| s.bg(theme.bg_surface).border_color(theme.accent.opacity(0.85)))
                                 .cursor_pointer()
                                 .tooltip(|window, cx| {
-                                    Tooltip::new("Search Everywhere (⌘K) · Quick Open (⌘P) · Switch Panels (⇧⌘P)")
+                                    Tooltip::new(format!("Search tables and commands · {}", shortcut_label(cx, "search_everywhere")))
                                         .build(window, cx)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_search_with_mode(SearchMode::Everything, window, cx);
                                 }))
+                                .child(Icon::new(IconName::Search).size(px(12.5)).text_color(theme.text_secondary))
+                                .when(!compact_chrome, |search| search
                                 .child(
-                                    h_flex()
+                                    div()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .flex()
-                                                .items_center()
-                                                .text_color(theme.text_muted)
-                                                .child(Icon::new(IconName::Search).size(px(12.5))),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(rems(0.82))
-                                                .truncate()
-                                                .text_color(theme.text_muted)
-                                                .child("Search commands, tables, tabs..."),
-                                        ),
+                                        .text_size(rems(0.82))
+                                        .truncate()
+                                        .text_color(theme.text_muted)
+                                        .child("Find tables or commands"),
                                 )
                                 .child(
                                     div()
@@ -2364,11 +2329,11 @@ impl Render for KoshWorkspace {
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .text_color(theme.text_secondary)
                                         .child(shortcut_label(cx, "search_everywhere")),
-                                ),
+                                )),
                         )
                         .child({
                             let btn_sz = adaptive_control_size(&self.prefs);
-                            let tb_show_labels = self.prefs.toolbar_label_mode != "icons";
+                            let tb_show_labels = width >= px(1320.0 * self.prefs.ui_scale) && self.prefs.toolbar_label_mode != "icons";
                             h_flex()
                                 .gap_1()
                                 .flex_shrink_0()
@@ -2395,7 +2360,13 @@ impl Render for KoshWorkspace {
                                             this.new_console_tab(window, cx);
                                         })),
                                 )
-                                .child(
+                                .child(Button::new("tb-diagram").ghost().with_size(btn_sz).icon(IconName::Map)
+                                    .tooltip(format!("Schema diagram · {}", shortcut_label(cx, "schema_diagram")))
+                                    .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Diagram,w,cx))))
+                                .child(Button::new("tb-drivers").ghost().with_size(btn_sz).icon(IconName::Puzzle)
+                                    .tooltip(format!("Marketplace · {}", shortcut_label(cx, "marketplace")))
+                                    .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Drivers,w,cx))))
+                                .when(window.viewport_size().width >= px(780.), |el| el.child(
                                     Button::new("tb-layout-cycle")
                                         .ghost()
                                         .with_size(btn_sz)
@@ -2416,7 +2387,7 @@ impl Render for KoshWorkspace {
                                             };
                                             this.switch_layout_preset(next, window, cx);
                                         })),
-                                )
+                                ))
                                 .child(
                                     Button::new("tb-shortcuts")
                                         .ghost()
@@ -2552,15 +2523,16 @@ impl Render for KoshWorkspace {
                             .flex_shrink_0()
                             .gap_2p5()
                             .items_center()
-                            .child(
-                                div()
-                                    .text_color(if active_diag_ok {
-                                        theme.success
-                                    } else {
-                                        theme.warning
-                                    })
-                                    .child(active_diag),
-                            )
+                            .when(!active_diag.is_empty() && (!compact_chrome || !active_diag_ok || active_cols == 0), |bar| {
+                                let detail = active_diag.clone();
+                                bar.child(div()
+                                    .id("sb-query-diagnostic")
+                                    .max_w(px(if compact_chrome { 104.0 } else { 220.0 }))
+                                    .truncate()
+                                    .text_color(if active_diag_ok { theme.text_muted } else { theme.warning })
+                                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                                    .child(active_diag))
+                            })
                             .when(active_cols > 0 || active_latency > 0.0, |h| {
                                 let label = if active_cols > 0 {
                                     format!("{active_rows} rows · {active_cols} cols · {active_latency:.1} ms")
@@ -2573,7 +2545,7 @@ impl Render for KoshWorkspace {
                                         .child(label),
                                 )
                             })
-                            .child(
+                            .when(!compact_chrome || self.prefs.ui_scale != 1.0, |bar| bar.child(
                                 div()
                                     .id("sb-zoom-pill")
                                     .cursor_pointer()
@@ -2586,7 +2558,7 @@ impl Render for KoshWorkspace {
                                         this.apply_preferences(cx);
                                     }))
                                     .child(format!("Zoom {:.0}%", self.prefs.ui_scale * 100.0)),
-                            )
+                            ))
                             .child({
                                 let err_n = self.diagnostics.error_count();
                                 let col = if err_n > 0 { theme.danger } else { theme.text_muted };
@@ -2597,6 +2569,7 @@ impl Render for KoshWorkspace {
                                     .hover(|s| s.text_color(theme.text_primary))
                                     .tooltip(|w, cx| Tooltip::new("Open Crash & Query Diagnostics log").build(w, cx))
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        this.sample_memory();
                                         this.tools_subtab = ToolsSubTab::Diagnostics;
                                         this.reveal_section(WorkspaceSection::Tools, window, cx);
                                         cx.notify();
@@ -2641,12 +2614,22 @@ impl Render for KoshWorkspace {
                                 div()
                                     .id("sb-ram-pill")
                                     .text_color(theme.text_muted)
-                                    .tooltip(|w, cx| Tooltip::new("Current Kosh process physical RAM footprint").build(w, cx))
-                                    .child(format!("RAM {:.0} MB", read_process_rss_mb())),
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(theme.text_primary))
+                                    .tooltip({
+                                        let sample = self.memory;
+                                        move |w, cx| Tooltip::new(format!("{} · Click to refresh", sample.detail())).build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sample_memory();
+                                        cx.notify();
+                                    }))
+                                    .child(self.memory.label()),
                             ),
                     ),
             )
             // 4. Overlays / Modals
+            .when(self.sheet.is_some(), |root| root.child(self.render_sheet(window, cx)))
             .when(self.show_search_everywhere, |root| {
                 root.child(self.render_search_everywhere_modal(&theme, window, cx))
             })

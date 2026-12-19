@@ -28,13 +28,14 @@ impl OtpState {
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             // Blink the cursor when the window is active, pause when it's not.
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
-                    let focus_handle = this.focus_handle.clone();
-                    if focus_handle.is_focused(window) {
-                        this.blink_cursor.update(cx, |blink_cursor, cx| {
-                            blink_cursor.start(cx);
-                        });
-                    }
+                if this.focus_handle.is_focused(window) {
+                    this.blink_cursor.update(cx, |cursor, cx| {
+                        if window.is_window_active() {
+                            cursor.start(cx);
+                        } else {
+                            cursor.stop(cx);
+                        }
+                    });
                 }
             }),
             cx.on_focus(&focus_handle, window, Self::on_focus),

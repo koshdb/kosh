@@ -172,6 +172,7 @@ pub struct UiPreferences {
     pub query_timeout_secs: u64,
     pub border_radius: f32,
     pub show_line_numbers: bool,
+    pub blink_cursor: bool,
     pub show_null_badges: bool,
     pub compact_sidebar: bool,
     pub show_focus_indicator: bool,
@@ -194,6 +195,7 @@ pub struct UiPreferences {
     pub ui_scale: f32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    pub update_interval_hours: u32,
     #[serde(default = "default_true")]
     pub include_beta_updates: bool,
     #[serde(default = "default_shelf_position")]
@@ -364,18 +366,19 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             active_theme_id: "modern-dark".to_string(),
-            layout_preset: "datagrip-studio".to_string(),
+            layout_preset: "vscode-minimal".to_string(),
             ui_font_family: "IBM Plex Sans".to_string(),
             mono_font_family: "Lilex".to_string(),
             ui_font_size: 14.0,
             editor_font_size: 14.0,
-            grid_row_height: 29.0,
-            panel_gap: 4.0,
+            grid_row_height: 24.0,
+            panel_gap: 1.0,
             ui_density: 1.0,
-            page_size: 500,
+            page_size: 150,
             query_timeout_secs: 30,
-            border_radius: 6.0,
+            border_radius: 3.0,
             show_line_numbers: true,
+            blink_cursor: false,
             show_null_badges: true,
             compact_sidebar: false,
             show_focus_indicator: true,
@@ -390,6 +393,7 @@ impl Default for UiPreferences {
             explorer_detailed: false,
             ui_scale: 1.0,
             auto_check_updates: true,
+            update_interval_hours: 6,
             include_beta_updates: true,
             tab_shelf_position: default_shelf_position(),
             shelf_include_console_tabs: false,

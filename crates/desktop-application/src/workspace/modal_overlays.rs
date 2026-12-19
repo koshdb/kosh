@@ -8,7 +8,7 @@ use gpui::{
 use std::rc::Rc;
 use database_domain::{
     EngineKind, EnvironmentTag,
-    TlsMode, synthesize_table_ddl,
+    synthesize_table_ddl,
 };
 use ui_components::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
@@ -1063,6 +1063,7 @@ impl KoshWorkspace {
         let env_focused = modal.env_focus.is_focused(window);
         let tls_focused = modal.tls_focus.is_focused(window);
         let ro_focused = modal.ro_focus.is_focused(window);
+        let idle_focused = modal.idle_focus.is_focused(window);
         let save_focused = modal.save_focus.is_focused(window);
 
         let field_label = |txt: &'static str| {
@@ -1210,7 +1211,7 @@ impl KoshWorkspace {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(field_label("Quick Connection URI"))
+                        .child(field_label("Connection URI · overrides host and port"))
                         .child(
                             h_flex()
                                 .gap_1p5()
@@ -1291,7 +1292,7 @@ impl KoshWorkspace {
                     col.child(
                         v_flex()
                             .gap_1()
-                            .child(field_label("Database File Path (or :memory:)"))
+                            .child(field_label(if modal.engine == EngineKind::LibSql { "Database URL or local path" } else { "Database file or :memory:" }))
                             .child(Input::new(&modal.file_input).with_size(Size::Small)),
                     )
                 })
@@ -1388,7 +1389,7 @@ impl KoshWorkspace {
                                         .child(Icon::new(IconName::DbShield).size(px(13.0))),
                                 )
                                 .children(
-                                    [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require]
+                                    crate::dialog_states::ConnectionModalState::TLS_MODES
                                         .into_iter()
                                         .map(|tls| {
                                             let active = modal.tls_mode == tls;
@@ -1464,7 +1465,42 @@ impl KoshWorkspace {
                                         })),
                                 ),
                         ),
-                        ),
+                )
+                .when(modal.has_idle_control(), |body| {
+                    let current = modal.idle_seconds();
+                    let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
+                    let custom = !presets.iter().any(|(secs, _)| *secs == current);
+                    body.child(
+                        h_flex()
+                            .id("conn-idle")
+                            .track_focus(&modal.idle_focus)
+                            .focus_ring(idle_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("Release idle browsing connections after"))
+                            .when(custom, |row| row.child(
+                                div().text_size(rems(0.86)).text_color(theme.accent)
+                                    .child(format!("{current} sec"))
+                            ))
+                            .children(presets.into_iter().map(|(secs, label)| {
+                                let button = Button::new(SharedString::from(format!("idle-{secs}")))
+                                    .compact()
+                                    .with_size(Size::XSmall)
+                                    .label(label)
+                                    .tooltip("Browsing reconnects on demand. Running SQL keeps the session open.");
+                                (if secs == current { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_idle_seconds(secs);
+                                            m.idle_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                }),
                 )
                 .when_some(modal.status.as_ref(), |col, (is_err, msg)| {
                     let tone = if *is_err { theme.danger } else { theme.success };
@@ -2085,9 +2121,6 @@ impl KoshWorkspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let md_preview = format_crash_report_markdown(&report);
-        let md_copy = md_preview.clone();
-        let gh_url = build_github_issue_url(&report);
         let crash_dir = self.diagnostics.crashes_dir().to_path_buf();
 
         modal_backdrop(
@@ -2114,7 +2147,7 @@ impl KoshWorkspace {
                                         .text_sm()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(theme.danger)
-                                        .child("Kosh Crash & Fault Diagnostics"),
+                                        .child("Session diagnostics"),
                                 ),
                         )
                         .child(
@@ -2132,7 +2165,7 @@ impl KoshWorkspace {
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child("Passwords, connection tokens, and credentials are scrubbed automatically. Submit or copy this trace so we can fix it immediately."),
+                        .child("The GitHub draft includes only the Kosh version and platform. Review copied details for private data before sharing."),
                 )
                 .child(
                     v_flex()
@@ -2246,13 +2279,16 @@ impl KoshWorkspace {
                                     Button::new("crash-copy-md")
                                         .outline()
                                         .with_size(Size::Small)
-                                        .label("Copy Report")
+                                        .label("Copy details")
+                                        .tooltip("Copy this incident and stack trace without recent events")
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut details = report.clone();
+                                            details.recent_events.clear();
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                md_copy.clone(),
+                                                format_crash_report_markdown(&details),
                                             ));
                                             this.status_notice =
-                                                "Copied sanitized crash report to clipboard."
+                                                "Copied incident details. Review before sharing."
                                                     .to_string();
                                             cx.notify();
                                         })),
@@ -2261,10 +2297,9 @@ impl KoshWorkspace {
                                     Button::new("crash-submit-gh")
                                         .primary()
                                         .with_size(Size::Small)
-                                        .label("Submit on GitHub")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            open_url_in_os(&gh_url);
-                                            this.close_all_modals(window, cx);
+                                        .label("Open GitHub draft")
+                                        .on_click(cx.listener(|_, _, _, _| {
+                                            open_url_in_os(&build_github_issue_url());
                                         })),
                                 ),
                         ),
@@ -2276,12 +2311,11 @@ impl KoshWorkspace {
     pub(super) fn render_commit_diff_modal(
         &self,
         theme: &ResolvedKoshTheme,
-        stmts: Vec<String>,
+        stmts_exec: GridCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let preview = stmts.join("\n");
-        let stmts_exec = stmts;
+        let preview = stmts_exec.statements.join("\n");
         modal_backdrop(
             cx.listener(|this, _, window, cx| {
                 this.close_all_modals(window, cx);
@@ -2296,7 +2330,7 @@ impl KoshWorkspace {
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("Review & Commit {} SQL Statement(s)", stmts_exec.len())),
+                        .child(format!("Review changes · {} statements", stmts_exec.statements.len())),
                 )
                 .child(
                     div()
@@ -2337,7 +2371,7 @@ impl KoshWorkspace {
                                 .primary()
                                 .with_size(Size::Small)
                                 .icon(IconName::Check)
-                                .label("Execute Transaction")
+                                .label("Apply changes")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.execute_commit_statements(stmts_exec.clone(), window, cx);
                                 })),

@@ -2,14 +2,14 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
 use redis::aio::MultiplexedConnection;
-use redis::{Client, Value as RedisValue};
+use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo, Value as RedisValue};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Mutex;
 use database_domain::{
     CatalogSnapshot, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind, GridData,
-    KeyNamespaceInfo, QueryResult, SchemaInfo, TlsMode, Value,
+    KeyNamespaceInfo, QueryResult, SchemaInfo, Value,
 };
 
 use crate::session_manager::{DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider};
@@ -21,41 +21,42 @@ pub struct RedisValkeySession {
     read_only: bool,
 }
 
+fn redis_connection_info(profile: &ConnectionProfile) -> Result<ConnectionInfo> {
+    let strict = profile.tls_mode.requires_tls();
+    if let Some(uri) = profile.uri.as_deref().filter(|uri| !uri.is_empty()) {
+        let info = uri.into_connection_info().context("Invalid Redis/Valkey connection URL")?;
+        anyhow::ensure!(
+            !strict || matches!(info.addr(), ConnectionAddr::TcpTls { insecure: false, .. }),
+            "This profile requires a rediss:// URL with certificate verification"
+        );
+        return Ok(info);
+    }
+    let host = profile.host.clone();
+    let port = profile.effective_port();
+    let addr = if strict {
+        ConnectionAddr::TcpTls { host, port, insecure: false, tls_params: None }
+    } else {
+        ConnectionAddr::Tcp(host, port)
+    };
+    let mut auth = RedisConnectionInfo::default();
+    if !profile.database.is_empty() {
+        let db = profile.database.parse::<u32>().context("Expected a numeric Redis database")?;
+        auth = auth.set_db(i64::from(db));
+    }
+    if !profile.username.is_empty() {
+        auth = auth.set_username(&profile.username);
+    }
+    if !profile.password.is_empty() {
+        auth = auth.set_password(&profile.password);
+    }
+    Ok(addr.into_connection_info()?.set_redis_settings(auth))
+}
+
 impl RedisValkeySession {
     pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
         ensure_tls_crypto_provider();
         let conn_timeout = connect_timeout_for(profile);
-        let url = if let Some(uri) = &profile.uri
-            && !uri.is_empty()
-        {
-            uri.clone()
-        } else {
-            let scheme = if matches!(profile.tls_mode, TlsMode::Require | TlsMode::VerifyFull) {
-                "rediss"
-            } else {
-                "redis"
-            };
-            let auth = if !profile.username.is_empty() && !profile.password.is_empty() {
-                format!("{}:{}@", profile.username, profile.password)
-            } else if !profile.password.is_empty() {
-                format!(":{}@", profile.password)
-            } else {
-                String::new()
-            };
-            let db_idx = if profile.database.is_empty() {
-                "0"
-            } else {
-                profile.database.as_str()
-            };
-            format!(
-                "{scheme}://{auth}{}:{}/{}",
-                profile.host,
-                profile.effective_port(),
-                db_idx
-            )
-        };
-
-        let client = Client::open(url).context("Invalid Redis/Valkey connection URL")?;
+        let client = Client::open(redis_connection_info(profile)?)?;
         let mut conn = tokio::time::timeout(
             conn_timeout,
             client.get_multiplexed_async_connection(),
@@ -498,4 +499,32 @@ fn split_shell_args(input: &str) -> Result<Vec<String>> {
         args.push(current);
     }
     Ok(args)
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use database_domain::TlsMode;
+
+    #[test]
+    fn strict_redis_transport_keeps_secrets_out_of_the_endpoint() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::Valkey);
+        profile.tls_mode = TlsMode::Require;
+        profile.username = "hello@host".into();
+        profile.password = "a:b/?#@%".into();
+        profile.database = "5".into();
+        let info = redis_connection_info(&profile).unwrap();
+        assert!(matches!(info.addr(), ConnectionAddr::TcpTls { insecure: false, .. }));
+        assert_eq!(info.redis_settings().username(), Some("hello@host"));
+        assert_eq!(info.redis_settings().password(), Some("a:b/?#@%"));
+        assert_eq!(info.redis_settings().db(), 5);
+        for url in ["redis://localhost:6379", "rediss://localhost:6379/#insecure"] {
+            profile.uri = Some(url.into());
+            assert!(redis_connection_info(&profile).is_err());
+        }
+        for url in ["rediss://localhost:6379/0", "valkeys://localhost:6379/0"] {
+            profile.uri = Some(url.into());
+            assert!(redis_connection_info(&profile).is_ok());
+        }
+    }
 }

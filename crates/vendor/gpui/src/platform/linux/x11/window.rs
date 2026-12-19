@@ -1,3 +1,4 @@
+use super::software::SoftwareRenderer;
 use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
@@ -227,6 +228,34 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
     set
 }
 
+enum Renderer {
+    Vulkan(Box<BladeRenderer>),
+    Software(SoftwareRenderer),
+}
+
+impl Renderer {
+    fn viewport_size(&self) -> gpu::Extent {
+        match self {
+            Self::Vulkan(renderer) => renderer.viewport_size(),
+            Self::Software(renderer) => renderer.size,
+        }
+    }
+
+    fn update_drawable_size(&mut self, size: Size<DevicePixels>) {
+        match self {
+            Self::Vulkan(renderer) => renderer.update_drawable_size(size),
+            Self::Software(renderer) => renderer.resize(size),
+        }
+    }
+
+    fn gpu_specs(&self) -> GpuSpecs {
+        match self {
+            Self::Vulkan(renderer) => renderer.gpu_specs(),
+            Self::Software(renderer) => renderer.specs(),
+        }
+    }
+}
+
 struct RawWindow {
     connection: *mut c_void,
     screen_id: usize,
@@ -257,11 +286,10 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
-    renderer: BladeRenderer,
+    renderer: Renderer,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
-    background_appearance: WindowBackgroundAppearance,
     maximized_vertical: bool,
     maximized_horizontal: bool,
     hidden: bool,
@@ -273,12 +301,6 @@ pub struct X11WindowState {
     edge_constraints: Option<EdgeConstraints>,
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
-}
-
-impl X11WindowState {
-    fn is_transparent(&self) -> bool {
-        self.background_appearance != WindowBackgroundAppearance::Opaque
-    }
 }
 
 #[derive(Clone)]
@@ -385,9 +407,10 @@ impl X11WindowState {
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
-        gpu_context: &BladeContext,
+        gpu_context: Option<&BladeContext>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
+        compositor_present: bool,
         client_side_decorations_supported: bool,
         x_main_screen_index: usize,
         x_window: xproto::Window,
@@ -402,13 +425,15 @@ impl X11WindowState {
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
-        let visual = match visual_set.transparent {
-            Some(visual) => visual,
-            None => {
-                log::warn!("Unable to find a transparent visual",);
-                visual_set.inherit
-            }
-        };
+        // The visual determines Vulkan's supported composite alpha modes.
+        // Requesting OPAQUE on an ARGB visual can produce a black window on Mesa.
+        // Software Vulkan on X11 can also fail to present 32-bit visuals
+        // even when the alpha mode matches. Prefer the 24-bit visual there.
+        let alpha_visual = visual_set.transparent.filter(|_| {
+            compositor_present && gpu_context.is_some_and(|gpu| !gpu.is_software_emulated())
+        });
+        let transparent = alpha_visual.is_some();
+        let visual = alpha_visual.or(visual_set.opaque).unwrap_or(visual_set.inherit);
         log::info!("Using {:?}", visual);
 
         let colormap = if visual.colormap != 0 {
@@ -642,7 +667,7 @@ impl X11WindowState {
 
             xcb_flush(xcb);
 
-            let renderer = {
+            let renderer = if let Some(gpu_context) = gpu_context {
                 let raw_window = RawWindow {
                     connection: as_raw_xcb_connection::AsRawXcbConnection::as_raw_xcb_connection(
                         xcb,
@@ -655,13 +680,17 @@ impl X11WindowState {
                     // Note: this has to be done after the GPU init, or otherwise
                     // the sizes are immediately invalidated.
                     size: query_render_extent(xcb, x_window)?,
-                    // We set it to transparent by default, even if we have client-side
-                    // decorations, since those seem to work on X11 even without `true` here.
-                    // If the window appearance changes, then the renderer will get updated
-                    // too
-                    transparent: false,
+                    transparent,
                 };
-                BladeRenderer::new(gpu_context, &raw_window, config)?
+                let renderer = BladeRenderer::new(gpu_context, &raw_window, config)?;
+                log::info!("Using the Vulkan renderer");
+                Renderer::Vulkan(Box::new(renderer))
+            } else {
+                Renderer::Software(SoftwareRenderer::new(
+                    xcb.clone(),
+                    x_window,
+                    query_render_extent(xcb, x_window)?,
+                )?)
             };
 
             let display = Rc::new(X11Display::new(xcb, scale_factor, x_screen_index)?);
@@ -684,7 +713,6 @@ impl X11WindowState {
                 hidden: false,
                 appearance,
                 handle,
-                background_appearance: WindowBackgroundAppearance::Opaque,
                 destroyed: false,
                 client_side_decorations_supported,
                 decorations: WindowDecorations::Server,
@@ -720,7 +748,9 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 impl Drop for X11Window {
     fn drop(&mut self) {
         let mut state = self.0.state.borrow_mut();
-        state.renderer.destroy();
+        if let Renderer::Vulkan(renderer) = &mut state.renderer {
+            renderer.destroy();
+        }
 
         let destroy_x_window = maybe!({
             check_reply(
@@ -764,9 +794,10 @@ impl X11Window {
         handle: AnyWindowHandle,
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
-        gpu_context: &BladeContext,
+        gpu_context: Option<&BladeContext>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
+        compositor_present: bool,
         client_side_decorations_supported: bool,
         x_main_screen_index: usize,
         x_window: xproto::Window,
@@ -783,6 +814,7 @@ impl X11Window {
                 gpu_context,
                 params,
                 xcb,
+                compositor_present,
                 client_side_decorations_supported,
                 x_main_screen_index,
                 x_window,
@@ -1135,9 +1167,6 @@ impl X11WindowStatePtr {
     pub fn set_appearance(&mut self, appearance: WindowAppearance) {
         let mut state = self.state.borrow_mut();
         state.appearance = appearance;
-        let is_transparent = state.is_transparent();
-        state.renderer.update_transparency(is_transparent);
-        state.appearance = appearance;
         drop(state);
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut fun) = callbacks.appearance_changed {
@@ -1377,11 +1406,9 @@ impl PlatformWindow for X11Window {
         Ok(())
     }
 
-    fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
-        let mut state = self.0.state.borrow_mut();
-        state.background_appearance = background_appearance;
-        let transparent = state.is_transparent();
-        state.renderer.update_transparency(transparent);
+    fn set_background_appearance(&self, _: WindowBackgroundAppearance) {
+        // X11 fixes the visual at creation. Background opacity is painted by
+        // the application and must not change the swapchain's alpha mode.
     }
 
     fn minimize(&self) {
@@ -1472,12 +1499,20 @@ impl PlatformWindow for X11Window {
 
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
-        inner.renderer.draw(scene);
+        match &mut inner.renderer {
+            Renderer::Vulkan(renderer) => renderer.draw(scene),
+            Renderer::Software(renderer) => {
+                renderer.draw(scene).log_err();
+            }
+        }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         let inner = self.0.state.borrow();
-        inner.renderer.sprite_atlas().clone()
+        match &inner.renderer {
+            Renderer::Vulkan(renderer) => renderer.sprite_atlas().clone(),
+            Renderer::Software(renderer) => renderer.atlas.clone(),
+        }
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {
@@ -1637,18 +1672,7 @@ impl PlatformWindow for X11Window {
             return;
         };
 
-        match decorations {
-            WindowDecorations::Server => {
-                state.decorations = WindowDecorations::Server;
-                let is_transparent = state.is_transparent();
-                state.renderer.update_transparency(is_transparent);
-            }
-            WindowDecorations::Client => {
-                state.decorations = WindowDecorations::Client;
-                let is_transparent = state.is_transparent();
-                state.renderer.update_transparency(is_transparent);
-            }
-        }
+        state.decorations = decorations;
 
         drop(state);
         let mut callbacks = self.0.callbacks.borrow_mut();

@@ -27,11 +27,12 @@ pub use session_manager::{
     extract_first_statement, extract_statement_at_cursor, split_sql_statements,
 };
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "driver-sqlite", feature = "driver-duckdb")))]
 mod tests {
     use super::*;
     use database_domain::{ConnectionProfile, EngineKind};
 
+    #[cfg(feature = "driver-sqlite")]
     #[tokio::test]
     async fn cancelled_catalog_cannot_replace_a_new_session() {
         let manager = std::sync::Arc::new(ConnectionManager::new().unwrap());
@@ -47,6 +48,7 @@ mod tests {
         assert_eq!(manager.active_connection_count(), 0);
     }
 
+    #[cfg(feature = "driver-sqlite")]
     #[tokio::test]
     async fn sqlite_sample_playground_connects_introspects_and_queries() {
         let mut profile = ConnectionProfile::new("Playground SQLite", EngineKind::Sqlite);
@@ -77,6 +79,7 @@ mod tests {
         assert!(!explain.is_empty());
     }
 
+    #[cfg(feature = "driver-duckdb")]
     #[tokio::test]
     async fn duckdb_sample_connects_and_queries() {
         let mut profile = ConnectionProfile::new("Analytics DuckDB", EngineKind::DuckDb);
@@ -96,6 +99,7 @@ mod tests {
         assert_eq!(res.grid.row_count, 4);
     }
 
+    #[cfg(feature = "driver-sqlite")]
     #[tokio::test]
     async fn explain_strips_leading_comments_and_trailing_semicolons() {
         let extracted = extract_first_statement(

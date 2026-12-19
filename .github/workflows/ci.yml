@@ -12,7 +12,23 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  components:
+    name: Verify component snapshots
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          rustc --edition=2024 -D warnings scripts/check_components.rs -o "$RUNNER_TEMP/check-components"
+          "$RUNNER_TEMP/check-components"
+
   check-linux:
     name: Test (Linux x86_64)
     runs-on: ubuntu-24.04
@@ -23,13 +39,27 @@ jobs:
       - name: Install Linux GUI dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config xvfb xauth xdotool imagemagick mesa-vulkan-drivers
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Verify first launch and keyboard navigation
+        env:
+          KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
+        run: |
+          cargo build --locked -p desktop-application
+          bash scripts/test_linux_renderers.sh target/debug/kosh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-workbench
+          path: ${{ runner.temp }}/workbench/*/*.png
+          retention-days: 5
+          if-no-files-found: ignore
 
   check-macos:
     name: Test (macOS)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

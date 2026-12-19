@@ -27,7 +27,7 @@ use crate::toast_notifications::{
 };
 use crate::saved_query_library::AutoFormatMode;
 use crate::theme_and_preferences_bridge::{ResolvedKoshTheme, adaptive_control_size, adaptive_input_size, r_xs};
-use crate::release_auto_updater::{PostUpdateNotes, ReleaseInfo, UpdateStatus};
+use crate::release_auto_updater::{PostUpdateNotes, ReleaseInfo, UpdateCheck, UpdateStatus};
 
 
 use super::persistence_helpers::*;
@@ -83,6 +83,7 @@ impl KoshWorkspace {
                                 cx.notify();
                             })))
                             .child(self.subtab_button("tt-diag", "Diagnostics", self.tools_subtab == ToolsSubTab::Diagnostics, cx.listener(|this, _, _, cx| {
+                                this.sample_memory();
                                 this.tools_subtab = ToolsSubTab::Diagnostics;
                                 cx.notify();
                             }))),
@@ -382,14 +383,17 @@ impl KoshWorkspace {
                                             .with_size(btn_sz)
                                             .label("Reload")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                let _ = this.extensions.reload_all();
-                                                for drv in this.extensions.external_drivers() {
-                                                    this.manager.register_external_driver(drv);
+                                                if let Err(error) = this.extensions.reload_all() {
+                                                    this.status_notice = format!("Could not reload extensions. {error:#}");
+                                                    cx.notify();
+                                                    return;
                                                 }
+                                                this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 let _ = window;
-                                                this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
+                                                this.status_notice = this.extensions.load_issue()
+                                                    .unwrap_or_else(|| "Reloaded extensions.".into());
                                                 cx.notify();
                                             })),
                                     ),
@@ -435,7 +439,7 @@ impl KoshWorkspace {
                                             })),
                                     ),
                             )
-                            .child(div().text_xs().text_color(theme.text_muted).child("Drop an extension.toml + init.rhai folder or paste https://github.com/owner/repo.")),
+                            .child(div().text_xs().text_color(theme.text_muted).child("GitHub accepts themes and snippets. Only install scripts or native drivers from local folders you trust.")),
                     )
                     .children(
                         exts.into_iter()
@@ -479,7 +483,12 @@ impl KoshWorkspace {
                                                     .with_size(btn_sz)
                                                     .label("Remove")
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let _ = this.extensions.remove_extension(&id_rm);
+                                                        if let Err(error) = this.extensions.remove_extension(&id_rm) {
+                                                            this.status_notice = format!("Could not remove extension. {error:#}");
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                         this.sync_completion_context();
                                                         this.apply_preferences(cx);
                                                         this.status_notice = "Removed extension.".to_string();
@@ -487,7 +496,12 @@ impl KoshWorkspace {
                                                     })),
                                             )
                                             .child(Switch::new(SharedString::from(format!("ext-sw-{id}"))).with_size(in_sz).checked(enabled).on_click(cx.listener(move |this, val, _, cx| {
-                                                let _ = this.extensions.set_extension_enabled(&id, *val);
+                                                if let Err(error) = this.extensions.set_extension_enabled(&id, *val) {
+                                                    this.status_notice = format!("Could not change extension. {error:#}");
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                this.manager.replace_external_drivers(this.extensions.external_drivers());
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 cx.notify();
@@ -495,6 +509,9 @@ impl KoshWorkspace {
                                     ),
                             )
                             .child(div().text_xs().text_color(theme.text_muted).child(ext.manifest.description))
+                            .when(enabled && ext.status != "Active", |column| {
+                                column.child(div().text_xs().text_color(theme.danger).child(ext.status))
+                            })
                     }))
                     .child(
                         h_flex()
@@ -603,13 +620,23 @@ impl KoshWorkspace {
     }
 
     pub(super) fn schedule_background_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let include_beta = self.prefs.include_beta_updates;
         let updater = self.updater.clone();
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(2))
                 .await;
+            let Ok(Some((include_beta, interval_hours))) = this.update_in(cx, |this, _, _| {
+                this.prefs.auto_check_updates.then_some((
+                    this.prefs.include_beta_updates,
+                    this.prefs.update_interval_hours,
+                ))
+            }) else {
+                return;
+            };
+            if !matches!(updater.begin_check(UpdateCheck::OnLaunch { interval_hours }), Ok(true)) {
+                return;
+            }
             // Release startup font-discovery, shader-compile, and initial schema-load allocator pages.
             super::persistence_helpers::trim_allocator_caches();
             let upd = updater.clone();
@@ -645,7 +672,7 @@ impl KoshWorkspace {
                     );
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -658,6 +685,21 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let check = if silent {
+            UpdateCheck::OnLaunch { interval_hours: self.prefs.update_interval_hours }
+        } else {
+            UpdateCheck::Manual
+        };
+        match self.updater.begin_check(check) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                self.status_notice = error.to_string();
+                self.updater.set_status(UpdateStatus::Errored { message: error.to_string() });
+                cx.notify();
+                return;
+            }
+        }
         let include_beta = self.prefs.include_beta_updates;
         let updater = self.updater.clone();
         let manager = self.manager.clone();
@@ -722,7 +764,7 @@ impl KoshWorkspace {
                     }
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -740,33 +782,24 @@ impl KoshWorkspace {
         self.status_notice = format!("Downloading Kosh v{}...", info.version);
         cx.notify();
 
-        let upd_poll = updater.clone();
-        let poll_task = cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(120))
-                    .await;
-                let st = upd_poll.status();
-                let done = matches!(
-                    st,
-                    UpdateStatus::ReadyToRestart { .. }
-                        | UpdateStatus::Errored { .. }
-                        | UpdateStatus::Idle
-                        | UpdateStatus::UpToDate { .. }
-                );
-                let _ = this.update_in(cx, |_, _, cx| cx.notify());
-                if done {
+        // Redraw on progress events, coalescing updates while the window is busy.
+        let (mut progress, mut changes) = futures::channel::mpsc::channel::<()>(1);
+        cx.spawn_in(window, async move |this, cx| {
+            use futures::StreamExt as _;
+            while changes.next().await.is_some() {
+                if this.update_in(cx, |_, _, cx| cx.notify()).is_err() {
                     break;
                 }
             }
-        });
-        poll_task.detach();
+        }).detach();
 
         cx.spawn_in(window, async move |this, cx| {
             let upd = updater.clone();
             let rel = info.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                upd.download_and_install(&rel, |_| {}).await
+                upd.download_and_install(&rel, |_| {
+                    let _ = progress.try_send(());
+                }).await
             })
             .await;
 
@@ -800,7 +833,7 @@ impl KoshWorkspace {
                     }
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -866,9 +899,7 @@ impl KoshWorkspace {
                 Ok(m) => {
                     self.ext_install_source_input
                         .update(cx, |i, cx| i.set_value("", window, cx));
-                    for drv in self.extensions.external_drivers() {
-                        self.manager.register_external_driver(drv);
-                    }
+                    self.manager.replace_external_drivers(self.extensions.external_drivers());
                     self.sync_completion_context();
                     self.apply_preferences(cx);
                     self.status_notice = format!("Installed extension: {} v{}", m.name, m.version);
@@ -884,14 +915,13 @@ impl KoshWorkspace {
         let ext_host = self.extensions.clone();
         let manager = self.manager.clone();
         let src = raw.clone();
-        let src_err = src.clone();
         self.status_notice = format!("Downloading extension from {src}...");
         cx.notify();
 
         cx.spawn_in(window, async move |this, cx| {
             let host = ext_host.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                install_github_extension_archive(&src, &host).await
+                crate::extension_archive::install(&src, &host).await
             })
             .await;
 
@@ -900,9 +930,7 @@ impl KoshWorkspace {
                     Ok(m) => {
                         this.ext_install_source_input
                             .update(cx, |i, cx| i.set_value("", window, cx));
-                        for drv in this.extensions.external_drivers() {
-                            this.manager.register_external_driver(drv);
-                        }
+                        this.manager.replace_external_drivers(this.extensions.external_drivers());
                         this.sync_completion_context();
                         this.apply_preferences(cx);
                         this.status_notice =
@@ -910,12 +938,12 @@ impl KoshWorkspace {
                     }
                     Err(err) => {
                         let msg = format!("{err:#}");
-                        record_diag_error("extension", format!("Install failed ({src_err}): {msg}"), None);
+                        record_diag_error("extension", format!("Install failed. {msg}"), None);
                         this.status_notice = format!("Extension install failed: {msg}");
                     }
                 }
                 super::persistence_helpers::trim_allocator_caches();
-                this.rss_mb = super::persistence_helpers::read_process_rss_mb();
+                this.sample_memory();
                 cx.notify();
             });
         })
@@ -939,8 +967,9 @@ impl KoshWorkspace {
             .trim()
             .to_ascii_lowercase();
         let filtered_crashes: Vec<_> = crashes
-            .into_iter()
-            .filter(|rep| {
+            .iter()
+            .enumerate()
+            .filter(|(_, rep)| {
                 tools_q.is_empty()
                     || ui_components::command_palette::fuzzy_matches(&tools_q, &rep.message)
                     || ui_components::command_palette::fuzzy_matches(&tools_q, &rep.panic_location)
@@ -963,6 +992,10 @@ impl KoshWorkspace {
             .min_w_0()
             .pb_2()
             .overflow_scrollbar()
+            .child(
+                div().px_2().py_1().text_xs().text_color(theme.text_muted)
+                    .child(self.memory.detail()),
+            )
             .child(
                 h_flex()
                     .px_2()
@@ -994,15 +1027,17 @@ impl KoshWorkspace {
                                 Button::new("diag-copy-rep")
                                     .outline()
                                     .with_size(btn_sz)
-                                    .label("Copy Bundle")
+                                    .label("Copy diagnostics")
+                                    .tooltip("Includes recent events and memory totals. Review before sharing.")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let rep = this
                                             .diagnostics
                                             .export_current_diagnostics_report("Diagnostics Snapshot");
-                                        let md = format_crash_report_markdown(&rep);
+                                        this.sample_memory();
+                                        let md = format!("{}\n{}\n", format_crash_report_markdown(&rep), this.memory.detail());
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(md));
                                         this.status_notice =
-                                            "Copied sanitized diagnostic bundle to clipboard."
+                                            "Copied diagnostics and recent events. Review before sharing."
                                                 .to_string();
                                         cx.notify();
                                     })),
@@ -1011,14 +1046,12 @@ impl KoshWorkspace {
                                 Button::new("diag-gh-issue")
                                     .primary()
                                     .with_size(btn_sz)
-                                    .label("Report Bug")
+                                    .label("GitHub draft")
+                                    .tooltip("Opens a draft with only the app version and platform")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let rep = this
-                                            .diagnostics
-                                            .export_current_diagnostics_report("Bug / Error Report");
-                                        open_url_in_os(&build_github_issue_url(&rep));
+                                        open_url_in_os(&build_github_issue_url());
                                         this.status_notice =
-                                            "Opened pre-filled GitHub issue on koshdb/kosh."
+                                            "Opened GitHub draft. Diagnostics stayed local."
                                                 .to_string();
                                         cx.notify();
                                     })),
@@ -1046,10 +1079,11 @@ impl KoshWorkspace {
                         .text_xs()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.danger)
-                        .child(format!("SAVED CRASH REPORTS ({crash_cnt})")),
+                        .child(format!("Recent reports · showing {} of {crash_cnt}", crash_cnt.min(6))),
                 )
-                .children(filtered_crashes.into_iter().take(6).enumerate().map(|(ix, rep)| {
-                    let rep_open = rep.clone();
+                .children(filtered_crashes.into_iter().take(6).map(|(ix, rep)| {
+                    let (message, location) = (rep.message.clone(), rep.panic_location.clone());
+                    let timestamp = rep.timestamp_utc.clone();
                     h_flex()
                         .id(("diag-crash-row", ix))
                         .px_2()
@@ -1069,14 +1103,14 @@ impl KoshWorkspace {
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(theme.danger)
                                         .truncate()
-                                        .child(rep.message),
+                                        .child(message),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(theme.text_muted)
                                         .truncate()
-                                        .child(format!("{} · {}", rep.timestamp_utc, rep.panic_location)),
+                                        .child(format!("{timestamp} · {location}")),
                                 ),
                         )
                         .child(
@@ -1085,8 +1119,15 @@ impl KoshWorkspace {
                                 .with_size(btn_sz)
                                 .label("Inspect")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.crash_report_modal = Some(rep_open.clone());
-                                    this.focus_handle.focus(window);
+                                    let reports = this.diagnostics.list_crash_reports();
+                                    if let Some(report) = reports.get(ix).and_then(|r| r.open())
+                                    {
+                                        this.capture_previous_focus(window, cx);
+                                        this.crash_report_modal = Some(report);
+                                        this.focus_handle.focus(window);
+                                    } else {
+                                        this.status_notice = "Report unavailable. Check the diagnostics folder.".into();
+                                    }
                                     cx.notify();
                                 })),
                         )

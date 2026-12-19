@@ -351,13 +351,14 @@ impl InputState {
             cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
             // Blink the cursor when the window is active, pause when it's not.
             cx.observe_window_activation(window, |input, window, cx| {
-                if window.is_window_active() {
-                    let focus_handle = input.focus_handle.clone();
-                    if focus_handle.is_focused(window) {
-                        input.blink_cursor.update(cx, |blink_cursor, cx| {
-                            blink_cursor.start(cx);
-                        });
-                    }
+                if input.focus_handle.is_focused(window) {
+                    input.blink_cursor.update(cx, |cursor, cx| {
+                        if window.is_window_active() {
+                            cursor.start(cx);
+                        } else {
+                            cursor.stop(cx);
+                        }
+                    });
                 }
             }),
             cx.on_focus(&focus_handle, window, Self::on_focus),
@@ -1364,8 +1365,10 @@ impl InputState {
             offset.y.clamp(safe_y_range.start, safe_y_range.end)
         };
         offset.x = offset.x.clamp(safe_x_range.start, safe_x_range.end);
-        self.scroll_handle.set_offset(offset);
-        cx.notify();
+        if offset != self.scroll_handle.offset() {
+            self.scroll_handle.set_offset(offset);
+            cx.notify();
+        }
     }
 
     /// Scroll to make the given offset visible.
@@ -1457,7 +1460,7 @@ impl InputState {
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        if self.masked || self.selected_range.is_empty() {
             return;
         }
 
@@ -1466,7 +1469,7 @@ impl InputState {
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        if self.masked || self.selected_range.is_empty() {
             return;
         }
 
@@ -1477,10 +1480,15 @@ impl InputState {
     }
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(clipboard) = cx.read_from_clipboard() {
-            let mut new_text = clipboard.text().unwrap_or_default();
+        if self.disabled {
+            return;
+        }
+        if let Some(mut new_text) = cx.read_clipboard_text() {
             if !self.mode.is_multi_line() {
-                new_text = new_text.replace('\n', "");
+                new_text.retain(|ch| !matches!(ch, '\n' | '\r'));
+            }
+            if new_text.is_empty() {
+                return;
             }
 
             self.replace_text_in_range_silent(None, &new_text, window, cx);

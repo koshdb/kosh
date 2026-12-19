@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Run inside an isolated Xvfb display. Reject an empty application window.
+set -euo pipefail
+export HOME="${RUNNER_TEMP:-/tmp}/kosh-window-$$"
+export XDG_CONFIG_HOME="$HOME/config"
+export XDG_CACHE_HOME="$HOME/cache"
+export XDG_DATA_HOME="$HOME/data"
+export LIBGL_ALWAYS_SOFTWARE=1
+export RUST_LOG=warn,gpui::platform::linux::x11=info
+export APPIMAGE_EXTRACT_AND_RUN=1
+export XDG_RUNTIME_DIR="$HOME/run"
+mkdir -p "$XDG_CONFIG_HOME/kosh"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.json"
+"$1" > "$HOME/launch.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; cat "$HOME/launch.log"' EXIT
+# Capture only the isolated fixture in CI. Compare each result to the preceding
+# state so a live window with an unresponsive keyboard cannot pass.
+exercise_keyboard() {
+    local output="$1" previous="" name key pixels rc
+    mkdir -p "$output"
+    xdotool windowfocus --sync "$window"
+    xdotool windowsize --sync "$window" 720 480
+    xdotool mousemove 1000 720
+    sleep 1
+    for name in layout workspace drivers extensions themes registry closed; do
+        case "$name" in
+            layout) key="" ;;
+            workspace|closed) key=Escape ;;
+            drivers) key=ctrl+alt+m ;;
+            extensions) key=e ;;
+            themes) key=t ;;
+            registry) key=r ;;
+        esac
+        if [[ -n "$key" ]]; then
+            xdotool key --clearmodifiers "$key"
+        fi
+        for _ in {1..15}; do
+            sleep 0.3
+            kill -0 "$pid"
+            import -silent -window "$window" "$output/$name.png"
+            if [[ -z "$previous" ]]; then break; fi
+            rc=0
+            pixels="$(compare -fuzz 5% -metric AE "$previous" "$output/$name.png" null: 2>&1)" || rc=$?
+            if (( rc > 1 )); then echo "$pixels" >&2; exit "$rc"; fi
+            if awk -v n="$pixels" 'BEGIN { exit !(n+0 >= 1500) }'; then break; fi
+        done
+        if [[ -n "$previous" ]]; then
+            echo "$name changed $pixels pixels"
+            if ! awk -v n="$pixels" 'BEGIN { exit !(n+0 >= 1500) }'; then
+                echo "No visible response to $key" >&2
+                exit 1
+            fi
+        fi
+        previous="$output/$name.png"
+    done
+}
+
+for _ in {1..30}; do
+    kill -0 "$pid"
+    window="$(xdotool search --onlyvisible --name '^Kosh$' 2>/dev/null | head -1 || true)"
+    if [[ -n "$window" ]]; then
+        import -silent -window "$window" "$HOME/window.png"
+        # Ignore the frame and inspect the interior. A flat background cannot pass.
+        colors="$(convert "$HOME/window.png" -gravity center -crop '80%x80%+0+0' +repage -format '%k' info:)"
+        if [[ "$colors" != "${last_colors:-}" ]]; then
+            echo "Window $window has $colors colors"
+            last_colors="$colors"
+        fi
+        if (( colors >= 64 )); then
+            echo "Rendered Kosh window ($colors distinct colors)"
+            case "${KOSH_RENDERER:-}" in
+                auto|software) grep -q 'Using the X11 software renderer' "$HOME/launch.log" ;;
+                vulkan) grep -q 'Using the Vulkan renderer' "$HOME/launch.log" ;;
+            esac
+            if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
+                mkdir -p "$KOSH_UI_CAPTURE_DIR"
+                cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/startup.png"
+                exercise_keyboard "$KOSH_UI_CAPTURE_DIR"
+            fi
+            exit 0
+        fi
+    fi
+    sleep 1
+done
+if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" && -f "$HOME/window.png" ]]; then
+    mkdir -p "$KOSH_UI_CAPTURE_DIR"
+    cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/failed-startup.png"
+fi
+xdotool search --onlyvisible --name . getwindowname %@ || true
+echo "Kosh did not render a populated window" >&2
+exit 1

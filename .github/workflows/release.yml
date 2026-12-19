@@ -7,12 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.5.5)"
+        description: "Release tag to build (e.g. v0.6.1)"
         required: true
-        default: "v0.5.5"
+        default: "v0.6.1"
+      intel_rehearsal:
+        description: "Run macOS verification on Intel when Apple silicon hosts are unavailable (rehearsals only)"
+        type: boolean
+        default: false
+      publish:
+        description: "Publish this build and submit packages (main branch only)"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,32 +34,58 @@ jobs:
       version: ${{ steps.info.outputs.version }}
       is_prerelease: ${{ steps.info.outputs.is_prerelease }}
     steps:
+      - uses: actions/checkout@v7
+      - name: Test installer verification
+        run: python3 scripts/test_verify_release.py
+      - name: Check component sources
+        run: |
+          rustc --edition=2024 -D warnings scripts/check_components.rs -o "$RUNNER_TEMP/check-components"
+          "$RUNNER_TEMP/check-components"
       - id: info
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
+            TAG="$REQUESTED_TAG"
           else
             TAG="${GITHUB_REF_NAME}"
           fi
           VERSION="${TAG#v}"
+          test "$TAG" = "v$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)" || { echo "Version does not match Cargo.toml"; exit 1; }
           IS_PRE="false"
           if echo "$TAG" | grep -q '-'; then
             IS_PRE="true"
           fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "is_prerelease=$IS_PRE"
+          } >> "$GITHUB_OUTPUT"
 
   macos-universal:
     name: macOS Universal (arm64 + x86_64)
     needs: meta
-    runs-on: macos-15
+    env:
+      KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.intel_rehearsal && 'macos-15-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+      - name: Build and pin optional drivers
+        run: |
+          MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target aarch64-apple-darwin
+          MACOSX_DEPLOYMENT_TARGET=11.0 cargo xtask build --target x86_64-apple-darwin
+          cargo xtask verify --target aarch64-apple-darwin
+          cargo xtask verify --target x86_64-apple-darwin
+          cargo xtask smoke
+      - name: Test the native Marketplace and extension lifecycle
+        run: |
+          cargo test --locked -p extension-runtime --test marketplace
+          host="$(rustc -vV | awk '/^host:/ {print $2}')"
+          cargo test --release --locked -p desktop-application --target "$host" packaged_marketplace -- --ignored
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -72,10 +106,34 @@ jobs:
             tar -C "$STAGE" -czf "dist/macos/Kosh-${KOSH_VERSION}-${t}.tar.gz" kosh README.md LICENSE
             rm -rf "$STAGE"
           done
+      - name: Verify both macOS installers and launch the packaged executable
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          app="dist/macos/Kosh.app"
+          lipo "$app/Contents/MacOS/kosh" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "dist/macos/Kosh-${KOSH_VERSION}-universal.dmg"
+          pkgutil --expand-full "dist/macos/Kosh-${KOSH_VERSION}-universal.pkg" "$RUNNER_TEMP/package"
+          installed="$(find "$RUNNER_TEMP/package" -path '*/Contents/MacOS/kosh' -type f)"
+          cmp "$installed" "$app/Contents/MacOS/kosh"
+          python3 scripts/test_packaged_desktop.py "$installed" "$KOSH_VERSION"
+      - name: Check native desktop memory and driver reuse
+        shell: bash
+        env:
+          ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | awk '/^host:/ {print $2}')"
+          cargo build --release --locked --target "$target" -p desktop-application --features session-check --example session-check
+          set --
+          if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
+          python3 scripts/test_desktop_session.py "target/$target/release/examples/session-check" "$@"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-macos-universal
           path: |
+            dist/drivers/*
             dist/macos/*.dmg
             dist/macos/*.pkg
             dist/macos/*.tar.gz
@@ -83,6 +141,8 @@ jobs:
   windows:
     name: Windows (${{ matrix.arch }})
     needs: meta
+    env:
+      KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -101,6 +161,14 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - name: Build and pin optional drivers
+        run: |
+          cargo xtask build --target ${{ matrix.target }}
+          cargo xtask smoke
+      - name: Test the native Marketplace and extension lifecycle
+        run: |
+          cargo test --locked -p extension-runtime --test marketplace
+          cargo test --release --locked -p desktop-application --target ${{ matrix.target }} packaged_marketplace -- --ignored
       - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -108,7 +176,6 @@ jobs:
         shell: pwsh
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
-          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
           KOSH_MSIX_IDENTITY_NAME: ${{ vars.KOSH_MSIX_IDENTITY_NAME }}
           KOSH_MSIX_PUBLISHER: ${{ vars.KOSH_MSIX_PUBLISHER }}
         run: |
@@ -161,28 +228,27 @@ jobs:
           if (-not $makeappx) {
             $makeappx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           }
-          if ($makeappx) {
-            $msixStage = "dist/windows/msix-$fileArch"
-            New-Item -ItemType Directory -Force -Path "$msixStage\Assets" | Out-Null
-            Copy-Item "$targetDir\kosh.exe" "$msixStage\kosh.exe"
-            Copy-Item "packaging\windows\msix\Assets\*.png" "$msixStage\Assets\"
-            $manifestTxt = Get-Content "packaging\windows\msix\AppxManifest.xml" -Raw
-            $manifestTxt = $manifestTxt -creplace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
-            $manifestTxt = $manifestTxt -creplace 'Version="[0-9.]+"', "Version=`"$verNumeric.0`""
-            if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_IDENTITY_NAME)) {
-              $manifestTxt = $manifestTxt -creplace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
-            }
-            if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_PUBLISHER)) {
-              $manifestTxt = $manifestTxt -creplace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
-            }
-            Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding utf8NoBOM
-            $msixOut = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msix"
-            & $makeappx.FullName pack /d $msixStage /p $msixOut /o
-            if ($LASTEXITCODE -ne 0) {
-              throw "makeappx.exe pack failed with exit code $LASTEXITCODE"
-            }
-            Remove-Item -Recurse -Force $msixStage
+          if (-not $makeappx) { throw "Windows SDK makeappx.exe is required" }
+          $msixStage = "dist/windows/msix-$fileArch"
+          New-Item -ItemType Directory -Force -Path "$msixStage\Assets" | Out-Null
+          Copy-Item "$targetDir\kosh.exe" "$msixStage\kosh.exe"
+          Copy-Item "packaging\windows\msix\Assets\*.png" "$msixStage\Assets\"
+          $manifestTxt = Get-Content "packaging\windows\msix\AppxManifest.xml" -Raw
+          $manifestTxt = $manifestTxt -creplace 'ProcessorArchitecture="[^"]+"', "ProcessorArchitecture=`"$winArch`""
+          $manifestTxt = $manifestTxt -creplace '\bVersion="[0-9.]+"', "Version=`"$verNumeric.0`""
+          if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_IDENTITY_NAME)) {
+            $manifestTxt = $manifestTxt -creplace 'Name="cd\.cc\.kosh\.Kosh"', "Name=`"$($env:KOSH_MSIX_IDENTITY_NAME)`""
           }
+          if (-not [string]::IsNullOrWhiteSpace($env:KOSH_MSIX_PUBLISHER)) {
+            $manifestTxt = $manifestTxt -creplace 'Publisher="CN=Amit Anand"', "Publisher=`"$($env:KOSH_MSIX_PUBLISHER)`""
+          }
+          Set-Content -Path "$msixStage\AppxManifest.xml" -Value $manifestTxt -Encoding utf8NoBOM
+          $msixOut = Join-Path $PWD "dist\windows\Kosh-$ver-$fileArch.msix"
+          & $makeappx.FullName pack /d $msixStage /p $msixOut /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx.exe pack failed with exit code $LASTEXITCODE"
+          }
+          Remove-Item -Recurse -Force $msixStage
 
           # 4. NSIS Installer (.exe) + Chocolatey (.nupkg) on x64
           if ($winArch -eq "x64") {
@@ -217,10 +283,45 @@ jobs:
             }
             Remove-Item -Recurse -Force $chocoStage
           }
+      - name: Verify Windows packages and launch the extracted MSI executable
+        shell: pwsh
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $base = Join-Path $PWD "dist/windows/Kosh-$env:KOSH_VERSION-${{ matrix.file_arch }}"
+          $expected = (Get-FileHash "target/${{ matrix.target }}/release/kosh.exe").Hash
+          foreach ($suffix in @(".msix", "-windows.zip")) {
+            $stage = Join-Path $env:RUNNER_TEMP "extract$suffix"
+            [System.IO.Compression.ZipFile]::ExtractToDirectory("$base$suffix", $stage)
+            if ((Get-FileHash "$stage/kosh.exe").Hash -ne $expected) {
+              throw "Wrong executable in $suffix"
+            }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "extracted-msi"
+          $arguments = "/a `"$base.msi`" /qn /norestart TARGETDIR=`"$stage`""
+          $install = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI extraction failed ($($install.ExitCode))" }
+          $exe = @(Get-ChildItem $stage -Filter kosh.exe -File -Recurse)
+          if ($exe.Count -ne 1 -or (Get-FileHash $exe[0].FullName).Hash -ne $expected) {
+            throw "Wrong executable in MSI"
+          }
+          python scripts/test_packaged_desktop.py $exe[0].FullName $env:KOSH_VERSION
+      - name: Check native desktop memory and driver reuse
+        shell: bash
+        env:
+          ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          cargo build --release --locked --target "$target" -p desktop-application --features session-check --example session-check
+          set --
+          if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
+          python scripts/test_desktop_session.py "target/$target/release/examples/session-check.exe" "$@"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-windows-${{ matrix.file_arch }}
           path: |
+            dist/drivers/*
             dist/windows/*.msi
             dist/windows/*.msix
             dist/windows/*.zip
@@ -231,8 +332,11 @@ jobs:
   linux:
     name: Linux (${{ matrix.file_arch }})
     needs: meta
+    env:
+      KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-22.04
@@ -250,7 +354,17 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm desktop-file-utils
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm libarchive-tools file desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+      - name: Build and pin optional drivers
+        run: |
+          cargo xtask build
+          cargo xtask smoke
+      - name: Test the native Marketplace and extension lifecycle
+        run: |
+          cargo test --locked -p extension-runtime --test marketplace
+          cargo test --release --locked -p desktop-application packaged_marketplace -- --ignored
+      - name: Check HTTPS delivery and concurrent driver installation
+        run: python3 scripts/test_driver_delivery.py
       - run: cargo build --release --locked -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -263,16 +377,18 @@ jobs:
           mkdir -p dist/linux
           DEB_VER="${KOSH_VERSION//-/\~}"
           cargo deb -p desktop-application --no-build --deb-version "$DEB_VER"
-          DEB_SRC="$(ls target/debian/*.deb | head -n 1)"
-          cp "$DEB_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.deb_arch }}.deb"
+          debs=(target/debian/*.deb)
+          test "${#debs[@]}" = 1
+          cp "${debs[0]}" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.deb_arch }}.deb"
 
           cargo generate-rpm -p crates/desktop-application
-          RPM_SRC="$(ls target/generate-rpm/*.rpm | head -n 1)"
-          cp "$RPM_SRC" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
+          rpms=(target/generate-rpm/*.rpm)
+          test "${#rpms[@]}" = 1
+          cp "${rpms[0]}" "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.rpm"
 
-          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.file_arch }}.AppImage" -o /tmp/appimagetool
-          chmod +x /tmp/appimagetool
-          export PATH="/tmp:$PATH"
+          bash scripts/fetch_appimage_tools.sh "$APPIMAGE_ARCH" "$RUNNER_TEMP/appimage"
+          export PATH="$RUNNER_TEMP/appimage:$PATH"
+          export APPIMAGE_RUNTIME="$RUNNER_TEMP/appimage/runtime"
 
           chmod +x packaging/linux/appimage/build_appimage.sh
           ./packaging/linux/appimage/build_appimage.sh
@@ -285,17 +401,54 @@ jobs:
           cp README.md LICENSE "$STAGE/"
           tar -C "$STAGE" -czf "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.target }}.tar.gz" kosh README.md LICENSE
           rm -rf "$STAGE"
+      - name: Check AppImage rendering and keyboard navigation
+        env:
+          KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          bash scripts/test_linux_renderers.sh "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: appimage-workbench-${{ matrix.file_arch }}
+          path: ${{ runner.temp }}/workbench/*/*.png
+          retention-days: 5
+          if-no-files-found: ignore
+      - name: Verify installed Linux executables
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dpkg-deb -x dist/linux/*.deb "$RUNNER_TEMP/deb"
+          mkdir "$RUNNER_TEMP/rpm"
+          rpm --checksig --nosignature dist/linux/*.rpm
+          bsdtar -xf dist/linux/*.rpm -C "$RUNNER_TEMP/rpm"
+          cmp target/release/kosh "$RUNNER_TEMP/rpm/usr/bin/kosh"
+          for package in deb rpm; do
+            python3 scripts/test_packaged_desktop.py "$RUNNER_TEMP/$package/usr/bin/kosh" "$KOSH_VERSION"
+          done
+      - name: Check restored tabs, driver reuse and memory in the RPM
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+          ENFORCE_MEMORY: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          set -euo pipefail
+          set --
+          if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
+          python3 scripts/test_linux_session.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
+            dist/drivers/kosh-driver-sqlite-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION" "$@"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-linux-${{ matrix.file_arch }}
           path: |
+            dist/drivers/*
             dist/linux/*.deb
             dist/linux/*.rpm
             dist/linux/*.AppImage
             dist/linux/*.tar.gz
 
-  release:
-    name: Publish GitHub Release & Checksums
+  stage:
+    name: Verify installers and stage registry manifests
     needs: [meta, macos-universal, windows, linux]
     runs-on: ubuntu-24.04
     steps:
@@ -304,22 +457,30 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
+          pattern: kosh-*
           path: downloaded-artifacts
       - name: Stage release assets, source bundles, and SHA256SUMS.txt
         env:
           KOSH_TAG: ${{ needs.meta.outputs.tag }}
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          mkdir -p release-assets registry-staging
+          set -euo pipefail
+          mkdir release-assets registry-staging
+          duplicates="$(find downloaded-artifacts -type f -printf '%f\n' | sort | uniq -d)"
+          if [[ -n "$duplicates" ]]; then
+            echo "Duplicate artifact names: $duplicates" >&2
+            exit 1
+          fi
           find downloaded-artifacts -type f -name 'msi-metadata-*.json' -exec mv -t registry-staging {} +
           find downloaded-artifacts -type f -exec mv -t release-assets {} +
           git archive --format=tar.gz --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.tar.gz"
           git archive --format=zip --prefix="Kosh-${KOSH_VERSION}/" HEAD -o "release-assets/Kosh-${KOSH_VERSION}-source.zip"
-          (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
-          cat release-assets/SHA256SUMS.txt
+          python3 scripts/verify_release.py "$KOSH_VERSION" release-assets registry-staging
+          (cd release-assets && sha256sum -- * | sort -k2) > SHA256SUMS.txt
+          mv SHA256SUMS.txt release-assets/
 
-          X64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-x86_64.json || true)"
-          ARM64_PC="$(jq -r '.product_code' registry-staging/msi-metadata-aarch64.json || true)"
+          X64_PC="$(jq -er '.product_code' registry-staging/msi-metadata-x86_64.json)"
+          ARM64_PC="$(jq -er '.product_code' registry-staging/msi-metadata-aarch64.json)"
           COMMIT_SHA="$(git rev-parse HEAD)"
           python3 scripts/update_registry_manifests.py \
             --version "${KOSH_VERSION}" \
@@ -336,10 +497,39 @@ jobs:
         with:
           name: generated-registry-manifests
           path: registry-staging
+          include-hidden-files: true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-release-assets
+          path: release-assets
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [meta, stage]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-release-assets
+          path: release-assets
+      - name: Verify downloaded release files
+        working-directory: release-assets
+        run: |
+          sha256sum --strict --check SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq "$(find . -type f ! -name SHA256SUMS.txt | wc -l)"
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "Kosh ${{ needs.meta.outputs.tag }}"
           prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
           draft: false
@@ -350,10 +540,11 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - Restore tabs and browse cached schemas without opening remote connections. Open a table or run a query to connect.
-            - Reuse one session per profile across concurrent requests and schema refreshes. MySQL and MariaDB release browsing sockets after two idle minutes. Custom SQL keeps the session open to preserve state.
-            - Share cached grid cells until edited and allocate wide results as rows arrive. Redis and Valkey previews show collection sizes and up to 4 KiB of each string.
-            - Disconnect in the background and prevent late connection results from reopening a disconnected profile.
+            - The standard installer includes the MySQL driver, which also supports MariaDB. Install other drivers from Marketplace when you need them.
+            - Choose a keyboard layout, preview themes and add SQL Essentials.
+            - Review foreign keys and copy a Graphviz diagram from the cached schema.
+            - Select equal values in a grid column. Updating or deleting existing rows through the grid now requires primary key metadata.
+            - Quick Open searches loaded schemas and open files without walking the launch directory.
 
             ### Package Managers & Downloads
             | Channel / Platform | Install Command / Package |
@@ -395,7 +586,7 @@ jobs:
             Write-Host "Skipping Chocolatey push (CHOCOLATEY_API_KEY not set)."
             exit 0
           }
-          $nupkg = Get-ChildItem -Path "win-x64\*.nupkg" | Select-Object -First 1
+          $nupkg = Get-ChildItem -Path "win-x64" -Filter "*.nupkg" -Recurse | Select-Object -First 1
           if ($nupkg) {
             choco push $nupkg.FullName --source https://push.chocolatey.org/ --api-key "$env:CHOCO_KEY" --force
           }

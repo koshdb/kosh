@@ -9,6 +9,11 @@ pub struct BladeContext {
 }
 
 impl BladeContext {
+    #[cfg(feature = "x11")]
+    pub(crate) fn is_software_emulated(&self) -> bool {
+        self.gpu.device_information().is_software_emulated
+    }
+
     pub fn new() -> anyhow::Result<Self> {
         let device_id_forced = match std::env::var("ZED_DEVICE_ID") {
             Ok(val) => parse_pci_id(&val)

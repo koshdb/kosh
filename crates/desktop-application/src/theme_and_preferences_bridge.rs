@@ -542,6 +542,7 @@ pub fn hex_hsla(hex: &str) -> Hsla {
 }
 
 pub fn apply_theme_and_prefs(spec: &KoshThemeSpec, prefs: &UiPreferences, cx: &mut App) {
+    ui_components::input::set_cursor_blink(prefs.blink_cursor, cx);
     let resolved = ResolvedKoshTheme::from_spec_with_opacity(spec.clone(), prefs.background_opacity);
     let mode = if spec.is_dark {
         ThemeMode::Dark

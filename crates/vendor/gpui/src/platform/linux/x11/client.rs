@@ -177,13 +177,14 @@ pub struct X11ClientState {
     pub(crate) last_location: Point<Pixels>,
     pub(crate) current_count: usize,
 
-    gpu_context: BladeContext,
+    gpu_context: Option<BladeContext>,
 
     pub(crate) scale_factor: f32,
 
     xkb_context: xkbc::Context,
     pub(crate) xcb_connection: Rc<XCBConnection>,
     xkb_device_id: i32,
+    compositor_present: bool,
     client_side_decorations_supported: bool,
     pub(crate) x_root_index: usize,
     pub(crate) _resource_database: Database,
@@ -351,8 +352,8 @@ impl X11Client {
             .reply()
             .context("Failed to get XCB atoms")?;
 
-        let root = xcb_connection.setup().roots[0].root;
-        let compositor_present = check_compositor_present(&xcb_connection, root);
+        let root = xcb_connection.setup().roots[x_root_index].root;
+        let compositor_present = check_compositor_present(&xcb_connection, x_root_index);
         let gtk_frame_extents_supported =
             check_gtk_frame_extents_supported(&xcb_connection, &atoms, root);
         let client_side_decorations_supported = compositor_present && gtk_frame_extents_supported;
@@ -411,7 +412,25 @@ impl X11Client {
             .to_string();
         let keyboard_layout = LinuxKeyboardLayout::new(layout_name.into());
 
-        let gpu_context = BladeContext::new().context("Unable to init GPU context")?;
+        let renderer = std::env::var("KOSH_RENDERER").unwrap_or_default();
+        let software_capable = super::software::supports_software(&xcb_connection);
+        let gpu_context = if renderer == "vulkan" || !software_capable {
+            Some(BladeContext::new().context("Unable to init GPU context")?)
+        } else if renderer == "software"
+            || std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
+            || (cfg!(target_os = "linux") && !std::path::Path::new("/dev/dri").exists())
+        {
+            None
+        } else {
+            match BladeContext::new() {
+                Ok(gpu) if !gpu.is_software_emulated() => Some(gpu),
+                Ok(_) => None,
+                Err(error) => {
+                    log::warn!("Unable to init GPU context, using X11 software rendering: {error}");
+                    None
+                }
+            }
+        };
 
         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
             .context("Failed to create resource database")?;
@@ -488,6 +507,7 @@ impl X11Client {
             xkb_context,
             xcb_connection,
             xkb_device_id,
+            compositor_present,
             client_side_decorations_supported,
             x_root_index,
             _resource_database: resource_database,
@@ -1461,9 +1481,10 @@ impl LinuxClient for X11Client {
             handle,
             X11ClientStatePtr(Rc::downgrade(&self.0)),
             state.common.foreground_executor.clone(),
-            &state.gpu_context,
+            state.gpu_context.as_ref(),
             params,
             &state.xcb_connection,
+            state.compositor_present,
             state.client_side_decorations_supported,
             state.x_root_index,
             x_window,
@@ -1604,6 +1625,10 @@ impl LinuxClient for X11Client {
             return;
         };
 
+        // Checked startup requests can move MapNotify and Expose into XCB's
+        // queue before the fd is polled. MapNotify starts the frame timer.
+        let connection = self.0.borrow().xcb_connection.clone();
+        self.process_x11_events(&connection).log_err();
         event_loop.run(None, &mut self.clone(), |_| {}).log_err();
     }
 
@@ -1903,73 +1928,24 @@ fn fp3232_to_f32(value: xinput::Fp3232) -> f32 {
     value.integral as f32 + value.frac as f32 / u32::MAX as f32
 }
 
-fn check_compositor_present(xcb_connection: &XCBConnection, root: u32) -> bool {
-    // Method 1: Check for _NET_WM_CM_S{root}
-    let atom_name = format!("_NET_WM_CM_S{}", root);
-    let atom1 = get_reply(
+fn check_compositor_present(xcb_connection: &XCBConnection, screen: usize) -> bool {
+    // The compositor selection is indexed by screen number, not the root
+    // window XID. A window manager alone does not imply compositing.
+    let atom_name = format!("_NET_WM_CM_S{screen}");
+    get_reply(
         || format!("Failed to intern {atom_name}"),
-        xcb_connection.intern_atom(false, atom_name.as_bytes()),
-    );
-    let method1 = match atom1.log_with_level(Level::Debug) {
-        Some(reply) if reply.atom != x11rb::NONE => {
-            let atom = reply.atom;
-            get_reply(
-                || format!("Failed to get {atom_name} owner"),
-                xcb_connection.get_selection_owner(atom),
-            )
-            .map(|reply| reply.owner != 0)
-            .log_with_level(Level::Debug)
-            .unwrap_or(false)
-        }
-        _ => false,
-    };
-
-    // Method 2: Check for _NET_WM_CM_OWNER
-    let atom_name = "_NET_WM_CM_OWNER";
-    let atom2 = get_reply(
-        || format!("Failed to intern {atom_name}"),
-        xcb_connection.intern_atom(false, atom_name.as_bytes()),
-    );
-    let method2 = match atom2.log_with_level(Level::Debug) {
-        Some(reply) if reply.atom != x11rb::NONE => {
-            let atom = reply.atom;
-            get_reply(
-                || format!("Failed to get {atom_name}"),
-                xcb_connection.get_property(false, root, atom, xproto::AtomEnum::WINDOW, 0, 1),
-            )
-            .map(|reply| reply.value_len > 0)
-            .unwrap_or(false)
-        }
-        _ => return false,
-    };
-
-    // Method 3: Check for _NET_SUPPORTING_WM_CHECK
-    let atom_name = "_NET_SUPPORTING_WM_CHECK";
-    let atom3 = get_reply(
-        || format!("Failed to intern {atom_name}"),
-        xcb_connection.intern_atom(false, atom_name.as_bytes()),
-    );
-    let method3 = match atom3.log_with_level(Level::Debug) {
-        Some(reply) if reply.atom != x11rb::NONE => {
-            let atom = reply.atom;
-            get_reply(
-                || format!("Failed to get {atom_name}"),
-                xcb_connection.get_property(false, root, atom, xproto::AtomEnum::WINDOW, 0, 1),
-            )
-            .map(|reply| reply.value_len > 0)
-            .unwrap_or(false)
-        }
-        _ => return false,
-    };
-
-    log::debug!(
-        "Compositor detection: _NET_WM_CM_S?={}, _NET_WM_CM_OWNER={}, _NET_SUPPORTING_WM_CHECK={}",
-        method1,
-        method2,
-        method3
-    );
-
-    method1 || method2 || method3
+        xcb_connection.intern_atom(true, atom_name.as_bytes()),
+    )
+    .log_with_level(Level::Debug)
+    .filter(|reply| reply.atom != x11rb::NONE)
+    .and_then(|reply| {
+        get_reply(
+            || format!("Failed to get {atom_name} owner"),
+            xcb_connection.get_selection_owner(reply.atom),
+        )
+        .log_with_level(Level::Debug)
+    })
+    .is_some_and(|reply| reply.owner != x11rb::NONE)
 }
 
 fn check_gtk_frame_extents_supported(

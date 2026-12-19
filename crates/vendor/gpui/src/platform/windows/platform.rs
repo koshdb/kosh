@@ -571,6 +571,10 @@ impl Platform for WindowsPlatform {
         write_to_clipboard(item);
     }
 
+    fn read_clipboard_text(&self) -> Option<String> {
+        read_plain_clipboard_text()
+    }
+
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         read_from_clipboard()
     }

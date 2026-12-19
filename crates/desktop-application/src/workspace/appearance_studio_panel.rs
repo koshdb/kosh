@@ -671,6 +671,17 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let cursor_toggle = self.toggle_setting_row(
+                    "sw-blink-cursor",
+                    "Blink text cursor",
+                    "A steady cursor uses less CPU while the editor is idle.",
+                    self.prefs.blink_cursor,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.blink_cursor = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
                 let explorer_toggle = self.toggle_setting_row(
                     "sw-explorer-detailed",
                     "Complete Details Explorer Tree",
@@ -739,6 +750,7 @@ impl KoshWorkspace {
                     .gap_2()
                     .child(ring_row)
                     .child(focus_toggle)
+                    .child(cursor_toggle)
                     .child(explorer_toggle)
                     .child(link_active_toggle)
                     .child(link_explorer_toggle)
@@ -760,8 +772,8 @@ impl KoshWorkspace {
                 "leaf:focus",
                 1,
                 "L2 FOCUS",
-                "Focus Rings & Explorer Hierarchy",
-                "Keyboard focus border width and Explorer catalog tree detail level",
+                "Focus, Cursor & Explorer",
+                "Focus outline, cursor blinking and explorer detail",
                 focus_open,
                 theme,
                 window,
@@ -798,10 +810,15 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let interval = self.prefs.update_interval_hours.max(1);
+                let update_hint = format!(
+                    "Check on launch, at most once every {interval} {}",
+                    if interval == 1 { "hour" } else { "hours" }
+                );
                 let auto_upd_toggle = self.toggle_setting_row(
                     "sw-auto-updates",
                     "Check for Updates Automatically",
-                    "Notify when a newer signed build is published on GitHub",
+                    &update_hint,
                     self.prefs.auto_check_updates,
                     theme,
                     cx.listener(|this, checked, _, cx| {

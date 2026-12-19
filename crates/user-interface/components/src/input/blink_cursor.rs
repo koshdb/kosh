@@ -1,92 +1,78 @@
 use std::time::Duration;
 
-use gpui::{px, Context, Pixels, Task, Timer};
+use gpui::{px, App, Context, Global, Pixels, Task, Timer};
 
-static INTERVAL: Duration = Duration::from_millis(500);
-static PAUSE_DELAY: Duration = Duration::from_millis(300);
+const INTERVAL: Duration = Duration::from_millis(500);
 pub(super) const CURSOR_WIDTH: Pixels = px(1.5);
 
-/// To manage the Input cursor blinking.
-///
-/// It will start blinking with a interval of 500ms.
-/// Every loop will notify the view to update the `visible`, and Input will observe this update to touch repaint.
-///
-/// The input painter will check if this in visible state, then it will draw the cursor.
+struct CursorBlink(bool);
+impl Global for CursorBlink {}
+
+/// New and refocused inputs share the workbench preference.
+pub fn set_cursor_blink(enabled: bool, cx: &mut App) {
+    cx.set_global(CursorBlink(enabled));
+}
+
+fn blink_enabled(cx: &App) -> bool {
+    cx.try_global::<CursorBlink>().is_some_and(|pref| pref.0)
+}
+
+/// A steady caret needs no background work. Dropping the task cancels a
+/// pending tick, including when a different tab takes keyboard focus.
 pub(crate) struct BlinkCursor {
     visible: bool,
-    paused: bool,
-    epoch: usize,
-
-    _task: Task<()>,
+    task: Option<Task<()>>,
 }
 
 impl BlinkCursor {
     pub fn new() -> Self {
         Self {
-            visible: false,
-            paused: false,
-            epoch: 0,
-            _task: Task::ready(()),
+            visible: true,
+            task: None,
         }
     }
 
-    /// Start the blinking
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        self.blink(self.epoch, cx);
+        self.stop(cx);
+        if !blink_enabled(cx) {
+            return;
+        }
+        self.task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(INTERVAL).await;
+                let keep_blinking = this.update(cx, |cursor, cx| {
+                    let enabled = blink_enabled(cx);
+                    let visible = !enabled || !cursor.visible;
+                    if visible != cursor.visible {
+                        cursor.visible = visible;
+                        cx.notify();
+                    }
+                    enabled
+                });
+                if !matches!(keep_blinking, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        self.epoch = 0;
-        cx.notify();
-    }
-
-    fn next_epoch(&mut self) -> usize {
-        self.epoch += 1;
-        self.epoch
-    }
-
-    fn blink(&mut self, epoch: usize, cx: &mut Context<Self>) {
-        if self.paused || epoch != self.epoch {
+        self.task = None;
+        if !self.visible {
             self.visible = true;
-            return;
+            cx.notify();
         }
-
-        self.visible = !self.visible;
-        cx.notify();
-
-        // Schedule the next blink
-        let epoch = self.next_epoch();
-        self._task = cx.spawn(async move |this, cx| {
-            Timer::after(INTERVAL).await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| this.blink(epoch, cx)).ok();
-            }
-        });
     }
 
     pub fn visible(&self) -> bool {
-        // Keep showing the cursor if paused
-        self.paused || self.visible
+        self.visible
     }
 
-    /// Pause the blinking, and delay 500ms to resume the blinking.
+    /// Keep the caret visible while typing. Programmatic edits in other
+    /// inputs must not start a second timer.
     pub fn pause(&mut self, cx: &mut Context<Self>) {
-        self.paused = true;
-        self.visible = true;
-        cx.notify();
-
-        // delay 500ms to start the blinking
-        let epoch = self.next_epoch();
-        self._task = cx.spawn(async move |this, cx| {
-            Timer::after(PAUSE_DELAY).await;
-
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| {
-                    this.paused = false;
-                    this.blink(epoch, cx);
-                })
-                .ok();
-            }
-        });
+        if self.task.is_some() {
+            self.start(cx);
+        }
     }
 }
