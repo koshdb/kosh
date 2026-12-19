@@ -24,6 +24,7 @@ struct MysqlConnState {
     closed: bool,
     pinned: bool,
     last_used: Instant,
+    idle_timer_running: bool,
     conn: Option<Conn>,
     applied_database: Option<String>,
 }
@@ -41,6 +42,7 @@ pub struct MysqlSession {
     active_db: RwLock<Option<String>>,
     read_only: bool,
     conn_timeout: Duration,
+    browser_idle: Duration,
     query_timeout: Duration,
 }
 
@@ -137,6 +139,7 @@ impl MysqlSession {
                 closed: false,
                 pinned: false,
                 last_used: Instant::now(),
+                idle_timer_running: false,
                 conn: None,
                 applied_database: None,
             })),
@@ -144,6 +147,7 @@ impl MysqlSession {
             active_db: RwLock::new(initial_db),
             read_only: profile.read_only,
             conn_timeout,
+            browser_idle: crate::session_manager::browser_idle_timeout_for(profile),
             query_timeout,
         };
 
@@ -151,7 +155,6 @@ impl MysqlSession {
             let mut guard = session.conn_state.lock().await;
             session.open_fresh_conn(&mut guard).await?;
         }
-        Self::release_idle_browser(&session.conn_state, Duration::from_secs(120));
         Ok(session)
     }
 
@@ -174,7 +177,8 @@ impl MysqlSession {
                         guard.applied_database = None;
                         let _ = tokio::time::timeout(Duration::from_secs(2), conn.disconnect()).await;
                     }
-                    delay = idle;
+                    guard.idle_timer_running = false;
+                    return;
                 }
             }
         });
@@ -182,7 +186,7 @@ impl MysqlSession {
 
     async fn open_fresh_conn<'a>(&self, state: &'a mut MysqlConnState) -> Result<&'a mut Conn> {
         anyhow::ensure!(!state.closed, "MySQL session disconnected");
-        state.last_used = Instant::now();
+        anyhow::ensure!(!state.pinned, "MySQL connection lost. Reconnect to start a new session.");
         if let Some(old) = state.conn.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), old.disconnect()).await;
         }
@@ -208,6 +212,11 @@ impl MysqlSession {
         )
         .await;
 
+        state.last_used = Instant::now();
+        if !self.browser_idle.is_zero() && !state.idle_timer_running {
+            Self::release_idle_browser(&self.conn_state, self.browser_idle);
+            state.idle_timer_running = true;
+        }
         // The handshake selected db_name already.
         state.applied_database = target_db;
         Ok(state.conn.insert(conn))
@@ -622,6 +631,7 @@ impl DatabaseSession for MysqlSession {
         }
 
         let mut guard = self.conn_state.lock().await;
+        self.ensure_ready_conn(&mut guard).await?;
         guard.pinned = true;
         let mut last_result: Option<QueryResult> = None;
 
@@ -747,8 +757,9 @@ impl DatabaseSession for MysqlSession {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
         let mut guard = self.conn_state.lock().await;
+        self.ensure_ready_conn(&mut guard).await?;
         guard.pinned = true;
-        let conn = self.ensure_ready_conn(&mut guard).await?;
+        let conn = guard.conn.as_mut().expect("connection ready");
         let mut tx = conn.start_transaction(Default::default()).await?;
         for stmt in statements {
             tx.query_drop(stmt).await?;
@@ -1020,17 +1031,26 @@ mod tests {
         profile.port = Some(33789);
         profile.username = "root".into();
         profile.database = "kosh".into();
+        profile.options.insert("browser_idle_secs".into(), "1".into());
         let session = MysqlSession::connect(&profile).await?;
         assert!(!session.opts.prefer_socket());
         session.fetch_table_page(None, "sample", 0, 1).await?;
-        let idle = Duration::from_millis(50);
-        MysqlSession::release_idle_browser(&session.conn_state, idle);
-        tokio::time::sleep(idle * 4).await;
+        let idle = Duration::from_secs(1);
+        tokio::time::sleep(idle * 2).await;
+        assert!(session.conn_state.lock().await.conn.is_none());
+        assert!(!session.conn_state.lock().await.idle_timer_running);
+        session.fetch_table_page(None, "sample", 0, 1).await?;
+        assert!(session.conn_state.lock().await.idle_timer_running);
+        tokio::time::sleep(idle * 2).await;
         assert!(session.conn_state.lock().await.conn.is_none());
         session.execute("SET @kosh_test = 42", 1).await?;
-        tokio::time::sleep(idle * 4).await;
+        tokio::time::sleep(idle * 2).await;
         let result = session.execute("SELECT @kosh_test", 1).await?;
         assert_eq!(result.grid.get(0, 0).unwrap().display_full(), "42");
+        let old = session.conn_state.lock().await.conn.take().unwrap();
+        old.disconnect().await?;
+        assert!(session.execute("SELECT @kosh_test", 1).await.is_err());
+        assert!(session.ping().await.is_err());
         session.close().await
     }
 

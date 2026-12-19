@@ -4,8 +4,9 @@ use futures::FutureExt;
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, Weak};
 use std::time::Duration;
+use tokio::sync::OnceCell;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResult};
@@ -25,6 +26,18 @@ pub fn ensure_tls_crypto_provider() {
 
 pub fn connect_timeout_for(profile: &ConnectionProfile) -> Duration {
     Duration::from_secs(profile.query_timeout_secs.clamp(5, 30))
+}
+
+/// Time an unused catalog or table preview may keep its server socket.
+pub fn browser_idle_timeout_for(profile: &ConnectionProfile) -> Duration {
+    browser_idle_timeout(&profile.options)
+}
+
+pub fn browser_idle_timeout(options: &std::collections::BTreeMap<String, String>) -> Duration {
+    let seconds = options.get("browser_idle_secs")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(120);
+    Duration::from_secs(seconds.min(86_400))
 }
 
 pub fn query_timeout_for(profile: &ConnectionProfile) -> Duration {
@@ -183,7 +196,28 @@ pub async fn open_native_session(profile: &ConnectionProfile) -> Result<Arc<dyn 
     Ok(session)
 }
 
-type SessionSlot = Arc<tokio::sync::OnceCell<Arc<dyn DatabaseSession>>>;
+type CatalogRequest = OnceCell<Result<Arc<CatalogSnapshot>, String>>;
+type SessionSlot = Arc<SessionEntry>;
+
+#[derive(Default)]
+struct SessionEntry {
+    session: OnceCell<Arc<dyn DatabaseSession>>,
+    pending_catalog: parking_lot::Mutex<Weak<CatalogRequest>>,
+}
+
+impl SessionEntry {
+    // Only callers hold strong references. Once they finish, the next
+    // explicit refresh must reach the server and see any schema changes.
+    fn catalog_request(&self) -> Arc<CatalogRequest> {
+        let mut pending = self.pending_catalog.lock();
+        if let Some(request) = pending.upgrade() {
+            return request;
+        }
+        let request = Arc::new(OnceCell::new());
+        *pending = Arc::downgrade(&request);
+        request
+    }
+}
 
 /// Manages active database sessions, external driver manifests, and the shared Tokio runtime.
 pub struct ConnectionManager {
@@ -244,11 +278,11 @@ impl ConnectionManager {
     }
 
     pub fn get_session(&self, id: Uuid) -> Option<Arc<dyn DatabaseSession>> {
-        self.sessions.read().get(&id)?.get().cloned()
+        self.sessions.read().get(&id)?.session.get().cloned()
     }
 
     pub fn is_connected(&self, id: Uuid) -> bool {
-        self.sessions.read().get(&id).is_some_and(|s| s.initialized())
+        self.sessions.read().get(&id).is_some_and(|s| s.session.initialized())
     }
 
     fn reserve(&self, id: Uuid) -> SessionSlot {
@@ -258,9 +292,27 @@ impl ConnectionManager {
     /// Reuse a profile until explicit disconnect. Profile edits must disconnect first.
     pub async fn connect(&self, profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
         let slot = self.reserve(profile.id);
-        let session = slot.get_or_try_init(|| self.open_session(profile)).await?;
+        let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot)).await?;
         self.check_current(profile.id, &slot)?;
         Ok(session.clone())
+    }
+
+    // Invalidate the reservation before releasing waiters on a failed login.
+    // A burst of queued tab opens must not keep retrying the same credentials.
+    async fn open_reserved(&self, profile: &ConnectionProfile, slot: &SessionSlot) -> Result<Arc<dyn DatabaseSession>> {
+        self.check_current(profile.id, slot)?;
+        let result = self.open_session(profile).await;
+        if result.is_err() {
+            self.discard_reservation(profile.id, slot);
+        }
+        result
+    }
+
+    fn discard_reservation(&self, id: Uuid, slot: &SessionSlot) {
+        let mut sessions = self.sessions.write();
+        if sessions.get(&id).is_some_and(|current| Arc::ptr_eq(current, slot)) {
+            sessions.remove(&id);
+        }
     }
 
     fn check_current(&self, id: Uuid, slot: &SessionSlot) -> Result<()> {
@@ -279,29 +331,47 @@ impl ConnectionManager {
     ) -> impl std::future::Future<Output = Result<Arc<CatalogSnapshot>>> + Send + 'static {
         let slot = self.reserve(profile.id);
         let manager = self.clone();
+        let request = cached.is_none().then(|| slot.catalog_request());
         async move {
-            let mut initial = cached;
-            let session = slot.get_or_try_init(|| async {
+            if let Some(request) = request {
+                let result = request.get_or_init(|| async {
+                    manager.refresh_catalog(&profile, &slot).await.map_err(|err| format!("{err:#}"))
+                }).await;
+                let catalog = result.as_ref().map_err(|message| anyhow::anyhow!("{message}"))?;
                 manager.check_current(profile.id, &slot)?;
-                let session = manager.open_session(&profile).await?;
+                Ok(catalog.clone())
+            } else {
+                slot.session.get_or_try_init(|| manager.open_reserved(&profile, &slot)).await?;
                 manager.check_current(profile.id, &slot)?;
-                if initial.is_some() {
-                    return Ok(session);
-                }
-                match session.introspect_catalog().await {
-                    Ok(cat) => initial = Some(Arc::new(cat)),
-                    Err(err) => {
-                        let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
-                        return Err(err);
-                    }
-                }
-                Ok(session)
-            }).await?;
-            manager.check_current(profile.id, &slot)?;
-            match initial {
-                Some(cat) => Ok(cat),
-                None => session.introspect_catalog().await.map(Arc::new),
+                Ok(cached.expect("a cached catalog skips refresh"))
             }
+        }
+    }
+
+    async fn refresh_catalog(
+        &self,
+        profile: &ConnectionProfile,
+        slot: &SessionSlot,
+    ) -> Result<Arc<CatalogSnapshot>> {
+        self.check_current(profile.id, slot)?;
+        let mut initial = None;
+        let session = slot.session.get_or_try_init(|| async {
+            let session = self.open_reserved(profile, slot).await?;
+            self.check_current(profile.id, slot)?;
+            match session.introspect_catalog().await {
+                Ok(cat) => initial = Some(Arc::new(cat)),
+                Err(err) => {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
+                    self.discard_reservation(profile.id, slot);
+                    return Err(err);
+                }
+            }
+            Ok(session)
+        }).await?;
+        self.check_current(profile.id, slot)?;
+        match initial {
+            Some(cat) => Ok(cat),
+            None => session.introspect_catalog().await.map(Arc::new),
         }
     }
 
@@ -348,7 +418,7 @@ impl ConnectionManager {
         let removed = self.sessions.write().remove(&id);
         async move {
             if let Some(slot) = removed
-                && let Some(session) = slot.get()
+                && let Some(session) = slot.session.get()
             {
                 session.close().await?;
             }
@@ -359,7 +429,7 @@ impl ConnectionManager {
     /// Snapshot process IDs without pinging the database or waiting for a query.
     pub fn driver_pids(&self) -> Vec<u32> {
         let mut pids: Vec<_> = self.sessions.read().values()
-            .filter_map(|slot| slot.get()?.driver_pid())
+            .filter_map(|slot| slot.session.get()?.driver_pid())
             .collect();
         pids.sort_unstable();
         pids.dedup();
@@ -367,12 +437,12 @@ impl ConnectionManager {
     }
 
     pub fn active_connection_count(&self) -> usize {
-        self.sessions.read().values().filter(|s| s.initialized()).count()
+        self.sessions.read().values().filter(|s| s.session.initialized()).count()
     }
 
     pub async fn close_all(&self) {
         let slots: Vec<_> = self.sessions.write().drain().map(|(_, s)| s).collect();
-        let closes = slots.iter().filter_map(|s| s.get()).map(|s| s.close());
+        let closes = slots.iter().filter_map(|s| s.session.get()).map(|s| s.close());
         let _ = tokio::time::timeout(Duration::from_secs(2), futures::future::join_all(closes)).await;
     }
 
@@ -598,6 +668,48 @@ pub fn extract_first_statement(sql: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "driver-sqlite")]
+    #[tokio::test]
+    async fn overlapping_refreshes_share_only_the_pending_catalog() -> Result<()> {
+        let manager = Arc::new(ConnectionManager::new()?);
+        let p = ConnectionProfile::new("shared refresh", EngineKind::Sqlite);
+        for _ in 0..2 {
+            let requests = (0..32).map(|_| manager.load_catalog(p.clone(), None)).collect::<Vec<_>>();
+            let catalogs = futures::future::try_join_all(requests).await?;
+            assert!(catalogs.iter().all(|c| Arc::ptr_eq(c, &catalogs[0])));
+            let cached = manager.load_catalog(p.clone(), Some(catalogs[0].clone())).await?;
+            assert!(Arc::ptr_eq(&catalogs[0], &cached));
+            let fresh = manager.load_catalog(p.clone(), None).await?;
+            assert!(!Arc::ptr_eq(&catalogs[0], &fresh));
+        }
+        manager.disconnect(p.id).await
+    }
+
+    #[tokio::test]
+    async fn failed_login_invalidates_waiters_but_allows_a_new_request() -> Result<()> {
+        let manager = Arc::new(ConnectionManager::new()?);
+        let p = ConnectionProfile::new("missing", EngineKind::External("unregistered".into()));
+        let pending = manager.load_catalog(p.clone(), None);
+        let previous = manager.reserve(p.id);
+        assert!(manager.connect(&p).await.is_err());
+        assert!(!manager.sessions.read().contains_key(&p.id));
+        let next = manager.reserve(p.id);
+        assert!(pending.await.is_err());
+        assert!(manager.open_reserved(&p, &previous).await.is_err());
+        assert!(manager.check_current(p.id, &next).is_ok());
+        manager.disconnect(p.id).await
+    }
+
+    #[test]
+    fn idle_timeout_defaults_disables_and_bounds() {
+        let mut p = ConnectionProfile::new("test", EngineKind::PostgreSql);
+        assert_eq!(browser_idle_timeout_for(&p).as_secs(), 120);
+        for (value, expected) in [("0", 0), (" 30 ", 30), ("-1", 120), ("invalid", 120), ("90000", 86_400)] {
+            p.options.insert("browser_idle_secs".into(), value.into());
+            assert_eq!(browser_idle_timeout_for(&p).as_secs(), expected);
+        }
+    }
 
     #[test]
     fn format_sql_table_page_query_handles_where_and_order_clauses() {

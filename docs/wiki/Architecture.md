@@ -20,7 +20,7 @@ Opening a saved workspace, expanding a cached schema or binding a console does n
 
 Concurrent opens for the same profile share one session. Separate profiles and app instances are independent. A driver can have additional monitoring sockets, particularly MongoDB in a replica set. Hiding a profile or closing a tab leaves the shared session available to other tabs. Finish any transaction and use **Disconnect Session** to close it explicitly.
 
-MySQL and MariaDB release a browsing connection after two idle minutes. The next read reconnects with the selected database. User SQL, custom filters and batch edits keep the session open until disconnect to protect session state. A server timeout can still interrupt a transaction. If a write loses its connection, check what the server committed before retrying.
+MySQL, MariaDB and PostgreSQL release browsing connections after two idle minutes by default. In the connection editor, choose 30 seconds, 2 minutes, 5 minutes or Never. Tab to the control and use the arrow keys to change it. The profile field `options.browser_idle_secs` accepts custom seconds as a string up to 86400, with `"0"` disabling idle release. The next read reconnects with the selected database or schema. Concurrent catalog requests share the same refresh. A failed login cancels queued opens for that profile. User SQL, custom filters and batch edits keep the session open until disconnect to protect session state. A server timeout can still interrupt a transaction. If a write loses its connection, check what the server committed before retrying.
 
 ## Reproducing the driver checks
 

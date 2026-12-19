@@ -1063,6 +1063,7 @@ impl KoshWorkspace {
         let env_focused = modal.env_focus.is_focused(window);
         let tls_focused = modal.tls_focus.is_focused(window);
         let ro_focused = modal.ro_focus.is_focused(window);
+        let idle_focused = modal.idle_focus.is_focused(window);
         let save_focused = modal.save_focus.is_focused(window);
 
         let field_label = |txt: &'static str| {
@@ -1464,7 +1465,42 @@ impl KoshWorkspace {
                                         })),
                                 ),
                         ),
-                        ),
+                )
+                .when(modal.has_idle_control(), |body| {
+                    let current = modal.idle_seconds();
+                    let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
+                    let custom = !presets.iter().any(|(secs, _)| *secs == current);
+                    body.child(
+                        h_flex()
+                            .id("conn-idle")
+                            .track_focus(&modal.idle_focus)
+                            .focus_ring(idle_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("Release idle browsing connections after"))
+                            .when(custom, |row| row.child(
+                                div().text_size(rems(0.86)).text_color(theme.accent)
+                                    .child(format!("{current} sec"))
+                            ))
+                            .children(presets.into_iter().map(|(secs, label)| {
+                                let button = Button::new(SharedString::from(format!("idle-{secs}")))
+                                    .compact()
+                                    .with_size(Size::XSmall)
+                                    .label(label)
+                                    .tooltip("Browsing reconnects on demand. Running SQL keeps the session open.");
+                                (if secs == current { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_idle_seconds(secs);
+                                            m.idle_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                }),
                 )
                 .when_some(modal.status.as_ref(), |col, (is_err, msg)| {
                     let tone = if *is_err { theme.danger } else { theme.success };

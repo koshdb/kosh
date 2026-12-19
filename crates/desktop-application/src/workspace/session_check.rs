@@ -149,6 +149,7 @@ pub fn measure_session() {
                 });
                 modal.apply_uri(window, cx);
                 assert_eq!(modal.engine, EngineKind::Redis);
+                assert!(!modal.has_idle_control());
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::Require);
                 modal.cycle_tls(1);
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::VerifyFull);
@@ -157,6 +158,14 @@ pub fn measure_session() {
                 let changed = modal.build_profile(cx);
                 assert!(changed.uri.is_none() && changed.password.is_empty());
                 assert!(changed.options.is_empty() && changed.file_path.is_none());
+                assert!(modal.has_idle_control());
+                assert_eq!(modal.idle_seconds(), 120);
+                modal.cycle_idle(-1);
+                assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "30");
+                modal.cycle_idle(-1);
+                assert_eq!(modal.idle_seconds(), 0);
+                modal.set_idle_seconds(120);
+                assert!(modal.build_profile(cx).options.is_empty());
                 ws.save_connection_modal(window, cx);
                 assert!(matches!(ws.connection_modal.as_ref().unwrap().status, Some((true, _))));
                 assert_eq!(ws.profiles[0].engine, EngineKind::Sqlite);

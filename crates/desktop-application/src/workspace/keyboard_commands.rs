@@ -955,6 +955,11 @@ impl KoshWorkspace {
                     } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
+                    } else if m.has_idle_control() && m.idle_focus.is_focused(window)
+                        && matches!(key, "left" | "up" | "right" | "down" | "space" | " ")
+                    {
+                        m.cycle_idle(if matches!(key, "left" | "up") { -1 } else { 1 });
+                        handled_conn = true;
                     } else if key == "enter" {
                         if m.uri_input.read(cx).focus_handle(cx).is_focused(window) {
                             m.apply_uri(window, cx);

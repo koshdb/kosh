@@ -118,6 +118,7 @@ pub struct ConnectionModalState {
     pub env_focus: FocusHandle,
     pub tls_focus: FocusHandle,
     pub ro_focus: FocusHandle,
+    pub idle_focus: FocusHandle,
     pub save_focus: FocusHandle,
     /// `(is_error, message)`
     pub status: Option<(bool, String)>,
@@ -165,6 +166,7 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
+            idle_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             status: None,
         }
@@ -224,6 +226,7 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
+            idle_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             status: None,
         }
@@ -248,6 +251,9 @@ impl ConnectionModalState {
         list.push(self.env_focus.clone());
         list.push(self.tls_focus.clone());
         list.push(self.ro_focus.clone());
+        if self.has_idle_control() {
+            list.push(self.idle_focus.clone());
+        }
         list.push(self.save_focus.clone());
         list
     }
@@ -305,6 +311,33 @@ impl ConnectionModalState {
         let cur = envs.iter().position(|e| *e == self.environment).unwrap_or(0) as isize;
         let next = ((cur + delta).rem_euclid(envs.len() as isize)) as usize;
         self.environment = envs[next];
+    }
+
+    pub const IDLE_PRESETS: [(u64, &'static str); 4] = [
+        (30, "30 sec"), (120, "2 min"), (300, "5 min"), (0, "Never"),
+    ];
+
+    pub fn has_idle_control(&self) -> bool {
+        matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb | EngineKind::PostgreSql)
+    }
+
+    pub fn idle_seconds(&self) -> u64 {
+        database_drivers::session_manager::browser_idle_timeout(&self.preserved_options).as_secs()
+    }
+
+    pub fn set_idle_seconds(&mut self, seconds: u64) {
+        if seconds == 120 {
+            self.preserved_options.remove("browser_idle_secs");
+        } else {
+            self.preserved_options.insert("browser_idle_secs".into(), seconds.to_string());
+        }
+    }
+
+    pub fn cycle_idle(&mut self, delta: isize) {
+        let presets = Self::IDLE_PRESETS;
+        let selected = self.idle_seconds();
+        let i = presets.iter().position(|(s, _)| *s == selected).unwrap_or(1);
+        self.set_idle_seconds(presets[(i as isize + delta).rem_euclid(presets.len() as isize) as usize].0);
     }
 
     pub fn cycle_tls(&mut self, delta: isize) {
