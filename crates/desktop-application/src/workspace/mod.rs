@@ -213,7 +213,7 @@ pub struct KoshWorkspace {
     pub(crate) crash_report_modal: Option<CrashReport>,
     pub(crate) connection_modal: Option<ConnectionModalState>,
     pub(crate) table_designer_modal: Option<TableDesignerModalState>,
-    pub(crate) commit_diff_modal: Option<Vec<String>>,
+    pub(crate) commit_diff_modal: Option<GridCommit>,
     pub(crate) destructive_sql_modal: Option<DestructiveSqlModalState>,
     pub(crate) context_menu: Option<WorkspaceContextMenu>,
     pub(crate) show_console_info_popover: bool,

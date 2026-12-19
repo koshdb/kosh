@@ -131,6 +131,73 @@ pub fn measure_session() {
                     );
                 }
             }
+            // Verify the grid on an actual packaged SQLite session. The first
+            // write violates a unique key. The corrected write runs once even
+            // when the user presses Apply twice and immediately changes tabs.
+            let sql = "SELECT id, email FROM main.customers ORDER BY id LIMIT 2";
+            let profile = this.update_in(cx, |ws, window, cx| {
+                let id = ws.tabs[3].connection_id.unwrap();
+                ws.execute_sql_confirmed(ws.tabs[3].id, id, sql.into(), false, window, cx);
+                id
+            }).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                if this.update_in(cx, |ws, _, _| ws.history.len() == 5).unwrap() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Grid fixture did not load");
+            }
+            for success in [false, true] {
+                this.update_in(cx, |ws, window, cx| {
+                    assert_eq!(ws.history[0].rows, 2);
+                    let grid = ws.tabs[3].grid.clone().unwrap();
+                    grid.update(cx, |g, cx| {
+                        let email = if success {
+                            "changed@example.test".to_string()
+                        } else {
+                            g.result().grid.get(1, 1).unwrap().display_full()
+                        };
+                        g.set_cell_value_from_inspector(database_domain::CellCoord::new(0, 1), &email, false, cx);
+                        assert_eq!(g.staged_change_count(), 1);
+                    });
+                    let changes = grid.read(cx).preview_staged_sql().unwrap();
+                    let commit = super::state::GridCommit::new(&ws.tabs[3], changes);
+                    assert!(!commit.matches(&ws.tabs[2]));
+                    ws.execute_commit_statements(commit.clone(), window, cx);
+                    assert!(grid.read(cx).applying_changes());
+                    ws.execute_commit_statements(commit, window, cx);
+                    grid.update(cx, |g, cx| g.discard_staged(cx));
+                    assert_eq!(grid.read(cx).staged_change_count(), 1);
+                    if success {
+                        ws.activate_console_tab(2, true, window, cx);
+                    }
+                }).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    let complete = this.update_in(cx, |ws, _, cx| {
+                        let grid = ws.tabs[3].grid.as_ref().unwrap().read(cx);
+                        if grid.applying_changes() {
+                            return false;
+                        }
+                        assert_eq!(grid.staged_change_count(), usize::from(!success));
+                        assert_eq!(ws.history.len(), 5);
+                        true
+                    }).unwrap();
+                    if complete {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "Grid write did not finish");
+                }
+            }
+            let manager = this.update_in(cx, |ws, _, _| ws.manager.clone()).unwrap();
+            let session = manager.get_session(profile).unwrap();
+            let saved = super::persistence_helpers::run_on_tokio(manager.runtime(), async move {
+                session.execute(sql, 2).await
+            }).await.unwrap();
+            assert_eq!(saved.grid.get(0, 1).unwrap().display_full(), "changed@example.test");
+            println!("Grid failure, duplicate submission and tab switch verified.");
             cx.background_executor().timer(Duration::from_secs(2)).await;
             this.update_in(cx, |ws, window, cx| {
                 // Exercise an edit without interrupting a live session or
@@ -173,7 +240,7 @@ pub fn measure_session() {
                 ws.connection_modal = None;
                 drop(lock);
                 assert_eq!(ws.manager.driver_pids(), drivers);
-                assert_eq!(ws.history.len(), 4);
+                assert_eq!(ws.history.len(), 5);
                 stop.send(()).unwrap();
                 let (offline, peak, samples) = sampler.join().unwrap();
                 assert!(offline > 0 && samples > 50);

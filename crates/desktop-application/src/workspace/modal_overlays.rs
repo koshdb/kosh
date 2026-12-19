@@ -2311,12 +2311,11 @@ impl KoshWorkspace {
     pub(super) fn render_commit_diff_modal(
         &self,
         theme: &ResolvedKoshTheme,
-        stmts: Vec<String>,
+        stmts_exec: GridCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let preview = stmts.join("\n");
-        let stmts_exec = stmts;
+        let preview = stmts_exec.statements.join("\n");
         modal_backdrop(
             cx.listener(|this, _, window, cx| {
                 this.close_all_modals(window, cx);
@@ -2331,7 +2330,7 @@ impl KoshWorkspace {
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("Review & Commit {} SQL Statement(s)", stmts_exec.len())),
+                        .child(format!("Review changes · {} statements", stmts_exec.statements.len())),
                 )
                 .child(
                     div()
@@ -2372,7 +2371,7 @@ impl KoshWorkspace {
                                 .primary()
                                 .with_size(Size::Small)
                                 .icon(IconName::Check)
-                                .label("Execute Transaction")
+                                .label("Apply changes")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.execute_commit_statements(stmts_exec.clone(), window, cx);
                                 })),

@@ -49,6 +49,50 @@ pub(crate) struct HistoryEntry {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct GridCommit {
+    pub(crate) tab: Uuid,
+    pub(crate) generation: u64,
+    pub(crate) statements: std::sync::Arc<[String]>,
+}
+
+impl GridCommit {
+    pub(super) fn new(tab: &QueryTab, statements: Vec<String>) -> Self {
+        Self { tab: tab.id, generation: tab.result_generation, statements: statements.into() }
+    }
+
+    pub(super) fn matches(&self, tab: &QueryTab) -> bool {
+        tab.id == self.tab && tab.result_generation == self.generation && !self.statements.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResultOrigin {
+    pub(crate) profile: Uuid,
+    pub(crate) session: std::sync::Weak<dyn database_drivers::DatabaseSession>,
+    pub(crate) database: Option<String>,
+    pub(crate) unfiltered_page: bool,
+}
+
+impl ResultOrigin {
+    pub(super) fn new(
+        profile: Uuid,
+        session: &std::sync::Arc<dyn database_drivers::DatabaseSession>,
+        unfiltered_page: bool,
+    ) -> Self {
+        Self {
+            profile,
+            session: std::sync::Arc::downgrade(session),
+            database: session.active_database(),
+            unfiltered_page,
+        }
+    }
+
+    pub(super) fn matches(&self, session: &std::sync::Arc<dyn database_drivers::DatabaseSession>) -> bool {
+        self.session.ptr_eq(&std::sync::Arc::downgrade(session)) && self.database == session.active_database()
+    }
+}
+
 pub(crate) struct QueryTab {
     pub(crate) id: Uuid,
     pub(crate) title: String,
@@ -57,6 +101,7 @@ pub(crate) struct QueryTab {
     pub(crate) table_context: Option<(Uuid, Option<String>, String)>,
     pub(crate) active_table_where: Option<String>,
     pub(crate) result_generation: u64,
+    pub(crate) origin: Option<ResultOrigin>,
     pub(crate) minimized: bool,
     pub(crate) file_path: Option<PathBuf>,
     pub(crate) saved_query_id: Option<Uuid>,
@@ -87,6 +132,7 @@ impl QueryTab {
             table_context: None,
             active_table_where: None,
             result_generation: 0,
+            origin: None,
             minimized: false,
             file_path: None,
             saved_query_id: None,
@@ -163,6 +209,7 @@ pub(crate) struct CellInspectorState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CachedTablePage {
+    pub(crate) origin: ResultOrigin,
     pub(crate) result: QueryResult,
     pub(crate) fks: Vec<ForeignKeyInfo>,
     pub(crate) bytes: usize,

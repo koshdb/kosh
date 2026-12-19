@@ -254,7 +254,9 @@ impl KoshWorkspace {
                     cx.notify();
                 }
                 DataGridEvent::CommitSql(stmts) => {
-                    this.commit_diff_modal = Some(stmts.clone());
+                    this.commit_diff_modal = this.tabs.get(this.active_tab_idx)
+                        .filter(|tab| tab.id == tab_id)
+                        .map(|tab| GridCommit::new(tab, stmts.clone()));
                     cx.notify();
                 }
                 DataGridEvent::StatusNotice(msg) => {
@@ -663,6 +665,9 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_applying_changes(tab_id, cx) {
+            return;
+        }
         let Some(session) = self.manager.get_session(conn_id) else {
             self.close_all_modals(window, cx);
             self.pending_operations.insert(conn_id, super::PendingOperation::Query(tab_id, sql, run_entire_script));
@@ -844,9 +849,8 @@ impl KoshWorkspace {
                             this.ensure_tab_hydrated(tab_ix, window, cx);
                             if let Some(tab) = this.tabs.get_mut(tab_ix) {
                                 tab.last_error = None;
-                                if let Some(ref st) = src_tbl {
-                                    tab.table_context = Some((conn_id, st.schema.clone(), st.name.clone()));
-                                }
+                                tab.table_context = src_tbl.map(|st| (conn_id, st.schema, st.name));
+                                tab.origin = Some(ResultOrigin::new(conn_id, &session, false));
                                 if let Some(grid) = &tab.grid {
                                     grid.update(cx, |g, cx| {
                                         g.set_loading(None, cx);
@@ -1484,10 +1488,12 @@ impl KoshWorkspace {
             });
         }
 
+        let cached = cached.filter(|page| page.origin.matches(&session));
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
         if let Some(entry) = cached {
+            self.tabs[target_ix].origin = Some(entry.origin);
             if let Some(grid) = &self.tabs[target_ix].grid {
                 grid.update(cx, |g, cx| {
                     g.set_result_with_fks(engine.clone(), entry.result, entry.fks, cx);
@@ -1539,6 +1545,9 @@ impl KoshWorkspace {
             return;
         };
         self.ensure_tab_hydrated(tab_ix, window, cx);
+        if self.is_applying_changes(tab_id, cx) {
+            return;
+        }
         let trimmed = clause.trim().to_string();
         let grid_source = self.tabs[tab_ix]
             .grid
@@ -1753,6 +1762,7 @@ impl KoshWorkspace {
                                 this.table_cache.insert(
                                     cache_key.clone(),
                                     CachedTablePage {
+                                        origin: ResultOrigin::new(conn_id, &session, true),
                                         bytes: entry_bytes,
                                         result: res.clone(),
                                         fks: fks.clone(),
@@ -1765,6 +1775,7 @@ impl KoshWorkspace {
                             && tab.result_generation == expected_gen
                         {
                             tab.last_error = None;
+                            tab.origin = Some(ResultOrigin::new(conn_id, &session, where_clause.is_none()));
                             if let Some(grid) = &tab.grid {
                                 grid.update(cx, |g, cx| {
                                     g.set_loading(None, cx);
@@ -1966,64 +1977,86 @@ impl KoshWorkspace {
         .detach();
     }
 
-    pub(super) fn execute_commit_statements(&mut self, stmts: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
-            return;
-        };
-        let tab_id = tab.id;
-        let conn_id = tab.connection_id.or(self.active_connection_id);
-        let Some(session) = conn_id.and_then(|id| self.manager.get_session(id)) else {
-            return;
-        };
+    fn is_applying_changes(&self, tab_id: Uuid, cx: &App) -> bool {
+        self.tabs.iter().find(|t| t.id == tab_id)
+            .and_then(|t| t.grid.as_ref())
+            .is_some_and(|grid| grid.read(cx).applying_changes())
+    }
 
+    pub(super) fn execute_commit_statements(
+        &mut self, commit: GridCommit, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         self.close_all_modals(window, cx);
-        self.status_notice = format!("Committing {} statement(s)...", stmts.len());
+        let target = self.tabs.get(self.active_tab_idx)
+            .filter(|t| commit.matches(t))
+            .filter(|t| !self.loading_tabs.contains(&t.id) && !self.paging_tabs.contains(&t.id))
+            .and_then(|tab| {
+                let origin = tab.origin.as_ref()?;
+                let session = self.manager.get_session(origin.profile)?;
+                if !origin.matches(&session)
+                    || tab.connection_id.is_some_and(|id| id != origin.profile)
+                {
+                    return None;
+                }
+                Some((origin.clone(), session, tab.grid.clone()?))
+            });
+        let Some((origin, session, grid)) = target else {
+            self.status_notice = "The grid or connection changed. Review the source before applying edits.".into();
+            cx.notify();
+            return;
+        };
+        if !grid.update(cx, |g, cx| g.begin_commit(&commit.statements, cx)) {
+            self.status_notice = "Finish the current edit or save, then review the changes again.".into();
+            cx.notify();
+            return;
+        }
+        self.status_notice = "Applying grid changes…".into();
         cx.notify();
 
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
+            let statements = commit.statements.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                sess.execute_batch_statements(&stmts).await
-            })
-            .await;
-
+                sess.execute_batch_statements(&statements).await
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                grid.update(cx, |g, cx| g.finish_commit(res.is_ok(), cx));
+                this.table_cache.retain(|(id, _, _), _| *id != origin.profile);
                 match res {
                     Ok(count) => {
-                        if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
-                            && let Some(grid) = &tab.grid
-                        {
-                            grid.update(cx, |g, cx| g.discard_staged(cx));
-                        }
-                        this.status_notice = format!("Committed {count} change(s) cleanly.");
+                        // Never rerun arbitrary editor text or a user filter after a write.
+                        let refresh = origin.unfiltered_page
+                            && this.tabs.get(this.active_tab_idx).is_some_and(|tab| {
+                                commit.matches(tab) && tab.table_context.as_ref()
+                                    .is_some_and(|(id, _, _)| *id == origin.profile)
+                            })
+                            && this.manager.get_session(origin.profile).is_some_and(|s| origin.matches(&s));
+                        let detail = if refresh {
+                            "Refreshing the table."
+                        } else {
+                            "Refresh the result to see current values."
+                        };
+                        this.status_notice = format!("Applied {count} SQL statements. {detail}");
                         push_simple_toast(
-                            "commit-ok",
-                            ToastLevel::Success,
-                            "Changes Committed",
-                            format!("Applied {count} SQL statement(s) inside transaction."),
-                            window,
-                            cx,
+                            "commit-ok", ToastLevel::Success, "Changes applied", detail, window, cx,
                         );
-                        this.run_active_query(window, cx);
+                        if refresh {
+                            this.apply_table_where_filter(commit.tab, String::new(), window, cx);
+                        }
                     }
                     Err(err) => {
-                        let msg = format!("{err:#}");
-                        this.status_notice = format!("Commit failed (rolled back): {msg}");
+                        // A transport error can arrive after the server has committed.
+                        let msg = format!("{err:#}. Verify the rows before retrying. Edits are still staged.");
+                        this.status_notice = msg.clone();
                         push_simple_toast(
-                            "commit-err",
-                            ToastLevel::Error,
-                            "Commit Rolled Back",
-                            msg,
-                            window,
-                            cx,
+                            "commit-err", ToastLevel::Error, "Could not confirm changes", msg, window, cx,
                         );
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
 
     pub(super) fn new_console_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

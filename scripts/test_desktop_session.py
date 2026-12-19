@@ -18,7 +18,7 @@ def verify(output, require_budget):
     offline, combined, samples = map(int, matches[0])
     if not 0 < offline <= combined or samples < 50:
         raise ValueError("Invalid native session measurements")
-    print(f"12 tabs, 4 queries, 3 stable SQLite drivers. {samples} samples. "
+    print(f"12 tabs, 5 console queries, grid edits, 3 stable SQLite drivers. {samples} samples. "
           f"Offline peak {offline} bytes, combined peak {combined} bytes.")
     if combined >= LIMIT:
         if require_budget:

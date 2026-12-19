@@ -251,7 +251,10 @@ impl KoshWorkspace {
                     .tabs
                     .get(self.active_tab_idx)
                     .and_then(|t| t.grid.clone());
-                let stmts_exec = stmts.clone();
+                let statement_count = stmts.len();
+                let commit = self.tabs.get(self.active_tab_idx)
+                    .filter(|_| !stmts.is_empty())
+                    .map(|tab| GridCommit::new(tab, stmts));
                 let txt_copy = txt.clone();
                 let tbl_suffix = target_tbl
                     .as_ref()
@@ -291,10 +294,10 @@ impl KoshWorkspace {
                                             } else {
                                                 theme.text_secondary
                                             })
-                                            .child(if !stmts.is_empty() {
+                                            .child(if statement_count != 0 {
                                                 format!(
                                                     "{} pending statement(s){tbl_suffix}",
-                                                    stmts.len()
+                                                    statement_count
                                                 )
                                             } else if staged_count > 0 {
                                                 format!("{staged_count} staged edit(s){tbl_suffix}")
@@ -323,7 +326,7 @@ impl KoshWorkspace {
                                 h_flex()
                                     .gap_1()
                                     .items_center()
-                                    .when(!stmts.is_empty(), |bar| {
+                                    .when(commit.is_some(), |bar| {
                                         bar.child(
                                             Button::new("diff-copy-btn")
                                                 .ghost()
@@ -366,7 +369,7 @@ impl KoshWorkspace {
                                                     })),
                                             )
                                         })
-                                        .when(!stmts.is_empty(), |bar| {
+                                        .when_some(commit, |bar, stmts_exec| {
                                             bar.child(
                                                 Button::new("diff-commit-btn")
                                                     .primary()

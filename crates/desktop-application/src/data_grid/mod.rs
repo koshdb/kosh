@@ -47,6 +47,7 @@ pub struct DataGridView {
     foreign_keys: Vec<ForeignKeyInfo>,
     selection: GridSelection,
     staged: StagedChanges,
+    applying_changes: bool,
     col_widths: Vec<f32>,
     scroll_handle: UniformListScrollHandle,
     header_scroll_handle: ScrollHandle,
@@ -235,6 +236,7 @@ impl DataGridView {
             foreign_keys: Vec::new(),
             selection: GridSelection::default(),
             staged: StagedChanges::default(),
+            applying_changes: false,
             col_widths: Vec::new(),
             scroll_handle: UniformListScrollHandle::new(),
             header_scroll_handle: ScrollHandle::default(),
@@ -886,6 +888,29 @@ impl DataGridView {
         }
     }
 
+    pub fn applying_changes(&self) -> bool {
+        self.applying_changes
+    }
+
+    pub fn begin_commit(&mut self, statements: &[String], cx: &mut Context<Self>) -> bool {
+        if self.applying_changes || !self.editing_cells.is_empty() || statements.is_empty()
+            || self.preview_staged_sql().as_deref() != Ok(statements)
+        {
+            return false;
+        }
+        self.applying_changes = true;
+        self.set_loading(Some("Applying changes…".into()), cx);
+        true
+    }
+
+    pub fn finish_commit(&mut self, success: bool, cx: &mut Context<Self>) {
+        self.applying_changes = false;
+        self.set_loading(None, cx);
+        if success {
+            self.discard_staged(cx);
+        }
+    }
+
     pub fn staged_change_count(&self) -> usize {
         self.staged.change_count()
     }
@@ -1231,6 +1256,9 @@ impl DataGridView {
     }
 
     pub fn begin_edit_at(&mut self, coord: CellCoord, window: &mut Window, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         self.context_menu = None;
         if !self.selection.is_cell_selected(coord) {
             self.selection.select_single_cell(coord);
@@ -1317,6 +1345,9 @@ impl DataGridView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.applying_changes {
+            return;
+        }
         let initial_text = self.editing_initial_text.take();
         if self.editing_cells.is_empty() {
             return;
@@ -1430,6 +1461,9 @@ impl DataGridView {
         set_null: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.applying_changes {
+            return;
+        }
         let Some(meta) = self.result.columns.get(coord.col) else {
             return;
         };
@@ -1481,6 +1515,9 @@ impl DataGridView {
     }
 
     pub fn set_selected_cells_null(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         self.editing_initial_text = None;
         let coords = if !self.editing_cells.is_empty() {
             std::mem::take(&mut self.editing_cells)
@@ -2051,6 +2088,9 @@ impl DataGridView {
     }
 
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         let Some(text) = cx.read_clipboard_text() else {
             return;
         };
@@ -2066,6 +2106,9 @@ impl DataGridView {
     }
 
     pub fn stage_add_row(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         if self.result.columns.is_empty() {
             return;
         }
@@ -2075,6 +2118,9 @@ impl DataGridView {
     }
 
     pub fn stage_delete_selected_rows(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         let rows = self.selected_row_indices();
         if !rows.is_empty() {
             self.staged.stage_delete_rows(&rows);
@@ -2084,6 +2130,9 @@ impl DataGridView {
     }
 
     pub fn undo_staged(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         if self.staged.undo() {
             self.rebuild_display_rows(cx);
             if let Some(c) = self.selection.active {
@@ -2094,6 +2143,9 @@ impl DataGridView {
     }
 
     pub fn discard_staged(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         self.staged.clear();
         self.editing_anchor = None;
         self.editing_cell_bounds = None;
@@ -2106,6 +2158,9 @@ impl DataGridView {
     }
 
     pub fn request_commit(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         match self.preview_staged_sql() {
             Ok(stmts) if !stmts.is_empty() => {
                 cx.emit(DataGridEvent::CommitSql(stmts));
