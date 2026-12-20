@@ -604,6 +604,14 @@ impl KoshWorkspace {
         cx.notify();
     }
 
+    pub(super) fn tab_in_overlay(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() {
+            self.sheet_key(if reverse { "backtab" } else { "tab" }, window, cx);
+        } else if self.connection_modal.is_some() {
+            self.cycle_modal_focus(reverse, window, cx);
+        }
+    }
+
     pub(super) fn cycle_modal_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         enum Target {
             Input(Entity<InputState>),

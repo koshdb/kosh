@@ -2205,6 +2205,15 @@ impl Render for KoshWorkspace {
             )
             .font_family(cx.theme().font_family.clone())
             .text_size(cx.theme().font_size)
+            // Bound actions run before raw key handlers. Keep the root tab
+            // order out of overlays that implement their own focus traversal.
+            .when(self.sheet.is_some() || self.connection_modal.is_some(), |root| {
+                root.on_action(cx.listener(|this, _: &ui_components::Tab, w, cx| {
+                    this.tab_in_overlay(false, w, cx);
+                })).on_action(cx.listener(|this, _: &ui_components::TabPrev, w, cx| {
+                    this.tab_in_overlay(true, w, cx);
+                }))
+            })
             .on_key_down(cx.listener(Self::handle_workspace_key_down))
             // 1. Clean Window TitleBar (native menus live in macOS top screen menu bar; non-macOS gets AppMenuBar)
             .child(

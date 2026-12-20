@@ -311,13 +311,24 @@ pub fn measure_session() {
                 let modal = ws.connection_modal.as_mut().unwrap();
                 modal.select_engine(EngineKind::MySql, window, cx);
                 modal.name_input.update(cx, |input, cx| input.focus(window, cx));
-                for _ in 0..9 {
-                    ws.cycle_modal_focus(false, window, cx);
+            }).unwrap();
+            // Use the full action dispatcher. Direct calls to cycle_modal_focus
+            // cannot catch a global Tab binding stealing focus from the form.
+            let keys = ["shift-tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "left", "shift-enter"];
+            for key in keys {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if key == "left" {
+                    this.update_in(cx, |ws, window, _| {
+                        let modal = ws.connection_modal.as_ref().unwrap();
+                        assert!(modal.limit_focus.is_focused(window));
+                        assert!(!modal.single_session());
+                    }).unwrap();
                 }
-                let modal = ws.connection_modal.as_mut().unwrap();
-                assert!(modal.limit_focus.is_focused(window));
-                modal.set_single_session(true);
-                ws.save_connection_modal(false, window, cx);
+                cx.update(|window, cx| {
+                    assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx), "Unhandled {key}");
+                }).unwrap();
+            }
+            this.update_in(cx, |ws, _, cx| {
                 let saved = ws.profiles.last().unwrap();
                 assert_eq!(ws.profiles.len(), 4);
                 assert_eq!(ws.manager.server_usage(saved), Some((0, 1)));
