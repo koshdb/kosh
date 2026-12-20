@@ -14,7 +14,7 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.json"
 # A saved, offline network profile exercises the session controls without a server.
 cat > "$XDG_CONFIG_HOME/kosh/connections.json" <<'JSON'
-[{"id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","name":"Inventory","engine":{"kind":"MySql"},"host":"127.0.0.1","port":3306,"database":"inventory","username":"reader","tls_mode":"Prefer","read_only":true,"environment":"Local","max_rows_per_page":150,"query_timeout_secs":20,"options":{"server_connection_limit":"1"}}]
+[{"id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","name":"Inventory","engine":{"kind":"MySql"},"host":"127.0.0.1","port":3306,"database":"inventory","username":"reader","tls_mode":"Prefer","read_only":true,"environment":"Local","max_rows_per_page":150,"query_timeout_secs":20,"options":{}}]
 JSON
 "$1" > "$HOME/launch.log" 2>&1 &
 pid=$!
@@ -28,7 +28,7 @@ exercise_keyboard() {
     xdotool windowsize --sync "$window" 720 480
     xdotool mousemove 1000 720
     sleep 1
-    for name in layout workspace drivers extensions themes registry closed sessions profile edit saved; do
+    for name in layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved; do
         case "$name" in
             layout) key="" ;;
             workspace|closed) key=Escape ;;
@@ -38,12 +38,22 @@ exercise_keyboard() {
             registry) key=r ;;
             sessions) key=ctrl+alt+c ;;
             profile) key=Return ;;
-            edit) key="Down Return" ;;
+            # A selection change must render before Return opens the form.
+            # Otherwise a slow renderer can be captured between the two keys.
+            select-edit) key=Down ;;
+            edit) key=Return ;;
+            limit)
+                # Start at Name. Move past Database, Host, Port, Username,
+                # Password, Environment, TLS and Read only to Profiles per server.
+                xdotool key --clearmodifiers --delay 160 Tab Tab Tab Tab Tab Tab Tab Tab Tab
+                key=Left
+                ;;
             saved) key=shift+Return ;;
         esac
         if [[ -n "$key" ]]; then
-            read -r -a keys <<< "$key"
-            xdotool key --clearmodifiers --delay 120 "${keys[@]}"
+            xdotool key --clearmodifiers --delay 120 "$key"
+            # Allow the focus ring to scroll the form into view.
+            if [[ "$name" == limit ]]; then sleep 1; fi
         fi
         for _ in {1..15}; do
             sleep 0.3

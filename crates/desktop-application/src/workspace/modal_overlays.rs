@@ -1151,6 +1151,7 @@ impl KoshWorkspace {
                 .child(
                     v_flex()
                         .id("conn-modal-body-scroll")
+                        .pr_3()
                         .max_h(px(body_max_h))
                         .min_h_0()
                         .overflow_scrollbar()

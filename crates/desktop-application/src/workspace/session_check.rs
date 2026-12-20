@@ -309,7 +309,13 @@ pub fn measure_session() {
                 drop(lock);
                 ws.open_connection_modal_focused(window, cx);
                 let modal = ws.connection_modal.as_mut().unwrap();
-                modal.select_engine(EngineKind::PostgreSql, window, cx);
+                modal.select_engine(EngineKind::MySql, window, cx);
+                modal.name_input.update(cx, |input, cx| input.focus(window, cx));
+                for _ in 0..9 {
+                    ws.cycle_modal_focus(false, window, cx);
+                }
+                let modal = ws.connection_modal.as_mut().unwrap();
+                assert!(modal.limit_focus.is_focused(window));
                 modal.set_single_session(true);
                 ws.save_connection_modal(false, window, cx);
                 let saved = ws.profiles.last().unwrap();

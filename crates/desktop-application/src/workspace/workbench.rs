@@ -545,7 +545,7 @@ impl KoshWorkspace {
         let (title, message) = match sheet.page {
             Page::Sessions => (
                 "Connection sessions",
-                "All tabs share a profile. Slots count profiles reserved at the same server address, including those with an idle connection released.",
+                "Tabs on the same profile share a session. Disconnect a profile to free its slot, even after an idle connection closes.",
             ),
             Page::Session(id) => (
                 self.session_name(id),

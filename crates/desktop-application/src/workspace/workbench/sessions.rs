@@ -4,7 +4,7 @@ use database_domain::{ConnectionProfile, SessionActivity};
 fn detail(state: &str, slots: Option<(usize, usize)>) -> String {
     match slots {
         Some((used, limit)) if used > limit => format!("{state} · Limit {limit} reached"),
-        Some((used, limit)) => format!("{state} · {used}/{limit} slots"),
+        Some((used, limit)) => format!("{state} · {used} of {limit} reserved"),
         None => state.into(),
     }
 }
@@ -189,7 +189,7 @@ mod tests {
     fn slots_are_distinct_from_physical_connections() {
         assert_eq!(
             detail(activity_label(SessionActivity::Released), Some((1, 2))),
-            "Idle · Socket released · 1/2 slots"
+            "Idle · Socket released · 1 of 2 reserved"
         );
         assert_eq!(detail("Offline", Some((2, 1))), "Offline · Limit 1 reached");
         assert_eq!(detail("Session open", None), "Session open");

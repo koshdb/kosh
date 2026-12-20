@@ -672,6 +672,7 @@ impl KoshWorkspace {
             }
             None => 0,
         };
+        ui_components::request_tab_autoscroll(cx);
         targets[next].focus(window, cx);
         cx.notify();
     }
@@ -910,6 +911,11 @@ impl KoshWorkspace {
                 return;
             }
             if self.connection_modal.is_some() {
+                if mods.shift && key == "enter" {
+                    self.save_connection_modal(false, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let ext = self.manager.list_external_drivers();
                 let mut submit_conn = false;
                 let mut handled_conn = false;
@@ -994,7 +1000,7 @@ impl KoshWorkspace {
                     }
                 }
                 if submit_conn {
-                    self.save_connection_modal(!mods.shift, window, cx);
+                    self.save_connection_modal(true, window, cx);
                     cx.stop_propagation();
                     return;
                 }
