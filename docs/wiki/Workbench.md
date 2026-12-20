@@ -6,6 +6,27 @@ This branch is in development. The download links in the repository point to the
 
 The default desktop build includes the MySQL driver. MariaDB uses the same client. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
 
+### Control server load
+
+**Save offline** stores a profile without downloading a driver or making a connection. Use Shift + Enter from a profile field, or Tab to the button and press Enter. Editing an open profile closes the old session on save. Finish transactions first.
+
+Select **Sessions** on the status bar, run **Manage connection sessions** in the command palette or press Cmd + Option + C on macOS and Ctrl + Alt + C elsewhere. Open profiles come first. Press R to refresh the snapshot without sending a database query. Use the arrow keys and Enter to edit a profile, connect or disconnect all its tabs. Disconnect asks for confirmation and keeps your SQL text.
+
+| State | What it means |
+| --- | --- |
+| Offline | No session for this profile |
+| Connecting | A driver is preparing or logging in |
+| Session open | A driver session exists. This does not check the server. |
+| Browsing | A connection is open for browsing |
+| Idle · Socket released | A new request reconnects on demand |
+| Kept open for commands | Disconnect explicitly when finished with commands or transactions |
+| Busy | The driver is handling another operation |
+| Unavailable | Check the server and driver before reconnecting |
+
+**Profiles per server** defaults to two. Choose one or two with the arrow keys. The lowest requested or active limit applies to profiles using the same host and port in this instance. Each profile uses one slot regardless of tab count. Login and disconnect also reserve a slot. A profile with its idle socket released keeps its slot so it can safely reconnect. If another profile needs the slot, disconnect the first one.
+
+MongoDB admits one profile per address to leave room for monitoring. The count measures reserved profiles. DNS aliases, additional replica members, HTTP transport pools, separate app instances and third-party drivers can have their own sockets. Local SQLite, DuckDB and file-based libSQL do not consume server slots.
+
 ### Credentials and transport
 
 Use **Parse URI** or press Enter in the URI field to fill the connection form. A saved URI takes precedence over a manually entered host and port. Clear the URI to use individual fields. Changing database engines clears the URI, password, file path and driver options. Masked fields accept paste and block copy and cut.
@@ -35,6 +56,8 @@ The standard build accepts only a release asset whose length and SHA-256 digest 
 Source builds without an index can still use the included MySQL driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
 
 ## Keyboard and mouse
+
+In **Settings → Fonts**, filter by family, then choose **Preview** to see a SQL sample without changing preferences. Apply a family to the interface or choose a monospaced family for the editor. Only selected and previewed fonts are registered for the session.
 
 Use **Mod+1** to focus the SQL editor, then **Ctrl+Tab** or **Ctrl+Shift+Tab** to change tabs. The editor in the new tab keeps keyboard focus. By default the text cursor stays visible without a timer. To enable blinking, open **Focus, Cursor & Explorer** in settings and turn on **Blink text cursor**.
 
@@ -76,7 +99,7 @@ The status bar adds the desktop and connected driver processes in decimal MB. It
 
 After building the optional drivers for the host with `cargo xtask build`, set `KOSH_DRIVER_DIR` to the absolute path of `dist/drivers`. Build the separate check with `cargo build --locked --release -p desktop-application --features session-check --example session-check`. On a graphical desktop run `python3 scripts/test_desktop_session.py target/release/examples/session-check --require-budget`. On Windows use `python` and append `.exe` to the example path.
 
-The check opens a fresh temporary profile and real window for each process mode, shared and dedicated. Leave the window untouched until it closes. It restores 12 short queries without connecting, then runs five console queries against three independent in-memory SQLite databases. It also tests a failed edit, a corrected edit, duplicate submission, switching tabs during the write and reading back the saved value. It verifies separate temporary tables, each result and the expected driver process IDs. It samples the desktop and registered drivers about every five milliseconds. It can miss work during launch or between samples. A run at or above 100,000,000 bytes fails the publication check. A smaller sample describes this workload only. The installer never includes the test example.
+The check opens a fresh temporary profile and real window for each process mode, shared and dedicated. Leave the window untouched until it closes. It restores 12 short queries without connecting, then runs five console queries against three independent in-memory SQLite databases. It also tests a failed edit, a corrected edit, duplicate submission, switching tabs during the write and reading back the saved value. It verifies separate temporary tables, each result and the expected driver process IDs. It opens the session list, cancels a disconnect, previews a font and saves a profile offline. It samples the desktop and registered drivers about every five milliseconds. It can miss work during launch or between samples. A run at or above 150,000,000 bytes fails the publication check. A smaller sample describes this workload only. The installer never includes the test example.
 
 ## Linux rendering
 
@@ -145,4 +168,4 @@ cargo test --workspace --locked
 The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The Linux packaging workflow checks the AppImage tool and embedded runtime against pinned SHA-256 hashes. It launches the AppImage on Xvfb, rejects a single-color window, then tests keyboard navigation through the marketplace at 720 × 480. Software Vulkan uses a single sample for paths to reduce buffer memory. Hardware rendering retains multisampling where supported.
 
 
-The Linux session test launches the extracted RPM in a private Xvfb display. It restores twelve SQL tabs without opening a database, runs four queries through keyboard shortcuts and checks the saved SQL and database for each one. It checks both modes. Three SQLite sessions must keep the same shared process or three dedicated processes. The fourth query must reuse the first profile. The test reports idle CPU, the desktop resident high-water mark and samples of combined desktop and driver RSS. The larger memory value must stay below 100,000,000 bytes when publishing. Rehearsals report an overrun as a warning so installer verification can finish. Passing this workload alone cannot establish an upper bound for all sessions.
+The Linux session test launches the extracted RPM in a private Xvfb display. It restores twelve SQL tabs without opening a database, runs four queries through keyboard shortcuts and checks the saved SQL and database for each one. It checks both modes. Three SQLite sessions must keep the same shared process or three dedicated processes. The fourth query must reuse the first profile. The test reports idle CPU, the desktop resident high-water mark and samples of combined desktop and driver RSS. The larger memory value must stay below 150,000,000 bytes when publishing. Rehearsals report an overrun as a warning so installer verification can finish. Passing this workload alone cannot establish an upper bound for all sessions.

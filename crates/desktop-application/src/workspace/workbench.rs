@@ -1,3 +1,5 @@
+mod sessions;
+
 use super::schema_view::{Diagram, Relationship};
 use super::*;
 use crate::dialog_states::{modal_backdrop, modal_card};
@@ -7,6 +9,9 @@ use database_drivers::session_manager::is_builtin;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
+    Sessions,
+    Session(Uuid),
+    Disconnect(Uuid),
     Keys,
     Drivers,
     Themes,
@@ -18,6 +23,10 @@ pub(crate) enum Page {
 
 #[derive(Clone)]
 enum Choice {
+    Open(Page),
+    Connect(Uuid),
+    Edit(Uuid),
+    End(Uuid),
     Keys(&'static str),
     Driver(EngineKind),
     Theme(String),
@@ -34,7 +43,8 @@ struct Row {
 }
 
 pub(super) struct Sheet {
-    page: Page,
+    id: Uuid,
+    pub(super) page: Page,
     selected: usize,
     rows: Vec<Row>,
     graph: Option<Diagram>,
@@ -52,6 +62,9 @@ impl KoshWorkspace {
         self.context_menu = None;
         let root = self.extensions.config_dir();
         let rows = match page {
+            Page::Sessions => self.session_rows(),
+            Page::Session(id) => self.session_actions(id),
+            Page::Disconnect(id) => self.disconnect_choices(id),
             Page::Keys => [
                 ("VS Code", "Command palette", "search_everywhere"),
                 ("DataGrip", "Find action", "search_everywhere"),
@@ -184,12 +197,17 @@ impl KoshWorkspace {
         } else {
             None
         };
+        let id = Uuid::new_v4();
         self.sheet = Some(Sheet {
+            id,
             graph,
             page,
             selected: 0,
             rows,
         });
+        if page == Page::Sessions {
+            self.read_session_activity(id, window, cx);
+        }
         self.focus_handle.focus(window);
         cx.notify();
     }
@@ -241,6 +259,11 @@ impl KoshWorkspace {
         match key {
             "down" | "tab" => sheet.selected = if index == last { 0 } else { index + 1 },
             "up" | "backtab" => sheet.selected = if index == 0 { last } else { index - 1 },
+            "backspace" | "left"
+                if matches!(sheet.page, Page::Session(_) | Page::Disconnect(_)) =>
+            {
+                self.open_sheet(Page::Sessions, window, cx);
+            }
             "right" | "pagedown" => sheet.selected = (index + size).min(last),
             "left" | "pageup" => sheet.selected = index.saturating_sub(size),
             "home" => sheet.selected = 0,
@@ -248,6 +271,7 @@ impl KoshWorkspace {
             "enter" | "space" if sheet.page == Page::Diagram => {
                 self.show_relation_ddl(false, window, cx)
             }
+            "r" if sheet.page == Page::Sessions => self.refresh_sessions(window, cx),
             "r" if sheet.page == Page::Diagram => self.show_relation_ddl(true, window, cx),
             "enter" | "space" => self.choose_sheet_row(index, window, cx),
             "escape" => self.close_all_modals(window, cx),
@@ -278,11 +302,23 @@ impl KoshWorkspace {
         };
         let page = sheet.page;
         let action = row.action.clone();
+        if let Choice::Open(next) = action {
+            self.open_sheet(next, window, cx);
+            return;
+        }
         if !matches!(action, Choice::Cancel) {
             self.sheet = None;
         }
         self.close_all_modals(window, cx);
         match action {
+            Choice::Open(_) => unreachable!(),
+            Choice::Edit(id) => self.open_edit_connection_modal(id, window, cx),
+            Choice::Connect(id) => self.connect_profile(id, false, window, cx),
+            Choice::End(id) => {
+                self.disconnect_profile(id);
+                self.expanded_nodes.remove(&format!("conn:{id}"));
+                self.status_notice = "Session disconnected".into();
+            }
             Choice::Snippets(enabled) => {
                 let result = if let Some(on) = enabled {
                     self.extensions.set_extension_enabled("sql-essentials", !on)
@@ -507,6 +543,18 @@ impl KoshWorkspace {
         let theme = &self.theme;
         let sheet = self.sheet.as_ref().unwrap();
         let (title, message) = match sheet.page {
+            Page::Sessions => (
+                "Connection sessions",
+                "All tabs share a profile. Slots count profiles reserved at the same server address, including those with an idle connection released.",
+            ),
+            Page::Session(id) => (
+                self.session_name(id),
+                "Choose an action for this profile. Opening this view sends no queries.",
+            ),
+            Page::Disconnect(id) => (
+                self.session_name(id),
+                "Disconnect this session? Uncommitted changes can roll back and temporary tables will be lost. Your SQL tabs stay open.",
+            ),
             Page::Keys => (
                 "Choose a keyboard layout",
                 "Start with a familiar set of shortcuts. Your manual changes are preserved.",
@@ -552,11 +600,24 @@ impl KoshWorkspace {
                         div()
                             .text_sm()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .child(title),
+                            .min_w_0()
+                            .truncate()
+                            .child(title.to_owned()),
                     )
                     .child(
                         h_flex()
                             .gap_2()
+                            .when(sheet.page == Page::Sessions, |el| {
+                                el.child(
+                                    Button::new("session-refresh")
+                                        .outline()
+                                        .xsmall()
+                                        .label("Refresh · R")
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.refresh_sessions(w, cx)
+                                        })),
+                                )
+                            })
                             .when(diagram, |el| {
                                 el.child(
                                     Button::new("copy-dot")
@@ -588,12 +649,13 @@ impl KoshWorkspace {
                     .child(message),
             );
         if count == 0 {
-            content = content.child(
-                div()
-                    .py_4()
-                    .text_sm()
-                    .child("No tables loaded. Connect or refresh the schema."),
-            );
+            content = content.child(div().py_4().text_sm().child(
+                if sheet.page == Page::Sessions {
+                    "No profiles yet. Save a connection to manage it here."
+                } else {
+                    "No tables loaded. Connect or refresh the schema."
+                },
+            ));
         }
         if let Some(graph) = &sheet.graph
             && let Some(link) = graph.get(sheet.selected)
@@ -628,6 +690,11 @@ impl KoshWorkspace {
                     )
                 };
             let selected = i == sheet.selected;
+            let tone = if matches!(sheet.rows.get(i).map(|r| &r.action), Some(Choice::End(_))) {
+                theme.danger
+            } else {
+                theme.accent
+            };
             content = content.child(
                 h_flex()
                     .id(("choice", i))
@@ -644,7 +711,7 @@ impl KoshWorkspace {
                     .border_color(if selected { theme.accent } else { theme.border })
                     .hover(|s| s.border_color(theme.accent))
                     .cursor_pointer()
-                    .child(Icon::new(icon).size(px(15.)).text_color(theme.accent))
+                    .child(Icon::new(icon).size(px(15.)).text_color(tone))
                     .child(div().text_sm().flex_1().min_w_0().truncate().child(title))
                     .when(linked, |c| {
                         c.child(

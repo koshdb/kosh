@@ -5,6 +5,18 @@ use uuid::Uuid;
 
 use crate::engine::EngineKind;
 
+/// Last observed driver state. Reading it must never contact a server, extend
+/// an idle deadline, or acquire a connection from a pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionActivity {
+    Ready,
+    Browsing,
+    Released,
+    Pinned,
+    Busy,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TlsMode {
     Disable,

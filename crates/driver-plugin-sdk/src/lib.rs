@@ -30,6 +30,7 @@ pub enum DriverRpcRequest {
         profile: Box<ConnectionProfile>,
     },
     Ping,
+    Activity,
     SetActiveDatabase { database: String },
     FetchFilteredPage { schema: Option<String>, table: String, filter: String, offset: usize, limit: usize },
     IntrospectCatalog,
@@ -68,6 +69,7 @@ pub struct RpcEnvelope {
 #[serde(tag = "kind", content = "payload")]
 pub enum DriverRpcResult {
     Ack,
+    Activity(database_domain::SessionActivity),
     Catalog(CatalogSnapshot),
     QueryResult(QueryResult),
     Text(String),
@@ -87,6 +89,9 @@ pub struct RpcResponse {
 pub trait ExternalDriver: Send + Sync {
     async fn connect(&self, profile: ConnectionProfile) -> Result<()>;
     async fn ping(&self) -> Result<()>;
+    async fn activity(&self) -> database_domain::SessionActivity {
+        database_domain::SessionActivity::Ready
+    }
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot>;
     async fn execute_query(&self, query: &str, max_rows: usize) -> Result<QueryResult>;
     async fn fetch_table_page(
@@ -244,6 +249,7 @@ async fn dispatch<D: ExternalDriver>(driver: &D, req: DriverRpcRequest) -> Resul
         DriverRpcRequest::FetchFilteredPage { schema, table, filter, offset, limit } => {
             Ok(DriverRpcResult::QueryResult(driver.fetch_filtered_page(schema.as_deref(), &table, &filter, offset, limit).await?))
         }
+        DriverRpcRequest::Activity => Ok(DriverRpcResult::Activity(driver.activity().await)),
         DriverRpcRequest::Ping => {
             driver.ping().await?;
             Ok(DriverRpcResult::Ack)

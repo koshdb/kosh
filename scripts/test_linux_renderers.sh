@@ -8,7 +8,7 @@ for mode in auto vulkan; do
 done
 
 # The footer includes live RAM readings. Compare the rest of each compact frame.
-for name in layout workspace drivers extensions themes registry closed; do
+for name in layout workspace drivers extensions themes registry closed sessions profile edit saved; do
     for mode in auto vulkan; do
         file="$output/$mode/$name.png"
         test "$(identify -format '%wx%h' "$file")" = 720x480

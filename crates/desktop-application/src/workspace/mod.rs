@@ -158,7 +158,7 @@ pub struct KoshWorkspace {
     // Appearance, Fonts & Theme Studio
     pub(crate) customize_tab: CustomizeTab,
     pub(crate) expanded_type_style_cat: Option<DataTypeCategory>,
-    pub(crate) fonts_preloaded: bool,
+    pub(crate) font_preview: Option<usize>,
     pub(crate) available_fonts: Vec<String>,
     pub(crate) font_filter_input: Entity<InputState>,
     pub(crate) theme_creator: ThemeCreatorState,
@@ -928,7 +928,7 @@ impl KoshWorkspace {
             last_synced_ddl_key: None,
             customize_tab: CustomizeTab::Appearance,
             expanded_type_style_cat: None,
-            fonts_preloaded: false,
+            font_preview: None,
             available_fonts,
             font_filter_input,
             theme_creator,
@@ -2610,6 +2610,18 @@ impl Render for KoshWorkspace {
                                         other => other.short_label(),
                                     })
                             })
+                            .child(
+                                div()
+                                    .id("sb-sessions")
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(theme.accent))
+                                    .tooltip({
+                                        let keys = shortcut_label(cx, "connection_sessions");
+                                        move |w, cx| Tooltip::new(format!("Manage connection sessions · {keys}")).build(w, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Sessions, w, cx)))
+                                    .child(format!("Sessions {}", self.manager.active_connection_count())),
+                            )
                             .child(
                                 div()
                                     .id("sb-ram-pill")

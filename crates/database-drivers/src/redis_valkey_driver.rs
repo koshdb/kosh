@@ -173,6 +173,18 @@ fn read_only_command(name: &str, args: &[String]) -> bool {
 
 #[async_trait]
 impl DatabaseSession for RedisValkeySession {
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity::*;
+        let Ok(state) = self.state.try_lock() else { return Busy };
+        match &*state {
+            RedisState::Closed => Unavailable,
+            RedisState::Idle => Released,
+            RedisState::Open { browser_last_used: Some(_), .. } => Browsing,
+            RedisState::Open { .. } if self.browser_idle.is_zero() => Ready,
+            RedisState::Open { .. } => Pinned,
+        }
+    }
+
     fn engine(&self) -> &EngineKind {
         &self.engine
     }
@@ -624,6 +636,8 @@ mod connection_tests {
         tokio::time::sleep(wait).await;
         assert_eq!(clients(&mut observer).await?, 1);
         let before = connections(&mut observer).await?;
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Released);
+        assert_eq!(connections(&mut observer).await?, before);
         futures::future::try_join_all((0..16).map(|_| session.ping())).await?;
         session.fetch_table_page_where(None, "", Some("preview:*"), 0, 2).await?;
         assert_eq!(connections(&mut observer).await?, before + 1);

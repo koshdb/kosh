@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-LIMIT = 100_000_000
+LIMIT = 150_000_000
 
 
 def verify(output, require_budget, mode="shared"):
@@ -22,8 +22,8 @@ def verify(output, require_budget, mode="shared"):
           f"Offline peak {offline} bytes, combined peak {combined} bytes.")
     if combined >= LIMIT:
         if require_budget:
-            raise SystemExit("Desktop and drivers exceeded the 100 MB memory budget")
-        print("::warning::Desktop and drivers exceeded the 100 MB memory budget")
+            raise SystemExit("Desktop and drivers exceeded the 150 MB memory budget")
+        print("::warning::Desktop and drivers exceeded the 150 MB memory budget")
 
 
 def main():

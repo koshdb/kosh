@@ -118,6 +118,8 @@ pub struct ConnectionModalState {
     pub env_focus: FocusHandle,
     pub tls_focus: FocusHandle,
     pub ro_focus: FocusHandle,
+    pub limit_focus: FocusHandle,
+    pub offline_focus: FocusHandle,
     pub resource_focus: FocusHandle,
     pub save_focus: FocusHandle,
     /// `(is_error, message)`
@@ -166,6 +168,8 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
+            limit_focus: cx.focus_handle(),
+            offline_focus: cx.focus_handle(),
             resource_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             status: None,
@@ -226,6 +230,8 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
+            limit_focus: cx.focus_handle(),
+            offline_focus: cx.focus_handle(),
             resource_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             status: None,
@@ -251,9 +257,13 @@ impl ConnectionModalState {
         list.push(self.env_focus.clone());
         list.push(self.tls_focus.clone());
         list.push(self.ro_focus.clone());
+        if self.has_limit_control(cx) {
+            list.push(self.limit_focus.clone());
+        }
         if self.has_idle_control() || self.has_process_control(cx) {
             list.push(self.resource_focus.clone());
         }
+        list.push(self.offline_focus.clone());
         list.push(self.save_focus.clone());
         list
     }
@@ -316,6 +326,31 @@ impl ConnectionModalState {
     pub const IDLE_PRESETS: [(u64, &'static str); 4] = [
         (30, "30 sec"), (120, "2 min"), (300, "5 min"), (0, "Never"),
     ];
+
+    pub fn has_limit_control(&self, cx: &gpui::App) -> bool {
+        match self.engine {
+            EngineKind::MongoDb | EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::External(_) => false,
+            EngineKind::LibSql => {
+                let uri = self.uri_input.read(cx).value();
+                let file = self.file_input.read(cx).value();
+                let address = if uri.trim().is_empty() { file.as_ref() } else { uri.trim() };
+                address.starts_with("libsql://") || address.starts_with("https://") || address.starts_with("http://")
+            }
+            _ => true,
+        }
+    }
+
+    pub fn single_session(&self) -> bool {
+        self.preserved_options.get("server_connection_limit").is_some_and(|v| v.trim() == "1")
+    }
+
+    pub fn set_single_session(&mut self, single: bool) {
+        if single {
+            self.preserved_options.insert("server_connection_limit".into(), "1".into());
+        } else {
+            self.preserved_options.remove("server_connection_limit");
+        }
+    }
 
     pub fn has_idle_control(&self) -> bool {
         matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb | EngineKind::PostgreSql

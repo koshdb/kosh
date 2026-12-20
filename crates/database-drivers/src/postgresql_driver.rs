@@ -281,6 +281,19 @@ fn pg_fk_action_label(code: &str) -> Option<String> {
 
 #[async_trait]
 impl DatabaseSession for PostgresSession {
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity::*;
+        let Ok(state) = self.client_slot.try_lock() else { return Busy };
+        match &*state {
+            PgState::Idle => Released,
+            PgState::Closed => Unavailable,
+            PgState::Pinned(client) | PgState::Browsing { client, .. } if client.is_closed() => Unavailable,
+            PgState::Pinned(_) => Pinned,
+            PgState::Browsing { .. } if crate::session_manager::browser_idle_timeout_for(&self.profile).is_zero() => Ready,
+            PgState::Browsing { .. } => Browsing,
+        }
+    }
+
     fn engine(&self) -> &EngineKind {
         &self.engine
     }
@@ -1740,6 +1753,7 @@ mod tests {
         session.set_active_database("public").await?;
         session.introspect_catalog().await?;
         session.fetch_table_page(None, "sample", 0, 1).await?;
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Browsing);
         let active = session.ensure_client().await?;
         let old_pid: i32 = active.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
         active.simple_query("SELECT pg_sleep(1.2)").await?;
@@ -1747,6 +1761,7 @@ mod tests {
         drop(active);
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(matches!(*session.client_slot.lock().await, PgState::Idle));
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Released);
         let gone = observer.query_opt("SELECT 1 FROM pg_stat_activity WHERE pid = $1", &[&old_pid]).await?;
         assert!(gone.is_none());
 
@@ -1765,6 +1780,7 @@ mod tests {
         assert_eq!(session.active_database().as_deref(), Some("pg_catalog"));
         session.execute("BEGIN; CREATE TEMP TABLE held AS SELECT 42 AS n", 1).await?;
         tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Pinned);
         let result = session.execute("SELECT n FROM held", 1).await?;
         assert_eq!(result.grid.get(0, 0).unwrap().display_full(), "42");
         session.execute("ROLLBACK", 1).await?;

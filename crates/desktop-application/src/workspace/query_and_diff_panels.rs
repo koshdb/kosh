@@ -1046,9 +1046,6 @@ impl KoshWorkspace {
                     .into_any_element()
             }
             WorkspaceSection::Customize => {
-                if self.customize_tab == CustomizeTab::Fonts {
-                    self.ensure_all_fonts_registered(cx);
-                }
                 self.render_customize_panel(&theme, window, cx).into_any_element()
             }
             WorkspaceSection::Tools => self.render_tools_and_extensions_panel(&theme, window, cx).into_any_element(),

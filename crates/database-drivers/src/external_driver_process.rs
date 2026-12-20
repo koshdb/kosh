@@ -134,9 +134,13 @@ impl ExternalProcessSession {
     }
 
     async fn call(&self, request: DriverRpcRequest) -> Result<DriverRpcResult> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut transport = self.io.lock().await;
-        let io = match &mut *transport {
+        self.exchange(&mut transport, request).await
+    }
+
+    async fn exchange(&self, transport: &mut Transport, request: DriverRpcRequest) -> Result<DriverRpcResult> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let io = match transport {
             Transport::Dedicated(io) => io,
             Transport::Local(slot) => {
                 let reply = local::exchange(slot, request, self.timeout).await?;
@@ -192,6 +196,29 @@ impl ExternalProcessSession {
 
 #[async_trait]
 impl DatabaseSession for ExternalProcessSession {
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity::*;
+        let Ok(mut transport) = self.io.try_lock() else { return Busy };
+        match &mut *transport {
+            Transport::Local(None) => return Unavailable,
+            Transport::Local(Some(lease)) => return if lease.closed() { Unavailable } else { Ready },
+            Transport::Dedicated(io) => {
+                if io.awaiting_reply || !matches!(io.child.try_wait(), Ok(None)) {
+                    return Unavailable;
+                }
+            }
+        }
+        // Never send a new method to a community executable. The verified
+        // PostgreSQL and Redis packages report socket release from local state.
+        if !matches!(self.engine, EngineKind::PostgreSql | EngineKind::Redis | EngineKind::Valkey) {
+            return Ready;
+        }
+        match self.exchange(&mut transport, DriverRpcRequest::Activity).await {
+            Ok(DriverRpcResult::Activity(state)) => state,
+            _ => Unavailable,
+        }
+    }
+
     fn driver_pid(&self) -> Option<u32> {
         Some(self.pid)
     }

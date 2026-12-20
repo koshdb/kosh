@@ -36,6 +36,16 @@ use super::state::*;
 
 use super::KoshWorkspace;
 
+pub(super) enum FontAction {
+    Preview,
+    Interface,
+    Sql,
+}
+
+fn font_label(family: &str) -> &str {
+    if family == ".SystemUIFont" { "System font" } else { family }
+}
+
 impl KoshWorkspace {
     pub(super) fn apply_preferences(&mut self, cx: &mut Context<Self>) {
         let spec = self.extensions.theme_by_id(&self.prefs.active_theme_id);
@@ -97,27 +107,34 @@ impl KoshWorkspace {
         self.apply_preferences(cx);
     }
 
-    pub(super) fn select_ui_font(&mut self, font_name: &str, cx: &mut Context<Self>) {
-        ui_assets::Assets::ensure_font_family_registered(font_name, cx);
-        self.prefs.ui_font_family = font_name.to_string();
-        self.prefs.fonts_customized = true;
-        self.apply_preferences(cx);
-    }
-
-    pub(super) fn select_mono_font(&mut self, font_name: &str, cx: &mut Context<Self>) {
-        ui_assets::Assets::ensure_font_family_registered(font_name, cx);
-        self.prefs.mono_font_family = font_name.to_string();
-        self.prefs.fonts_customized = true;
-        self.apply_preferences(cx);
-    }
-
-    pub(super) fn ensure_all_fonts_registered(&mut self, cx: &mut Context<Self>) {
-        if self.fonts_preloaded {
+    pub(super) fn choose_font(&mut self, index: usize, action: FontAction, cx: &mut Context<Self>) {
+        let Some(family) = self.available_fonts.get(index) else { return };
+        if matches!(action, FontAction::Preview) && self.font_preview == Some(index) {
+            self.font_preview = None;
+            cx.notify();
             return;
         }
-        self.fonts_preloaded = true;
-        for f in &self.available_fonts {
-            ui_assets::Assets::ensure_font_family_registered(f, cx);
+        if !ui_assets::Assets::ensure_font_family_registered(family, cx) {
+            self.status_notice = format!("Could not load {}. Your fonts are unchanged.", font_label(family));
+            cx.notify();
+            return;
+        }
+        let target = match action {
+            FontAction::Preview => {
+                self.font_preview = Some(index);
+                cx.notify();
+                return;
+            }
+            FontAction::Interface => &mut self.prefs.ui_font_family,
+            FontAction::Sql if ui_assets::BUNDLED_MONO_FONTS.contains(&family.as_str()) => {
+                &mut self.prefs.mono_font_family
+            }
+            FontAction::Sql => return,
+        };
+        if *target != *family {
+            target.clone_from(family);
+            self.prefs.fonts_customized = true;
+            self.apply_preferences(cx);
         }
     }
 
@@ -130,7 +147,6 @@ impl KoshWorkspace {
         &self,
         node_id: &'static str,
         depth: usize,
-        layer_badge: &'static str,
         title: &'static str,
         subtitle: &'static str,
         is_open: bool,
@@ -200,26 +216,6 @@ impl KoshWorkspace {
                         })
                         .size(px(12.5))
                         .text_color(theme.text_secondary),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_1()
-                            .py_0p5()
-                            .rounded(r_xs(cx))
-                            .bg(if depth == 0 {
-                                theme.accent_muted
-                            } else {
-                                theme.bg_elevated
-                            })
-                            .text_size(rems(0.68))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(if depth == 0 {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(layer_badge),
                     )
                     .child(
                         v_flex()
@@ -519,9 +515,8 @@ impl KoshWorkspace {
         self.wrap_tree_node(
             "layer:root",
             0,
-            "L0 ROOT",
-            "Essential Quick Setup",
-            "Theme, workspace layout, tab shelf dock, toolbar labels, density & default grid mode",
+            "Essentials",
+            "Theme, tabs, toolbars and default grid view",
             is_open,
             theme,
             window,
@@ -640,9 +635,8 @@ impl KoshWorkspace {
             let surfaces_node = self.wrap_tree_node(
                 "leaf:surfaces",
                 1,
-                "L2 SURFACES",
-                "Corners, Gaps, Opacity & Backdrop",
-                "Corner rounding, panel spacing, translucent frost and OS vibrancy",
+                "Panel appearance",
+                "Corners, spacing, opacity and blur",
                 surfaces_open,
                 theme,
                 window,
@@ -654,7 +648,7 @@ impl KoshWorkspace {
             let focus_body = if focus_open {
                 let ring_row = self.slider_row(
                     "Focus Ring Width",
-                    "Top-layer active outline width",
+                    "Width of the active focus outline",
                     format!("{:.1} px", self.prefs.focus_border_width),
                     &self.focus_width_slider,
                     theme,
@@ -759,7 +753,7 @@ impl KoshWorkspace {
                 Some(
                     v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
                         "Focus & Explorer",
-                        "Top-layer focus ring and schema object hierarchy.",
+                        "Adjust focus outlines and explorer detail.",
                         theme,
                         cx,
                         move |card| card.child(card_body),
@@ -771,9 +765,8 @@ impl KoshWorkspace {
             let focus_node = self.wrap_tree_node(
                 "leaf:focus",
                 1,
-                "L2 FOCUS",
-                "Focus, Cursor & Explorer",
-                "Focus outline, cursor blinking and explorer detail",
+                "Focus and navigation",
+                "Focus outlines, cursor blinking and explorer detail",
                 focus_open,
                 theme,
                 window,
@@ -873,9 +866,8 @@ impl KoshWorkspace {
             let limits_node = self.wrap_tree_node(
                 "leaf:limits",
                 1,
-                "L2 ENGINE & UPDATES",
-                "Query Timeouts, History & Updates",
-                "Safety query caps, retained history count & release update channel",
+                "Queries and updates",
+                "Timeouts, query history and release channel",
                 limits_open,
                 theme,
                 window,
@@ -898,9 +890,8 @@ impl KoshWorkspace {
         self.wrap_tree_node(
             "branch:workspace",
             0,
-            "L1 WORKSPACE",
-            "Workspace, Surfaces, Focus & Updates",
-            "Chrome rounding, backdrop blur, focus outline, explorer tree depth & updates",
+            "Workspace",
+            "Panels, focus, explorer, history and updates",
             branch_open,
             theme,
             window,
@@ -1260,9 +1251,8 @@ impl KoshWorkspace {
             let behavior_node = self.wrap_tree_node(
                 "leaf:grid_behavior",
                 1,
-                "L2 GRID LAYOUT",
-                "Display, Progressive Paging & Header Badges",
-                "Row height, lazy scroll batch size, query page cap, pinned #, NULL pills",
+                "Grid layout",
+                "Row height, page size, row numbers and NULL values",
                 behavior_open,
                 theme,
                 window,
@@ -1617,9 +1607,8 @@ impl KoshWorkspace {
             let types_node = self.wrap_tree_node(
                 "leaf:grid_types",
                 1,
-                "L2 TYPE STYLES",
-                "Column Type Colors & Alignment",
-                "Per-type value color and horizontal alignment across every result grid",
+                "Colors and alignment",
+                "Choose how each data type appears in results",
                 types_open,
                 theme,
                 window,
@@ -1641,15 +1630,104 @@ impl KoshWorkspace {
         self.wrap_tree_node(
             "branch:grid",
             0,
-            "L1 DATA GRID",
-            "Data Grid, Paging & Type Formatting",
-            "Row height, progressive scroll batches, WHERE bar, column types & per-type styling",
+            "Data grid",
+            "Paging, filters and column formatting",
             branch_open,
             theme,
             window,
             cx,
             branch_body,
         )
+    }
+
+    fn font_picker(
+        &self,
+        filter: &str,
+        theme: &ResolvedKoshTheme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        // Key controls by catalog index so filtering never transfers focus or a
+        // preview to another family. Searching and drawing names only use the UI font.
+        let mut matches: Vec<_> = self.available_fonts.iter().enumerate()
+            .filter_map(|(index, name)| {
+                fuzzy_match_score(filter, font_label(name)).map(|score| (index, score))
+            })
+            .collect();
+        matches.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+
+        let size = adaptive_control_size(&self.prefs);
+        let mut picker = v_flex().w_full().min_w_0().child(
+            div().px_2().py_1p5().child(
+                Input::new(&self.font_filter_input)
+                    .with_size(adaptive_input_size(&self.prefs))
+                    .cleanable(true),
+            ),
+        );
+        if matches.is_empty() {
+            return picker.child(
+                div().px_2().py_1().text_xs().text_color(theme.text_secondary)
+                    .child("No matching fonts. Try a shorter name."),
+            );
+        }
+
+        for (index, _) in matches {
+            let name = self.available_fonts[index].as_str();
+            let preview = self.font_preview == Some(index);
+            let is_mono = ui_assets::BUNDLED_MONO_FONTS.contains(&name);
+            let apply_button = |id: &'static str, label: &'static str, tip: &'static str, active: bool| {
+                Button::new((id, index)).compact().with_size(size)
+                    .label(label)
+                    .tooltip(tip)
+                    .map(|b| if active { b.primary().icon(IconName::Check) } else { b.outline() })
+            };
+            let actions = h_flex().gap_1().flex_wrap()
+                .child(
+                    Button::new(("preview-font", index))
+                        .ghost().compact().with_size(size)
+                        .label(if preview { "Hide" } else { "Preview" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_font(index, FontAction::Preview, cx);
+                        })),
+                )
+                .child(
+                    apply_button("set-ui-f", "UI", "Use for the interface", self.prefs.ui_font_family == name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_font(index, FontAction::Interface, cx);
+                        })),
+                )
+                .when(is_mono, |row| row.child(
+                    apply_button("set-mo-f", "SQL", "Use for SQL and grid cells", self.prefs.mono_font_family == name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_font(index, FontAction::Sql, cx);
+                        })),
+                ));
+            picker = picker.child(
+                h_flex().w_full().min_w_0().flex_wrap().items_center()
+                    .px_2().py_1().gap_1()
+                    .border_t_1().border_color(theme.border.opacity(0.45))
+                    .when(preview, |row| row.bg(theme.bg_surface))
+                    .child(
+                        div().flex_1().min_w(px(98.)).text_xs().truncate()
+                            .child(font_label(name).to_string()),
+                    )
+                    .child(actions),
+            );
+            if preview {
+                let sample_size = if is_mono { cx.theme().mono_font_size } else { cx.theme().font_size };
+                picker = picker.child(
+                    v_flex().w_full().min_w_0().px_2().py_1p5()
+                        .bg(theme.bg_base)
+                        .border_l_2().border_color(theme.accent)
+                        .font_family(SharedString::from(name.to_string()))
+                        .text_size(sample_size)
+                        .text_color(theme.text_primary)
+                        .child(div().truncate().child("SELECT id, total"))
+                        .child(div().truncate().child("FROM orders"))
+                        .child(div().truncate().child("WHERE total > 10.05;")),
+                );
+            }
+        }
+        picker
     }
 
     fn render_fonts_settings_branch(
@@ -1662,49 +1740,37 @@ impl KoshWorkspace {
     ) -> gpui::AnyElement {
         let branch_open = self.is_tree_node_open("branch:fonts", force_open);
         let branch_body = if branch_open {
-            let btn_sz = adaptive_control_size(&self.prefs);
-            let in_sz = adaptive_input_size(&self.prefs);
-
             let sizes_open = self.is_tree_node_open("leaf:font_sizes", force_open);
             let sizes_body = if sizes_open {
                 let ui_sz = self.slider_row(
-                    "UI Font Size",
-                    "Controls sidebars, tabs, menus, and setting labels",
+                    "Interface text",
+                    "Sidebars, tabs and menus",
                     format!("{:.1} px", self.prefs.ui_font_size),
                     &self.ui_font_size_slider,
                     theme,
                     cx,
                 );
                 let scale_row = self.slider_row(
-                    "UI Scale (Zoom · Mod + / -)",
-                    "Global DPI scaling across every pane and toolbar",
+                    "Workspace zoom",
+                    "Scale all panels and controls",
                     format!("{:.0}%", self.prefs.ui_scale * 100.0),
                     &self.ui_scale_slider,
                     theme,
                     cx,
                 );
                 let code_sz = self.slider_row(
-                    "Code & Grid Font",
-                    "Monospace size for SQL console and table cells",
+                    "SQL and grid text",
+                    "Editor and result cells",
                     format!("{:.1} px", self.prefs.editor_font_size),
                     &self.font_size_slider,
                     theme,
                     cx,
                 );
-                let card_body = v_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(ui_sz)
-                    .child(scale_row)
-                    .child(code_sz);
                 Some(
-                    v_flex().w_full().min_w_0().gap_0().child(self.setting_card(
-                        "Sizes & Scale",
-                        "Fine-tune UI chrome vs code readability.",
-                        theme,
-                        cx,
-                        move |card| card.child(card_body),
-                    )),
+                    v_flex().w_full().min_w_0().gap_1p5().px_2().py_1p5()
+                        .child(ui_sz)
+                        .child(code_sz)
+                        .child(scale_row),
                 )
             } else {
                 None
@@ -1712,9 +1778,8 @@ impl KoshWorkspace {
             let sizes_node = self.wrap_tree_node(
                 "leaf:font_sizes",
                 1,
-                "L2 SIZING",
-                "Font Sizes & Global Zoom",
-                "Scale text independently for chrome labels vs SQL & table cells",
+                "Text size and zoom",
+                "Adjust interface and SQL text separately",
                 sizes_open,
                 theme,
                 window,
@@ -1723,149 +1788,12 @@ impl KoshWorkspace {
             );
 
             let families_open = self.is_tree_node_open("leaf:font_families", force_open);
-            let families_body = if families_open {
-                let matching_fonts: Vec<String> = if font_filter.is_empty() {
-                    self.available_fonts.iter().take(28).cloned().collect()
-                } else {
-                    let mut scored_fonts: Vec<(i32, &String)> = self
-                        .available_fonts
-                        .iter()
-                        .filter_map(|f| fuzzy_match_score(font_filter, f).map(|s| (s, f)))
-                        .collect();
-                    scored_fonts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-                    scored_fonts.into_iter().take(28).map(|(_, f)| f.clone()).collect()
-                };
-
-                let mut font_rows: Vec<gpui::AnyElement> = Vec::with_capacity(matching_fonts.len());
-                for (ix, fname) in matching_fonts.into_iter().enumerate() {
-                    let f_ui = fname.clone();
-                    let f_mono = fname.clone();
-                    let is_mono_built_in = ui_assets::BUNDLED_MONO_FONTS.contains(&fname.as_str());
-                    let ui_active = self.prefs.ui_font_family == fname;
-                    let mono_active = self.prefs.mono_font_family == fname;
-                    let preview_name = if fname == ".SystemUIFont" {
-                        "System Native"
-                    } else {
-                        fname.as_str()
-                    };
-                    let preview_sample = if is_mono_built_in {
-                        format!("{preview_name} · SELECT 123, 'UTF-8'")
-                    } else {
-                        format!("{preview_name} · Crisp Native UI")
-                    };
-                    let ui_btn = {
-                        let b = Button::new(("set-ui-f", ix))
-                            .compact()
-                            .with_size(btn_sz)
-                            .label("UI");
-                        (if ui_active { b.primary() } else { b.outline() }).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.select_ui_font(&f_ui, cx);
-                            },
-                        ))
-                    };
-                    let mut actions = h_flex().flex_none().gap_1().child(ui_btn);
-                    if is_mono_built_in {
-                        let mo_btn = {
-                            let b = Button::new(("set-mo-f", ix))
-                                .compact()
-                                .with_size(btn_sz)
-                                .label("Mono");
-                            (if mono_active { b.primary() } else { b.outline() }).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.select_mono_font(&f_mono, cx);
-                                }),
-                            )
-                        };
-                        actions = actions.child(mo_btn);
-                    }
-                    font_rows.push(
-                        h_flex()
-                            .id(("kosh-font", ix))
-                            .w_full()
-                            .flex_wrap()
-                            .px_3()
-                            .py_1p5()
-                            .justify_between()
-                            .items_center()
-                            .gap_1p5()
-                            .border_b_1()
-                            .border_color(theme.border.opacity(0.45))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(110.0))
-                                    .text_xs()
-                                    .font_family(SharedString::from(fname))
-                                    .truncate()
-                                    .child(preview_sample),
-                            )
-                            .child(actions)
-                            .into_any_element(),
-                    );
-                }
-
-                Some(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_0()
-                        .child(
-                            v_flex()
-                                .w_full()
-                                .px_3()
-                                .py_2()
-                                .gap_1()
-                                .border_b_1()
-                                .border_color(theme.border.opacity(0.65))
-                                .text_xs()
-                                .child(
-                                    div()
-                                        .font_family(SharedString::from(
-                                            self.prefs.ui_font_family.clone(),
-                                        ))
-                                        .truncate()
-                                        .child(format!(
-                                            "Active UI: {}",
-                                            if self.prefs.ui_font_family == ".SystemUIFont" {
-                                                "System Native (.SystemUIFont)"
-                                            } else {
-                                                &self.prefs.ui_font_family
-                                            }
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(SharedString::from(
-                                            self.prefs.mono_font_family.clone(),
-                                        ))
-                                        .text_color(theme.accent)
-                                        .truncate()
-                                        .child(format!(
-                                            "Code/Mono ({}): SELECT id, 'UTF-8 +/- alpha' FROM shifts;",
-                                            self.prefs.mono_font_family
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_3()
-                                .py_1p5()
-                                .border_b_1()
-                                .border_color(theme.border.opacity(0.55))
-                                .child(Input::new(&self.font_filter_input).with_size(in_sz)),
-                        )
-                        .children(font_rows),
-                )
-            } else {
-                None
-            };
+            let families_body = families_open.then(|| self.font_picker(font_filter, theme, cx));
             let families_node = self.wrap_tree_node(
                 "leaf:font_families",
                 1,
-                "L2 FAMILIES",
-                "Bundled UI & Code Fonts",
-                "Zero-dependency embedded UTF-8 fonts guaranteed identical on every OS",
+                "Font families",
+                "Preview a font or apply it to the UI or SQL editor",
                 families_open,
                 theme,
                 window,
@@ -1878,8 +1806,8 @@ impl KoshWorkspace {
                     .w_full()
                     .min_w_0()
                     .gap_0()
-                    .child(sizes_node)
-                    .child(families_node),
+                    .child(families_node)
+                    .child(sizes_node),
             )
         } else {
             None
@@ -1887,9 +1815,8 @@ impl KoshWorkspace {
         self.wrap_tree_node(
             "branch:fonts",
             0,
-            "L1 FONTS",
-            "Typography, Zoom & Bundled Fonts",
-            "UI scale, font sizes, and crisp bundled cross-platform UI & monospace fonts",
+            "Fonts",
+            "Interface, SQL editor and grid",
             branch_open,
             theme,
             window,
@@ -1942,9 +1869,8 @@ impl KoshWorkspace {
             let gallery_node = self.wrap_tree_node(
                 "leaf:theme_gallery",
                 1,
-                "L2 PRESETS",
-                "Display-Calibrated Theme Presets",
-                "OLED pure black, low-glare studio, and daylight high-contrast presets",
+                "Theme gallery",
+                "Choose a light, dark or high-contrast theme",
                 gallery_open,
                 theme,
                 window,
@@ -2004,9 +1930,8 @@ impl KoshWorkspace {
             let creator_node = self.wrap_tree_node(
                 "leaf:theme_creator",
                 1,
-                "L2 PALETTE STUDIO",
-                "Custom Theme Authoring (Live Preview)",
-                "Edit every semantic token with visual color picker or hex & save to extensions",
+                "Create a theme",
+                "Edit colors and preview changes before saving",
                 creator_open,
                 theme,
                 window,
@@ -2028,9 +1953,8 @@ impl KoshWorkspace {
         self.wrap_tree_node(
             "branch:themes",
             0,
-            "L1 THEMES",
-            "Themes & Live Palette Studio",
-            "Switch curated OLED, Dark & Daylight palettes or author custom JSON themes",
+            "Themes",
+            "Choose a theme or create your own",
             branch_open,
             theme,
             window,
@@ -2052,18 +1976,22 @@ impl KoshWorkspace {
             !is_searching
                 || ui_components::command_palette::fuzzy_matches(&search_raw, haystack)
         };
-        let font_filter = if is_searching {
-            search_raw.clone()
+        let named_font = is_searching
+            && !matches!(search_raw.as_str(), "font" | "fonts" | "ui")
+            && self.available_fonts.iter().any(|name| matches_kw(font_label(name)));
+        let local_filter = self.font_filter_input.read(cx).value();
+        let font_filter = if named_font && local_filter.trim().is_empty() {
+            search_raw.as_str()
         } else {
-            self.font_filter_input.read(cx).value().trim().to_ascii_lowercase()
+            local_filter.trim()
         };
 
         let show_ws_branch =
             matches_kw("workspace layout chrome corner rounding gap opacity blur vibrancy focus ring explorer timeout history update beta link active inspector destructive");
         let show_grid_branch =
             matches_kw("data grid transpose transposed field record height progressive scroll page limit type color alignment pin freeze serial null where preset dbeaver datagrip kosh zebra checkbox aggregate");
-        let show_fonts_branch =
-            matches_kw("font typography zoom scale size ui mono family ibm plex inter lilex jetbrains fira space");
+        let show_fonts_branch = named_font
+            || matches_kw("fonts typography zoom scale size ui interface mono family sql editor");
         let show_themes_branch =
             matches_kw("theme palette oled dark light contrast color picker custom");
         let show_keys_branch =
@@ -2090,7 +2018,7 @@ impl KoshWorkspace {
                 scroll_body = scroll_body.child(self.render_grid_settings_branch(is_searching, theme, window, cx));
             }
             if show_fonts_branch {
-                scroll_body = scroll_body.child(self.render_fonts_settings_branch(is_searching, &font_filter, theme, window, cx));
+                scroll_body = scroll_body.child(self.render_fonts_settings_branch(is_searching, font_filter, theme, window, cx));
             }
             if show_themes_branch {
                 scroll_body = scroll_body.child(self.render_themes_settings_branch(is_searching, theme, window, cx));
@@ -2107,9 +2035,8 @@ impl KoshWorkspace {
                 scroll_body = scroll_body.child(self.wrap_tree_node(
                     "branch:shortcuts",
                     0,
-                    "L1 KEYMAP",
-                    "Keyboard Shortcuts & Bindings",
-                    "Customize any workspace, console, navigation, or data grid shortcut",
+                    "Keyboard shortcuts",
+                    "Change shortcuts for navigation, queries and grid actions",
                     keys_open,
                     theme,
                     window,
@@ -2120,7 +2047,7 @@ impl KoshWorkspace {
         } else {
             scroll_body = match self.customize_tab {
                 CustomizeTab::DataGrid => scroll_body.child(self.render_grid_settings_branch(true, theme, window, cx)),
-                CustomizeTab::Fonts => scroll_body.child(self.render_fonts_settings_branch(true, &font_filter, theme, window, cx)),
+                CustomizeTab::Fonts => scroll_body.child(self.render_fonts_settings_branch(false, font_filter, theme, window, cx)),
                 CustomizeTab::ThemeStudio => scroll_body.child(self.render_themes_settings_branch(true, theme, window, cx)),
                 CustomizeTab::Shortcuts => scroll_body.child(self.render_shortcut_editor(theme, "studio-kb", cx)),
                 CustomizeTab::Appearance => scroll_body,
@@ -2161,7 +2088,7 @@ impl KoshWorkspace {
                                             .cleanable(true),
                                     ),
                             )
-                            .child(
+                            .when(!is_searching && self.customize_tab == CustomizeTab::Appearance, |row| row.child(
                                 h_flex()
                                     .gap_0p5()
                                     .flex_none()
@@ -2170,8 +2097,8 @@ impl KoshWorkspace {
                                         Button::new("cust-depth-root")
                                             .compact()
                                             .with_size(btn_sz)
-                                            .label("Root")
-                                            .tooltip("Show only top-layer essential settings")
+                                            .label("Essentials")
+                                            .tooltip("Show common settings")
                                             .map(|b| if self.customize_depth == 0 { b.primary() } else { b.ghost() })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.customize_depth = 0;
@@ -2187,7 +2114,7 @@ impl KoshWorkspace {
                                             .compact()
                                             .with_size(btn_sz)
                                             .icon(IconName::Plus)
-                                            .tooltip("Expand all settings layers")
+                                            .tooltip("Expand all settings")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.customize_depth = 2;
                                                 for id in [
@@ -2218,22 +2145,21 @@ impl KoshWorkspace {
                                             .compact()
                                             .with_size(btn_sz)
                                             .icon(IconName::Minus)
-                                            .tooltip("Collapse sub-branches to layer overview")
+                                            .tooltip("Collapse all settings")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.customize_depth = 1;
                                                 this.expanded_settings_branches.clear();
-                                                this.expanded_settings_branches.insert("layer:root".to_string());
                                                 cx.notify();
                                             })),
                                     ),
-                            ),
+                            )),
                     )
                     .child(
                         h_flex()
                             .w_full()
                             .flex_wrap()
                             .gap_1()
-                            .child(self.subtab_button("ct-app", "All Tree", self.customize_tab == CustomizeTab::Appearance, cx.listener(|this, _, _, cx| {
+                            .child(self.subtab_button("ct-app", "All", self.customize_tab == CustomizeTab::Appearance, cx.listener(|this, _, _, cx| {
                                 this.customize_tab = CustomizeTab::Appearance;
                                 cx.notify();
                             })))
@@ -2245,7 +2171,6 @@ impl KoshWorkspace {
                                 cx.notify();
                             })))
                             .child(self.subtab_button("ct-font", "Fonts", self.customize_tab == CustomizeTab::Fonts, cx.listener(|this, _, _, cx| {
-                                this.ensure_all_fonts_registered(cx);
                                 this.customize_tab = CustomizeTab::Fonts;
                                 this.expanded_settings_branches.insert("branch:fonts".to_string());
                                 this.expanded_settings_branches.insert("leaf:font_sizes".to_string());

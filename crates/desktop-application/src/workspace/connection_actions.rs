@@ -168,6 +168,8 @@ impl KoshWorkspace {
                         let summary = format!("Connection failed ({}): {err:#}", profile.name);
                         record_diag_error("connect", &summary, Some(&format!("{err:?}")));
                         this.status_notice = summary.clone();
+                        let at_limit = !this.manager.is_connected(profile_id)
+                            && this.manager.server_usage(&profile).is_some_and(|(used, cap)| used >= cap);
                         let ws_weak = cx.weak_entity();
                         push_action_toast(
                             ActionToast {
@@ -175,11 +177,15 @@ impl KoshWorkspace {
                                 level: ToastLevel::Error,
                                 title: &format!("Connection Failed: {}", profile.name),
                                 message: format!("{err:#}"),
-                                action_label: "Edit Connection",
+                                action_label: if at_limit { "Manage sessions" } else { "Edit connection" },
                             },
                             move |window, cx| {
                                 let _ = ws_weak.update(cx, |this, cx| {
-                                    this.open_edit_connection_modal(profile_id, window, cx);
+                                    if at_limit {
+                                        this.open_sheet(super::Page::Sessions, window, cx);
+                                    } else {
+                                        this.open_edit_connection_modal(profile_id, window, cx);
+                                    }
                                 });
                             },
                             window,
@@ -187,6 +193,7 @@ impl KoshWorkspace {
                         );
                     }
                 }
+                this.refresh_sessions(window, cx);
                 cx.notify();
             });
         })
@@ -311,7 +318,7 @@ impl KoshWorkspace {
         true
     }
 
-    pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_connection_modal(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = &self.connection_modal else { return };
         let profile = modal.build_profile(cx);
         let id = profile.id;
@@ -331,8 +338,11 @@ impl KoshWorkspace {
             self.disconnect_profile(id);
             remove_single_cached_catalog(self.extensions.config_dir(), id);
         }
-        self.status_notice = "Connection saved.".into();
-        self.connect_profile(id, false, window, cx);
+        self.close_all_modals(window, cx);
+        self.status_notice = "Profile saved offline".into();
+        if connect {
+            self.connect_profile(id, false, window, cx);
+        }
     }
 
     pub(super) fn open_edit_connection_modal(

@@ -352,6 +352,7 @@ impl KoshWorkspace {
         // Full Commands / Layouts / Themes / Extension Commands (Cmd+K)
         if self.search_mode == SearchMode::Everything {
             for (id, label, page) in [
+                ("connection_sessions", "Manage connection sessions", Page::Sessions),
                 ("marketplace", "Marketplace · Drivers", Page::Drivers),
                 ("extensions", "Marketplace · Extensions", Page::Extensions),
                 ("themes", "Marketplace · Themes", Page::Themes),
@@ -865,7 +866,7 @@ impl KoshWorkspace {
             return;
         }
         if !self.has_modal_open() {
-            for (id, page) in [("marketplace", Page::Drivers), ("schema_diagram", Page::Diagram), ("keyboard_layout", Page::Keys)] {
+            for (id, page) in [("connection_sessions", Page::Sessions), ("marketplace", Page::Drivers), ("schema_diagram", Page::Diagram), ("keyboard_layout", Page::Keys)] {
                 if shortcut_matches(cx, id, &ev.keystroke) {
                     self.open_sheet(page, window, cx);
                     cx.stop_propagation();
@@ -955,6 +956,19 @@ impl KoshWorkspace {
                     } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
+                    } else if m.has_limit_control(cx) && m.limit_focus.is_focused(window)
+                        && matches!(key, "space" | " " | "left" | "up" | "right" | "down")
+                    {
+                        m.set_single_session(match key {
+                            "left" | "up" => true,
+                            "right" | "down" => false,
+                            _ => !m.single_session(),
+                        });
+                        handled_conn = true;
+                    } else if m.offline_focus.is_focused(window) && matches!(key, "enter" | "space" | " ") {
+                        self.save_connection_modal(false, window, cx);
+                        cx.stop_propagation();
+                        return;
                     } else if m.has_process_control(cx) && m.resource_focus.is_focused(window)
                         && matches!(key, "space" | " " | "enter" | "left" | "right")
                     {
@@ -980,7 +994,7 @@ impl KoshWorkspace {
                     }
                 }
                 if submit_conn {
-                    self.save_connection_modal(window, cx);
+                    self.save_connection_modal(!mods.shift, window, cx);
                     cx.stop_propagation();
                     return;
                 }

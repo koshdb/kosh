@@ -222,6 +222,33 @@ pub fn measure_session() {
             }).await.unwrap();
             assert_eq!(saved.grid.get(0, 1).unwrap().display_full(), "changed@example.test");
             println!("Grid failure, duplicate submission and tab switch verified.");
+            this.update_in(cx, |ws, window, cx| {
+                ws.open_sheet(super::Page::Sessions, window, cx);
+                ws.sheet_key("down", window, cx);
+                ws.sheet_key("r", window, cx);
+            }).unwrap();
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            this.update_in(cx, |ws, window, cx| {
+                let id = ws.profiles[1].id;
+                ws.sheet_key("enter", window, cx);
+                assert!(ws.sheet.as_ref().unwrap().page == super::Page::Session(id));
+                ws.sheet_key("enter", window, cx);
+                assert!(ws.sheet.as_ref().unwrap().page == super::Page::Disconnect(id));
+                ws.sheet_key("enter", window, cx);
+                assert!(ws.sheet.is_none() && ws.manager.is_connected(id));
+                assert_eq!(ws.manager.driver_pids(), drivers);
+                ws.customize_tab = super::state::CustomizeTab::Fonts;
+                ws.expanded_settings_branches.extend(["branch:fonts".into(), "leaf:font_families".into()]);
+                ws.reveal_section(super::WorkspaceSection::Customize, window, cx);
+            }).unwrap();
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            this.update_in(cx, |ws, _, cx| {
+                let before = ws.prefs.mono_font_family.clone();
+                let i = ws.available_fonts.iter().position(|f| f == "Fira Code").unwrap();
+                ws.choose_font(i, super::appearance_studio_panel::FontAction::Preview, cx);
+                assert_eq!(ws.font_preview, Some(i));
+                assert_eq!(ws.prefs.mono_font_family, before);
+            }).unwrap();
             cx.background_executor().timer(Duration::from_secs(2)).await;
             this.update_in(cx, |ws, window, cx| {
                 // Exercise an edit without interrupting a live session or
@@ -236,6 +263,7 @@ pub fn measure_session() {
                 ws.open_edit_connection_modal(id, window, cx);
                 let modal = ws.connection_modal.as_mut().unwrap();
                 assert!(modal.has_process_control(cx) && !modal.has_idle_control());
+                assert!(!modal.has_limit_control(cx));
                 assert_eq!(modal.sqlite_isolated(), isolated);
                 modal.set_sqlite_isolated(true);
                 assert_eq!(modal.build_profile(cx).options["sqlite_isolated"], "true");
@@ -247,6 +275,13 @@ pub fn measure_session() {
                 modal.apply_uri(window, cx);
                 assert_eq!(modal.engine, EngineKind::Redis);
                 assert!(modal.has_idle_control() && !modal.has_process_control(cx));
+                assert!(modal.has_limit_control(cx) && !modal.single_session());
+                modal.set_single_session(true);
+                let limit = database_drivers::session_manager::server_connection_limit;
+                assert_eq!(limit(&modal.build_profile(cx)), Some(1));
+                modal.set_single_session(false);
+                assert_eq!(limit(&modal.build_profile(cx)), Some(2));
+                modal.set_single_session(true);
                 modal.cycle_idle(1);
                 assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "300");
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::Require);
@@ -258,6 +293,7 @@ pub fn measure_session() {
                 assert!(changed.uri.is_none() && changed.password.is_empty());
                 assert!(changed.options.is_empty() && changed.file_path.is_none());
                 assert!(modal.has_idle_control());
+                assert!(!modal.single_session());
                 assert_eq!(modal.idle_seconds(), 120);
                 modal.cycle_idle(-1);
                 assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "30");
@@ -265,12 +301,22 @@ pub fn measure_session() {
                 assert_eq!(modal.idle_seconds(), 0);
                 modal.set_idle_seconds(120);
                 assert!(modal.build_profile(cx).options.is_empty());
-                ws.save_connection_modal(window, cx);
+                ws.save_connection_modal(true, window, cx);
                 assert!(matches!(ws.connection_modal.as_ref().unwrap().status, Some((true, _))));
                 assert_eq!(ws.profiles[0].engine, EngineKind::Sqlite);
                 assert_eq!(before, fs::read(metadata).unwrap());
                 ws.connection_modal = None;
                 drop(lock);
+                ws.open_connection_modal_focused(window, cx);
+                let modal = ws.connection_modal.as_mut().unwrap();
+                modal.select_engine(EngineKind::PostgreSql, window, cx);
+                modal.set_single_session(true);
+                ws.save_connection_modal(false, window, cx);
+                let saved = ws.profiles.last().unwrap();
+                assert_eq!(ws.profiles.len(), 4);
+                assert_eq!(ws.manager.server_usage(saved), Some((0, 1)));
+                assert!(ws.connecting_ids.is_empty() && !ws.manager.is_connected(saved.id));
+                assert!(ws.sheet.is_none() && ws.connection_modal.is_none());
                 assert_eq!(ws.manager.driver_pids(), drivers);
                 assert_eq!(ws.history.len(), 5);
                 stop.send(()).unwrap();

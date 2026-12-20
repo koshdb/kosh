@@ -12,6 +12,10 @@ export XDG_RUNTIME_DIR="$HOME/run"
 mkdir -p "$XDG_CONFIG_HOME/kosh"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.json"
+# A saved, offline network profile exercises the session controls without a server.
+cat > "$XDG_CONFIG_HOME/kosh/connections.json" <<'JSON'
+[{"id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","name":"Inventory","engine":{"kind":"MySql"},"host":"127.0.0.1","port":3306,"database":"inventory","username":"reader","tls_mode":"Prefer","read_only":true,"environment":"Local","max_rows_per_page":150,"query_timeout_secs":20,"options":{"server_connection_limit":"1"}}]
+JSON
 "$1" > "$HOME/launch.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; cat "$HOME/launch.log"' EXIT
@@ -24,7 +28,7 @@ exercise_keyboard() {
     xdotool windowsize --sync "$window" 720 480
     xdotool mousemove 1000 720
     sleep 1
-    for name in layout workspace drivers extensions themes registry closed; do
+    for name in layout workspace drivers extensions themes registry closed sessions profile edit saved; do
         case "$name" in
             layout) key="" ;;
             workspace|closed) key=Escape ;;
@@ -32,9 +36,14 @@ exercise_keyboard() {
             extensions) key=e ;;
             themes) key=t ;;
             registry) key=r ;;
+            sessions) key=ctrl+alt+c ;;
+            profile) key=Return ;;
+            edit) key="Down Return" ;;
+            saved) key=shift+Return ;;
         esac
         if [[ -n "$key" ]]; then
-            xdotool key --clearmodifiers "$key"
+            read -r -a keys <<< "$key"
+            xdotool key --clearmodifiers --delay 120 "${keys[@]}"
         fi
         for _ in {1..15}; do
             sleep 0.3
@@ -55,6 +64,8 @@ exercise_keyboard() {
         fi
         previous="$output/$name.png"
     done
+    grep -Eq '"server_connection_limit"[[:space:]]*:[[:space:]]*"1"' "$XDG_CONFIG_HOME/kosh/connections.json"
+    test ! -e "$XDG_CONFIG_HOME/kosh/history.json" || ! grep -q 'Inventory' "$XDG_CONFIG_HOME/kosh/history.json"
 }
 
 for _ in {1..30}; do

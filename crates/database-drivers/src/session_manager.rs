@@ -11,6 +11,11 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResult};
 use driver_plugin_sdk::DriverManifest;
+use tokio_util::sync::CancellationToken;
+
+mod server_limits;
+pub use server_limits::server_connection_limit;
+use server_limits::{Permit, ServerLimits};
 
 static INIT_RUSTLS_PROVIDER: Once = Once::new();
 
@@ -81,6 +86,11 @@ pub trait DatabaseSession: Send + Sync {
 
     /// Stop a discarded session's outstanding operation without taking its query lock.
     fn interrupt(&self) {}
+
+    /// Inspect the driver without a server ping or an implicit reconnect.
+    async fn activity(&self) -> database_domain::SessionActivity {
+        database_domain::SessionActivity::Ready
+    }
 
 
     /// Only out-of-process sessions add a separate working set to the desktop.
@@ -203,13 +213,29 @@ pub async fn open_native_session(profile: &ConnectionProfile) -> Result<Arc<dyn 
 type CatalogRequest = OnceCell<Result<Arc<CatalogSnapshot>, String>>;
 type SessionSlot = Arc<SessionEntry>;
 
+struct ManagedSession {
+    inner: Arc<dyn DatabaseSession>,
+    permit: parking_lot::Mutex<Option<Permit>>,
+}
+
 #[derive(Default)]
 struct SessionEntry {
-    session: OnceCell<Arc<dyn DatabaseSession>>,
+    session: OnceCell<ManagedSession>,
+    cancelled: CancellationToken,
     pending_catalog: parking_lot::Mutex<Weak<CatalogRequest>>,
 }
 
 impl SessionEntry {
+    async fn close(&self) -> Result<()> {
+        // Wait for a racing initializer to publish or unwind. Never open a
+        // session here, even when a queued catalog task still owns this slot.
+        if let Ok(session) = self.session.get_or_try_init(|| async { Err(()) }).await {
+            session.inner.close().await?;
+            session.permit.lock().take();
+        }
+        Ok(())
+    }
+
     // Only callers hold strong references. Once they finish, the next
     // explicit refresh must reach the server and see any schema changes.
     fn catalog_request(&self) -> Arc<CatalogRequest> {
@@ -227,6 +253,7 @@ impl SessionEntry {
 pub struct ConnectionManager {
     runtime: Option<Runtime>,
     sessions: RwLock<HashMap<Uuid, SessionSlot>>,
+    server_limits: ServerLimits,
     packaged_pool: crate::external_driver_process::PackagedDriverPool,
     packaged_drivers: RwLock<HashMap<EngineKind, DriverManifest>>,
     external_drivers: RwLock<HashMap<String, DriverManifest>>,
@@ -254,6 +281,7 @@ impl ConnectionManager {
         Ok(Self {
             runtime: Some(runtime),
             sessions: RwLock::new(HashMap::new()),
+            server_limits: ServerLimits::default(),
             packaged_pool: Default::default(),
             packaged_drivers: RwLock::new(HashMap::new()),
             external_drivers: RwLock::new(HashMap::new()),
@@ -284,7 +312,13 @@ impl ConnectionManager {
     }
 
     pub fn get_session(&self, id: Uuid) -> Option<Arc<dyn DatabaseSession>> {
-        self.sessions.read().get(&id)?.session.get().cloned()
+        self.sessions.read().get(&id)?.session.get().map(|s| s.inner.clone())
+    }
+
+    /// Reserved profiles and effective cap at the most constrained configured
+    /// endpoint. No network probes. An idle profile can reopen its socket.
+    pub fn server_usage(&self, profile: &ConnectionProfile) -> Option<(usize, usize)> {
+        self.server_limits.usage(profile)
     }
 
     pub fn is_connected(&self, id: Uuid) -> bool {
@@ -300,14 +334,23 @@ impl ConnectionManager {
         let slot = self.reserve(profile.id);
         let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot)).await?;
         self.check_current(profile.id, &slot)?;
-        Ok(session.clone())
+        Ok(session.inner.clone())
     }
 
     // Invalidate the reservation before releasing waiters on a failed login.
     // A burst of queued tab opens must not keep retrying the same credentials.
-    async fn open_reserved(&self, profile: &ConnectionProfile, slot: &SessionSlot) -> Result<Arc<dyn DatabaseSession>> {
+    async fn open_reserved(&self, profile: &ConnectionProfile, slot: &SessionSlot) -> Result<ManagedSession> {
         self.check_current(profile.id, slot)?;
-        let result = self.open_session(profile).await;
+        let result = tokio::select! {
+            biased;
+            _ = slot.cancelled.cancelled() => bail!("Connection cancelled"),
+            result = async {
+                let permit = self.server_limits.reserve(profile).await?;
+                self.check_current(profile.id, slot)?;
+                let inner = self.open_session(profile).await?;
+                Ok(ManagedSession { inner, permit: parking_lot::Mutex::new(permit) })
+            } => result,
+        };
         if result.is_err() {
             self.discard_reservation(profile.id, slot);
         }
@@ -364,10 +407,15 @@ impl ConnectionManager {
         let session = slot.session.get_or_try_init(|| async {
             let session = self.open_reserved(profile, slot).await?;
             self.check_current(profile.id, slot)?;
-            match session.introspect_catalog().await {
+            let catalog = tokio::select! {
+                biased;
+                _ = slot.cancelled.cancelled() => bail!("Connection cancelled"),
+                result = session.inner.introspect_catalog() => result,
+            };
+            match catalog {
                 Ok(cat) => initial = Some(Arc::new(cat)),
                 Err(err) => {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), session.close()).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), session.inner.close()).await;
                     self.discard_reservation(profile.id, slot);
                     return Err(err);
                 }
@@ -377,7 +425,7 @@ impl ConnectionManager {
         self.check_current(profile.id, slot)?;
         match initial {
             Some(cat) => Ok(cat),
-            None => session.introspect_catalog().await.map(Arc::new),
+            None => session.inner.introspect_catalog().await.map(Arc::new),
         }
     }
 
@@ -422,11 +470,12 @@ impl ConnectionManager {
 
     pub fn disconnect(&self, id: Uuid) -> impl std::future::Future<Output = Result<()>> + Send + 'static {
         let removed = self.sessions.write().remove(&id);
+        if let Some(slot) = &removed {
+            slot.cancelled.cancel();
+        }
         async move {
-            if let Some(slot) = removed
-                && let Some(session) = slot.session.get()
-            {
-                session.close().await?;
+            if let Some(slot) = removed {
+                slot.close().await?;
             }
             Ok(())
         }
@@ -435,7 +484,7 @@ impl ConnectionManager {
     /// Snapshot process IDs without pinging the database or waiting for a query.
     pub fn driver_pids(&self) -> Vec<u32> {
         let mut pids: Vec<_> = self.sessions.read().values()
-            .filter_map(|slot| slot.session.get()?.driver_pid())
+            .filter_map(|slot| slot.session.get()?.inner.driver_pid())
             .collect();
         pids.sort_unstable();
         pids.dedup();
@@ -448,7 +497,10 @@ impl ConnectionManager {
 
     pub async fn close_all(&self) {
         let slots: Vec<_> = self.sessions.write().drain().map(|(_, s)| s).collect();
-        let closes = slots.iter().filter_map(|s| s.session.get()).map(|s| s.close());
+        for slot in &slots {
+            slot.cancelled.cancel();
+        }
+        let closes = slots.iter().map(|s| s.close());
         let _ = tokio::time::timeout(Duration::from_secs(2), futures::future::join_all(closes)).await;
     }
 

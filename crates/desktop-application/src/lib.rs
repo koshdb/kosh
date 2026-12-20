@@ -90,14 +90,19 @@ fn launch(
         })
         .detach();
         let initial_prefs = extensions.load_preferences();
-        // Register only the active UI + mono fonts at startup so unused typefaces do not
-        // consume CoreText/FreeType tables or GPU atlas pages until selected.
-        if initial_prefs.ui_font_family != ".SystemUIFont" {
-            Assets::ensure_font_family_registered(&initial_prefs.ui_font_family, cx);
-        } else {
+        // Match the workspace defaults when a saved family is no longer available.
+        let ui = initial_prefs.ui_font_family.as_str();
+        if !(ui_assets::BUNDLED_UI_FONTS.contains(&ui) || ui_assets::BUNDLED_MONO_FONTS.contains(&ui))
+            || !Assets::ensure_font_family_registered(ui, cx)
+        {
             Assets::ensure_font_family_registered("IBM Plex Sans", cx);
         }
-        Assets::ensure_font_family_registered(&initial_prefs.mono_font_family, cx);
+        let mono = initial_prefs.mono_font_family.as_str();
+        if !ui_assets::BUNDLED_MONO_FONTS.contains(&mono)
+            || !Assets::ensure_font_family_registered(mono, cx)
+        {
+            Assets::ensure_font_family_registered("Lilex", cx);
+        }
 
         ui_components::init(cx);
         application_menu_bar::register_app_menus_and_hints(cx, diag_on_close.clone());

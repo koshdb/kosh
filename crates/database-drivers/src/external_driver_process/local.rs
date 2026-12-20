@@ -149,6 +149,10 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    pub(super) fn closed(&self) -> bool {
+        self.worker.queue.is_closed()
+    }
+
     pub(super) fn pid(&self) -> u32 {
         self.worker.pid
     }

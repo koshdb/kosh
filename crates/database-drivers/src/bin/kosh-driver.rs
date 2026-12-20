@@ -35,6 +35,12 @@ impl ExternalDriver for Driver {
             .set(session)
             .map_err(|_| anyhow::anyhow!("Already connected"))
     }
+    async fn activity(&self) -> database_domain::SessionActivity {
+        match self.session() {
+            Ok(session) => session.activity().await,
+            Err(_) => database_domain::SessionActivity::Unavailable,
+        }
+    }
     async fn ping(&self) -> Result<()> {
         self.session()?.ping().await
     }

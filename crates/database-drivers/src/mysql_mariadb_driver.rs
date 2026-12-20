@@ -250,6 +250,22 @@ impl MysqlSession {
 
 #[async_trait]
 impl DatabaseSession for MysqlSession {
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity::*;
+        let Ok(state) = self.conn_state.try_lock() else { return Busy };
+        if state.closed || (state.pinned && state.conn.is_none()) {
+            Unavailable
+        } else if state.conn.is_none() {
+            Released
+        } else if state.pinned {
+            Pinned
+        } else if self.browser_idle.is_zero() {
+            Ready
+        } else {
+            Browsing
+        }
+    }
+
     fn engine(&self) -> &EngineKind {
         &self.engine
     }

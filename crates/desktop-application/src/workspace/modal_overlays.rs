@@ -700,11 +700,8 @@ impl KoshWorkspace {
                         "Disconnect Session".into(),
                         String::new(),
                         true,
-                        Box::new(move |this, _, cx| {
-                            this.disconnect_profile(cid);
-                            this.expanded_nodes.remove(&format!("conn:{cid}"));
-                            this.status_notice = "Disconnected session.".to_string();
-                            cx.notify();
+                        Box::new(move |this, window, cx| {
+                            this.open_sheet(super::Page::Disconnect(cid), window, cx);
                         }),
                     ))
                     .child(menu_entry(
@@ -846,7 +843,7 @@ impl KoshWorkspace {
                             format!("  {}", prof.name)
                         };
                         let hint = if connected {
-                            format!("{} · live", prof.engine.short_badge())
+                            format!("{} · session open", prof.engine.short_badge())
                         } else {
                             prof.engine.short_badge().to_string()
                         };
@@ -1494,6 +1491,38 @@ impl KoshWorkspace {
                             })),
                     )
                 })
+                .when(modal.engine == EngineKind::MongoDb, |body| {
+                    body.child(field_label("One profile per address. MongoDB also uses a monitoring connection."))
+                })
+                .when(modal.has_limit_control(cx), |body| {
+                    body.child(
+                        h_flex()
+                            .id("conn-server-limit")
+                            .track_focus(&modal.limit_focus)
+                            .focus_ring(modal.limit_focus.is_focused(window), px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("Profiles per server"))
+                            .children([(true, "1"), (false, "2")].into_iter().map(|(single, label)| {
+                                let button = Button::new(SharedString::from(format!("limit-{label}")))
+                                    .compact()
+                                    .with_size(Size::XSmall)
+                                    .label(label)
+                                    .tooltip("Shared across profiles on this host and port. The lowest active limit wins.");
+                                (if single == modal.single_session() { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_single_session(single);
+                                            m.limit_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            }))
+                            .child(div().text_xs().text_color(theme.text_muted).child("All tabs share one session per profile.")),
+                    )
+                })
                 .when(modal.has_idle_control(), |body| {
                     let current = modal.idle_seconds();
                     let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
@@ -1530,6 +1559,10 @@ impl KoshWorkspace {
                     )
                 }),
                 )
+                .when(modal.editing_profile_id.is_some_and(|id| self.manager.is_connected(id) || self.connecting_ids.contains_key(&id)), |col| {
+                    col.child(div().text_xs().text_color(theme.warning)
+                        .child("Saving closes the current session. Finish any transactions first."))
+                })
                 .when_some(modal.status.as_ref(), |col, (is_err, msg)| {
                     let tone = if *is_err { theme.danger } else { theme.success };
                     let icon = if *is_err {
@@ -1564,7 +1597,7 @@ impl KoshWorkspace {
                             div()
                                 .text_size(rems(0.84))
                                 .text_color(theme.text_muted)
-                                .child("Tab navigate · Enter save & connect · Esc cancel"),
+                                .min_w_0().truncate().child("Shift + Enter saves offline"),
                         )
                         .child(
                             h_flex()
@@ -1581,6 +1614,19 @@ impl KoshWorkspace {
                                 )
                                 .child(
                                     div()
+                                        .track_focus(&modal.offline_focus)
+                                        .rounded(r_sm(cx))
+                                        .focus_ring(modal.offline_focus.is_focused(window), px(0.), window, cx)
+                                        .child(Button::new("save-offline")
+                                            .outline().tab_stop(false).with_size(Size::Small)
+                                            .label("Save offline")
+                                            .tooltip("Save without opening a connection · Shift + Enter")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_connection_modal(false, window, cx);
+                                            }))),
+                                )
+                                .child(
+                                    div()
                                         .track_focus(&modal.save_focus)
                                         .rounded(r_sm(cx))
                                         .focus_ring(save_focused, px(0.), window, cx)
@@ -1590,13 +1636,9 @@ impl KoshWorkspace {
                                                 .tab_stop(false)
                                                 .with_size(Size::Small)
                                                 .icon(IconName::Check)
-                                                .label(if modal.editing_profile_id.is_some() {
-                                                    "Save Changes"
-                                                } else {
-                                                    "Save & Connect"
-                                                })
+                                                .label("Save & connect")
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.save_connection_modal(window, cx);
+                                                    this.save_connection_modal(true, window, cx);
                                                 })),
                                         ),
                                 ),
