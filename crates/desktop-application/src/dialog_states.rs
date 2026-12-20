@@ -118,7 +118,7 @@ pub struct ConnectionModalState {
     pub env_focus: FocusHandle,
     pub tls_focus: FocusHandle,
     pub ro_focus: FocusHandle,
-    pub idle_focus: FocusHandle,
+    pub resource_focus: FocusHandle,
     pub save_focus: FocusHandle,
     /// `(is_error, message)`
     pub status: Option<(bool, String)>,
@@ -166,7 +166,7 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
-            idle_focus: cx.focus_handle(),
+            resource_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             status: None,
         }
@@ -226,7 +226,7 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
-            idle_focus: cx.focus_handle(),
+            resource_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
             status: None,
         }
@@ -251,8 +251,8 @@ impl ConnectionModalState {
         list.push(self.env_focus.clone());
         list.push(self.tls_focus.clone());
         list.push(self.ro_focus.clone());
-        if self.has_idle_control() {
-            list.push(self.idle_focus.clone());
+        if self.has_idle_control() || self.has_process_control(cx) {
+            list.push(self.resource_focus.clone());
         }
         list.push(self.save_focus.clone());
         list
@@ -318,7 +318,32 @@ impl ConnectionModalState {
     ];
 
     pub fn has_idle_control(&self) -> bool {
-        matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb | EngineKind::PostgreSql)
+        matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb | EngineKind::PostgreSql
+            | EngineKind::Redis | EngineKind::Valkey)
+    }
+
+    pub fn has_process_control(&self, cx: &gpui::App) -> bool {
+        if self.engine != EngineKind::Sqlite
+            || !matches!(self.environment, EnvironmentTag::Local | EnvironmentTag::Development)
+            || !self.uri_input.read(cx).value().trim().is_empty()
+        {
+            return false;
+        }
+        let file = self.file_input.read(cx).value();
+        let path = if file.trim().is_empty() { self.db_input.read(cx).value() } else { file };
+        !path.starts_with("file:")
+    }
+
+    pub fn sqlite_isolated(&self) -> bool {
+        self.preserved_options.get("sqlite_isolated").is_some_and(|value| value != "false")
+    }
+
+    pub fn set_sqlite_isolated(&mut self, isolated: bool) {
+        if isolated {
+            self.preserved_options.insert("sqlite_isolated".into(), "true".into());
+        } else {
+            self.preserved_options.remove("sqlite_isolated");
+        }
     }
 
     pub fn idle_seconds(&self) -> u64 {

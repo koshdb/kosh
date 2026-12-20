@@ -79,6 +79,10 @@ impl ObjectKind {
 pub trait DatabaseSession: Send + Sync {
     fn engine(&self) -> &EngineKind;
 
+    /// Stop a discarded session's outstanding operation without taking its query lock.
+    fn interrupt(&self) {}
+
+
     /// Only out-of-process sessions add a separate working set to the desktop.
     fn driver_pid(&self) -> Option<u32> {
         None
@@ -223,6 +227,7 @@ impl SessionEntry {
 pub struct ConnectionManager {
     runtime: Option<Runtime>,
     sessions: RwLock<HashMap<Uuid, SessionSlot>>,
+    packaged_pool: crate::external_driver_process::PackagedDriverPool,
     packaged_drivers: RwLock<HashMap<EngineKind, DriverManifest>>,
     external_drivers: RwLock<HashMap<String, DriverManifest>>,
 }
@@ -249,6 +254,7 @@ impl ConnectionManager {
         Ok(Self {
             runtime: Some(runtime),
             sessions: RwLock::new(HashMap::new()),
+            packaged_pool: Default::default(),
             packaged_drivers: RwLock::new(HashMap::new()),
             external_drivers: RwLock::new(HashMap::new()),
         })
@@ -395,7 +401,7 @@ impl ConnectionManager {
                 other => {
                     let manifest = self.packaged_drivers.read().get(other).cloned()
                         .with_context(|| format!("Install the {} driver to connect", other.display_name()))?;
-                    Arc::new(crate::external_driver_process::ExternalProcessSession::connect(profile, &manifest).await?)
+                    Arc::new(self.packaged_pool.connect(profile, &manifest).await?)
                 }
             };
             Ok::<_, anyhow::Error>(session)

@@ -955,7 +955,16 @@ impl KoshWorkspace {
                     } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
-                    } else if m.has_idle_control() && m.idle_focus.is_focused(window)
+                    } else if m.has_process_control(cx) && m.resource_focus.is_focused(window)
+                        && matches!(key, "space" | " " | "enter" | "left" | "right")
+                    {
+                        m.set_sqlite_isolated(match key {
+                            "left" => false,
+                            "right" => true,
+                            _ => !m.sqlite_isolated(),
+                        });
+                        handled_conn = true;
+                    } else if m.has_idle_control() && m.resource_focus.is_focused(window)
                         && matches!(key, "left" | "up" | "right" | "down" | "space" | " ")
                     {
                         m.cycle_idle(if matches!(key, "left" | "up") { -1 } else { 1 });

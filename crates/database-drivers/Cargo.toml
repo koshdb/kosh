@@ -52,7 +52,7 @@ database-domain = { path = "../database-domain" }
 driver-plugin-sdk = { path = "../driver-plugin-sdk" }
 webpki-roots.workspace = true
 
-rusqlite = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true, features = ["hooks"] }
 libsql = { workspace = true, optional = true }
 duckdb = { workspace = true, optional = true }
 tokio-postgres = { workspace = true, optional = true }

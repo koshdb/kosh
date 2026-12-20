@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use parking_lot::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
 use std::sync::Arc;
 use std::time::Instant;
 use database_domain::{
@@ -17,6 +17,8 @@ mod preview;
 
 pub struct SqliteSession {
     conn: Arc<Mutex<Connection>>,
+    interrupt: rusqlite::InterruptHandle,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
     engine: EngineKind,
     read_only: bool,
 }
@@ -30,6 +32,15 @@ impl SqliteSession {
         profile: &ConnectionProfile,
         engine: EngineKind,
     ) -> Result<Self> {
+        Self::open(profile, engine, false).await
+    }
+
+    /// The verified local worker must protect process-wide settings across sessions.
+    pub async fn connect_local(profile: &ConnectionProfile) -> Result<Self> {
+        Self::open(profile, EngineKind::Sqlite, true).await
+    }
+
+    async fn open(profile: &ConnectionProfile, engine: EngineKind, shared: bool) -> Result<Self> {
         let path = profile
             .file_path
             .clone()
@@ -41,8 +52,10 @@ impl SqliteSession {
             .is_some_and(|v| v == "true");
         let read_only = profile.read_only;
 
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = cancelled.clone();
         let conn = tokio::task::spawn_blocking(move || -> Result<Connection> {
-            let conn = if path.is_empty() || path == ":memory:" {
+            let mut conn = if path.is_empty() || path == ":memory:" {
                 Connection::open_in_memory()?
             } else if read_only {
                 Connection::open_with_flags(
@@ -58,11 +71,23 @@ impl SqliteSession {
                 conn.execute_batch(SAMPLE_SQLITE_SEED_SQL)
                     .context("Failed seeding SQLite sample playground")?;
             }
+            if read_only {
+                conn.pragma_update(None, "query_only", true)?;
+            }
+            if read_only || shared {
+                conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                    authorize(ctx.action, read_only, shared)
+                }))?;
+            }
+            // Also interrupt a queued operation that has not entered sqlite3_step yet.
+            conn.progress_handler(4096, Some(move || stopped.load(std::sync::atomic::Ordering::Relaxed)))?;
             Ok(conn)
         })
         .await??;
 
         Ok(Self {
+            interrupt: conn.get_interrupt_handle(),
+            cancelled,
             conn: Arc::new(Mutex::new(conn)),
             engine,
             read_only,
@@ -74,6 +99,11 @@ impl SqliteSession {
 impl DatabaseSession for SqliteSession {
     fn engine(&self) -> &EngineKind {
         &self.engine
+    }
+
+    fn interrupt(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.interrupt.interrupt();
     }
 
     async fn ping(&self) -> Result<()> {
@@ -281,16 +311,11 @@ impl DatabaseSession for SqliteSession {
     async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult> {
         let conn = self.conn.clone();
         let sql = query.to_string();
-        let read_only = self.read_only;
 
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
             let guard = conn.lock();
             let trimmed = sql.trim();
-
-            if read_only && !is_read_only_sql(trimmed) {
-                anyhow::bail!("Connection is set to Read-Only mode.");
-            }
 
             let stmt = guard.prepare(trimmed)?;
             let col_count = stmt.column_count();
@@ -522,13 +547,38 @@ impl DatabaseSession for SqliteSession {
     }
 }
 
-fn is_read_only_sql(sql: &str) -> bool {
-    let head = sql
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
-    matches!(head.as_str(), "SELECT" | "WITH" | "EXPLAIN" | "PRAGMA")
+// SQLite checks the compiled operation even for CTEs, triggers and later
+// statements in a batch. Some pragmas take effect during preparation.
+fn authorize(action: AuthAction<'_>, read_only: bool, shared: bool) -> Authorization {
+    use Authorization::{Allow, Deny};
+    match action {
+        AuthAction::Pragma { pragma_name, pragma_value } => {
+            let name = pragma_name.to_ascii_lowercase();
+            if shared && pragma_value.is_some() && matches!(name.as_str(),
+                "hard_heap_limit" | "soft_heap_limit" | "temp_store_directory" | "data_store_directory")
+            {
+                return Deny;
+            }
+            if !read_only || matches!(name.as_str(), "table_info" | "table_xinfo" |
+                "index_list" | "index_info" | "index_xinfo" | "foreign_key_list" |
+                "foreign_key_check" | "table_list" | "integrity_check" | "quick_check")
+                || (pragma_value.is_none() && matches!(name.as_str(), "database_list" |
+                    "user_version" | "schema_version" | "journal_mode" | "query_only" |
+                    "foreign_keys" | "encoding" | "compile_options" | "page_count" | "page_size" |
+                    "collation_list" | "function_list" | "module_list" | "pragma_list"))
+            {
+                Allow
+            } else {
+                Deny
+            }
+        }
+        // URI attachments can opt in to a named cross-connection page cache.
+        AuthAction::Attach { .. } if shared => Deny,
+        AuthAction::Read { .. } | AuthAction::Select | AuthAction::Function { .. }
+            | AuthAction::Recursive => Allow,
+        _ if read_only => Deny,
+        _ => Allow,
+    }
 }
 
 fn statements_count_estimate(batch: &str) -> u64 {

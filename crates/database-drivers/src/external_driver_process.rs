@@ -12,6 +12,14 @@ use tokio::sync::Mutex;
 
 use crate::session_manager::{DatabaseSession, ObjectKind};
 
+mod local;
+pub use local::PackagedDriverPool;
+
+enum Transport {
+    Dedicated(Box<RpcIo>),
+    Local(Option<local::Lease>),
+}
+
 struct RpcIo {
     child: Child,
     stdin: ChildStdin,
@@ -38,7 +46,7 @@ fn driver_command(executable: &str) -> Command {
 
 /// Hosts a native database driver via the SDK's framed stdio protocol.
 pub struct ExternalProcessSession {
-    io: Mutex<RpcIo>,
+    io: Mutex<Transport>,
     pid: u32,
     timeout: std::time::Duration,
     next_id: AtomicU64,
@@ -46,9 +54,12 @@ pub struct ExternalProcessSession {
     database: parking_lot::RwLock<String>,
 }
 
-impl ExternalProcessSession {
-    pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
+impl RpcIo {
+    fn spawn(manifest: &DriverManifest, shared: bool) -> Result<Self> {
         let mut cmd = driver_command(&manifest.executable);
+        if shared {
+            cmd.arg("--local-sqlite");
+        }
         cmd.args(&manifest.args)
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -75,14 +86,35 @@ impl ExternalProcessSession {
                 .context("Missing external driver stdout")?,
         );
 
+        Ok(Self { child, stdin, stdout, awaiting_reply: false })
+    }
+}
+
+impl PackagedDriverPool {
+    pub async fn connect(
+        &self, profile: &ConnectionProfile, manifest: &DriverManifest,
+    ) -> Result<ExternalProcessSession> {
+        if !local::eligible(profile) || !manifest.args.is_empty() {
+            return ExternalProcessSession::connect(profile, manifest).await;
+        }
+        let lease = self.acquire(manifest)?;
+        ExternalProcessSession::start(profile, Transport::Local(Some(lease))).await
+    }
+}
+
+impl ExternalProcessSession {
+    pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
+        Self::start(profile, Transport::Dedicated(Box::new(RpcIo::spawn(manifest, false)?))).await
+    }
+
+    async fn start(profile: &ConnectionProfile, io: Transport) -> Result<Self> {
+        let pid = match &io {
+            Transport::Dedicated(io) => io.child.id().context("Missing driver process ID")?,
+            Transport::Local(lease) => lease.as_ref().context("Closed SQLite session")?.pid(),
+        };
         let session = Self {
-            pid: child.id().context("Missing driver process ID")?,
-            io: Mutex::new(RpcIo {
-                child,
-                stdin,
-                stdout,
-                awaiting_reply: false,
-            }),
+            pid,
+            io: Mutex::new(io),
             timeout: crate::session_manager::query_timeout_for(profile),
             next_id: AtomicU64::new(1),
             engine: profile.engine.clone(),
@@ -103,7 +135,14 @@ impl ExternalProcessSession {
 
     async fn call(&self, request: DriverRpcRequest) -> Result<DriverRpcResult> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut io = self.io.lock().await;
+        let mut transport = self.io.lock().await;
+        let io = match &mut *transport {
+            Transport::Dedicated(io) => io,
+            Transport::Local(slot) => {
+                let reply = local::exchange(slot, request, self.timeout).await?;
+                return Self::payload(reply);
+            }
+        };
         // Cancellation can drop a future between a write and its reply. Never
         // send a subsequent statement into a stream that is out of sync.
         if io.awaiting_reply {
@@ -136,6 +175,10 @@ impl ExternalProcessSession {
             }
         };
         io.awaiting_reply = false;
+        Self::payload(resp)
+    }
+
+    fn payload(resp: RpcResponse) -> Result<DriverRpcResult> {
         if !resp.ok {
             bail!(
                 resp.error

@@ -11,7 +11,7 @@ use std::{
 };
 use uuid::Uuid;
 
-fn fixture() -> (tempfile::TempDir, Arc<ExtensionHost>) {
+fn fixture(isolated: bool) -> (tempfile::TempDir, Arc<ExtensionHost>) {
     let home = tempfile::tempdir().expect("temporary session directory");
     let root = home.path();
     let package = crate::driver_store::package(&EngineKind::Sqlite).expect("packaged SQLite");
@@ -22,11 +22,15 @@ fn fixture() -> (tempfile::TempDir, Arc<ExtensionHost>) {
     fs::copy(source, dest).unwrap();
 
     let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let mut options = json!({"seed_sample": "true"});
+    if isolated {
+        options["sqlite_isolated"] = json!("true");
+    }
     let profiles: Vec<_> = ids.iter().enumerate().map(|(i, id)| json!({
         "id": id, "engine": {"kind": "Sqlite"}, "name": format!("fixture-{i}"),
         "host": "127.0.0.1", "database": ":memory:", "username": "",
         "tls_mode": "Disable", "environment": "Local", "read_only": false,
-        "max_rows_per_page": 150, "query_timeout_secs": 20, "options": {"seed_sample": "true"}
+        "max_rows_per_page": 150, "query_timeout_secs": 20, "options": options
     })).collect();
     let tabs: Vec<_> = (0..12)
         .map(|i| {
@@ -56,7 +60,8 @@ fn fixture() -> (tempfile::TempDir, Arc<ExtensionHost>) {
 /// Run on the main thread so the normal desktop renderer and event loop are used.
 pub fn measure_session() {
     let manager = crate::runtime();
-    let (home, extensions) = fixture();
+    let isolated = std::env::args().any(|arg| arg == "--isolated");
+    let (home, extensions) = fixture(isolated);
     let monitor = manager.clone();
     let (stop, end) = std::sync::mpsc::channel::<()>();
     let sampler = std::thread::spawn(move || {
@@ -116,7 +121,9 @@ pub fn measure_session() {
                                 format!("SELECT {} AS result", i + 1)
                             );
                             let pids = ws.manager.driver_pids();
-                            assert_eq!(pids.len(), (i + 1).min(3));
+                            let connections = (i + 1).min(3);
+                            assert_eq!(ws.manager.active_connection_count(), connections);
+                            assert_eq!(pids.len(), if isolated { connections } else { 1 });
                             assert!(drivers.iter().all(|id| pids.contains(id)));
                             drivers = pids;
                             true
@@ -131,6 +138,23 @@ pub fn measure_session() {
                     );
                 }
             }
+            // These must be separate database handles, including in shared mode.
+            let (manager, profiles) = this.update_in(cx, |ws, _, _| {
+                (ws.manager.clone(), ws.profiles.iter().map(|p| p.id).collect::<Vec<_>>())
+            }).unwrap();
+            let connected = manager.clone();
+            super::persistence_helpers::run_on_tokio(manager.runtime(), async move {
+                for (index, id) in profiles.iter().enumerate() {
+                    let session = connected.get_session(*id).unwrap();
+                    session.execute(&format!("CREATE TEMP TABLE local_id AS SELECT {index} AS n"), 1).await?;
+                }
+                for (index, id) in profiles.iter().enumerate() {
+                    let session = connected.get_session(*id).unwrap();
+                    let value = session.execute("SELECT n FROM local_id", 1).await?;
+                    assert_eq!(value.grid.get(0, 0).unwrap().display_full(), index.to_string());
+                }
+                Ok(())
+            }).await.unwrap();
             // Verify the grid on an actual packaged SQLite session. The first
             // write violates a unique key. The corrected write runs once even
             // when the user presses Apply twice and immediately changes tabs.
@@ -211,12 +235,20 @@ pub fn measure_session() {
                 lock.try_lock().unwrap();
                 ws.open_edit_connection_modal(id, window, cx);
                 let modal = ws.connection_modal.as_mut().unwrap();
+                assert!(modal.has_process_control(cx) && !modal.has_idle_control());
+                assert_eq!(modal.sqlite_isolated(), isolated);
+                modal.set_sqlite_isolated(true);
+                assert_eq!(modal.build_profile(cx).options["sqlite_isolated"], "true");
+                modal.set_sqlite_isolated(false);
+                assert!(!modal.build_profile(cx).options.contains_key("sqlite_isolated"));
                 modal.uri_input.update(cx, |input, cx| {
                     input.set_value("rediss://test:example@localhost:6379/1", window, cx)
                 });
                 modal.apply_uri(window, cx);
                 assert_eq!(modal.engine, EngineKind::Redis);
-                assert!(!modal.has_idle_control());
+                assert!(modal.has_idle_control() && !modal.has_process_control(cx));
+                modal.cycle_idle(1);
+                assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "300");
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::Require);
                 modal.cycle_tls(1);
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::VerifyFull);

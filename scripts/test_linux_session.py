@@ -13,7 +13,7 @@ import uuid
 LIMIT = 100_000_000
 
 
-def fixture(home, driver, version):
+def fixture(home, driver, version, isolated):
     config = home / "config/kosh"
     package = config / "drivers" / version / driver.name
     package.parent.mkdir(parents=True)
@@ -26,6 +26,9 @@ def fixture(home, driver, version):
              folder=None, options={"seed_sample": "true"})
         for i in range(3)
     ]
+    if isolated:
+        for profile in profiles:
+            profile["options"]["sqlite_isolated"] = "true"
     tabs = []
     for i in range(12):
         profile = profiles[i % 3]
@@ -62,7 +65,7 @@ def children(pid):
     return result
 
 
-def exercise(app, config, package, display):
+def exercise(app, config, package, display, isolated):
     peak = 0
     drivers = set()
 
@@ -118,7 +121,8 @@ def exercise(app, config, package, display):
                 and latest["sql"].rstrip(";") == f"SELECT {index + 1} AS result"):
             raise RuntimeError(f"Unexpected query or connection in tab {index + 1}")
         pids = sample()
-        if not drivers <= pids or len(pids) != min(index + 1, 3):
+        expected = min(index + 1, 3) if isolated else 1
+        if not drivers <= pids or len(pids) != expected:
             raise RuntimeError("Unexpected driver count or replacement")
         for pid in pids:
             if not Path(f"/proc/{pid}/exe").samefile(package):
@@ -139,7 +143,7 @@ def exercise(app, config, package, display):
             raise RuntimeError("Driver processes changed while idle")
         time.sleep(0.05)
     cpu = 100 * (cpu_ticks() - initial) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - started)
-    print(f"Four queries, three stable drivers, idle CPU {cpu:.2f}%, "
+    print(f"Four queries, three sessions, {len(drivers)} stable driver processes, idle CPU {cpu:.2f}%, "
           f"peak sampled combined RSS or desktop high-water mark {peak} bytes")
     return peak
 
@@ -151,9 +155,14 @@ def main():
     parser.add_argument("version")
     parser.add_argument("--require-budget", action="store_true")
     args = parser.parse_args()
+    for isolated in (False, True):
+        run_session(args, isolated)
+
+
+def run_session(args, isolated):
     with tempfile.TemporaryDirectory(prefix="kosh-session-") as directory:
         home = Path(directory)
-        config, package = fixture(home, args.driver, args.version)
+        config, package = fixture(home, args.driver, args.version, isolated)
         runtime = home / "run"
         runtime.mkdir(mode=0o700)
         env = dict(os.environ, HOME=directory, XDG_CONFIG_HOME=str(config.parent),
@@ -166,7 +175,7 @@ def main():
                 env["DISPLAY"] = f":{int(x.stdout.readline())}"
                 with subprocess.Popen([args.desktop.resolve()], env=env) as app:
                     try:
-                        peak = exercise(app, config, package, env)
+                        peak = exercise(app, config, package, env, isolated)
                     finally:
                         app.terminate()
             finally:

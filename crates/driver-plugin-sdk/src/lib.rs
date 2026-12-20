@@ -194,27 +194,7 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
 
         drop(line);
         let should_exit = matches!(envelope.request, DriverRpcRequest::Disconnect);
-        let outcome = dispatch(&driver, envelope.request).await;
-        let resp = match outcome {
-            Ok(payload) => RpcResponse {
-                id: envelope.id,
-                ok: true,
-                result: Some(payload),
-                error: None,
-            },
-            Err(err) => RpcResponse {
-                id: envelope.id,
-                ok: false,
-                result: None,
-                error: Some(format!("{err:#}")),
-            },
-        };
-
-        let encoded = encode_frame(&resp).or_else(|_| encode_frame(&RpcResponse {
-            id: resp.id, ok: false, result: None,
-            error: Some("Cannot encode result within 16 MiB. Select fewer rows or columns. Check transaction state before retrying.".into()),
-        }))?;
-        drop(resp);
+        let encoded = encode_reply(&driver, envelope).await?;
         stdout.write_all(&encoded).await?;
         stdout.flush().await?;
 
@@ -223,6 +203,32 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Dispatch one complete request and bound its reply before touching the pipe.
+pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) -> Result<Vec<u8>> {
+    let outcome = dispatch(driver, envelope.request).await;
+    let resp = match outcome {
+        Ok(payload) => RpcResponse {
+            id: envelope.id,
+            ok: true,
+            result: Some(payload),
+            error: None,
+        },
+        Err(err) => RpcResponse {
+            id: envelope.id,
+            ok: false,
+            result: None,
+            error: Some(format!("{err:#}")),
+        },
+    };
+
+    let encoded = encode_frame(&resp).or_else(|_| encode_frame(&RpcResponse {
+        id: resp.id, ok: false, result: None,
+        error: Some("Cannot encode result within 16 MiB. Select fewer rows or columns. Check transaction state before retrying.".into()),
+    }))?;
+    drop(resp);
+    Ok(encoded)
 }
 
 async fn dispatch<D: ExternalDriver>(driver: &D, req: DriverRpcRequest) -> Result<DriverRpcResult> {

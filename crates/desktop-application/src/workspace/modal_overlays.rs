@@ -1063,7 +1063,7 @@ impl KoshWorkspace {
         let env_focused = modal.env_focus.is_focused(window);
         let tls_focused = modal.tls_focus.is_focused(window);
         let ro_focused = modal.ro_focus.is_focused(window);
-        let idle_focused = modal.idle_focus.is_focused(window);
+        let resource_focused = modal.resource_focus.is_focused(window);
         let save_focused = modal.save_focus.is_focused(window);
 
         let field_label = |txt: &'static str| {
@@ -1466,6 +1466,34 @@ impl KoshWorkspace {
                                 ),
                         ),
                 )
+                .when(modal.has_process_control(cx), |body| {
+                    body.child(
+                        h_flex()
+                            .id("conn-process")
+                            .track_focus(&modal.resource_focus)
+                            .focus_ring(resource_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("SQLite process"))
+                            .children([
+                                (false, "Shared", "Use less memory. Connections stay separate, but a crash affects the group."),
+                                (true, "Dedicated", "Separate process for this connection. Allows ATTACH and global SQLite settings."),
+                            ].into_iter().map(|(isolated, label, hint)| {
+                                let button = Button::new(label)
+                                    .compact().with_size(Size::XSmall).label(label).tooltip(hint);
+                                (if isolated == modal.sqlite_isolated() { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_sqlite_isolated(isolated);
+                                            m.resource_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                })
                 .when(modal.has_idle_control(), |body| {
                     let current = modal.idle_seconds();
                     let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
@@ -1473,8 +1501,8 @@ impl KoshWorkspace {
                     body.child(
                         h_flex()
                             .id("conn-idle")
-                            .track_focus(&modal.idle_focus)
-                            .focus_ring(idle_focused, px(0.), window, cx)
+                            .track_focus(&modal.resource_focus)
+                            .focus_ring(resource_focused, px(0.), window, cx)
                             .rounded(seg_r)
                             .gap_1()
                             .flex_wrap()
@@ -1489,12 +1517,12 @@ impl KoshWorkspace {
                                     .compact()
                                     .with_size(Size::XSmall)
                                     .label(label)
-                                    .tooltip("Browsing reconnects on demand. Running SQL keeps the session open.");
+                                    .tooltip("Browsing reconnects on demand. SQL and console commands keep the session open.");
                                 (if secs == current { button.primary() } else { button.outline() })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if let Some(m) = &mut this.connection_modal {
                                             m.set_idle_seconds(secs);
-                                            m.idle_focus.focus(window);
+                                            m.resource_focus.focus(window);
                                             cx.notify();
                                         }
                                     }))
