@@ -358,7 +358,13 @@ impl ConnectionModalState {
     }
 
     pub fn has_process_control(&self, cx: &gpui::App) -> bool {
-        if self.engine != EngineKind::Sqlite
+        if self.engine == EngineKind::LibSql
+            && (!self.pass_input.read(cx).value().is_empty()
+                || self.preserved_options.keys().any(|k| !matches!(k.as_str(), "seed_sample" | "sqlite_isolated")))
+        {
+            return false;
+        }
+        if !matches!(self.engine, EngineKind::Sqlite | EngineKind::LibSql)
             || !matches!(self.environment, EnvironmentTag::Local | EnvironmentTag::Development)
             || !self.uri_input.read(cx).value().trim().is_empty()
         {
@@ -366,7 +372,7 @@ impl ConnectionModalState {
         }
         let file = self.file_input.read(cx).value();
         let path = if file.trim().is_empty() { self.db_input.read(cx).value() } else { file };
-        !path.starts_with("file:")
+        !path.starts_with("file:") && !path.contains("://")
     }
 
     pub fn sqlite_isolated(&self) -> bool {

@@ -60,7 +60,8 @@ impl KoshWorkspace {
         let Some(mut profile) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
             return;
         };
-        let package = crate::driver_store::package(&profile.engine);
+        let engine = database_drivers::external_driver_process::package_engine(&profile).clone();
+        let package = crate::driver_store::package(&engine);
         let root = self.extensions.config_dir().to_owned();
         if !consent && package.is_some_and(|pkg| !pkg.path(&root).exists()) {
             self.open_sheet(super::Page::Install(profile_id, run_active_tab_after), window, cx);
@@ -89,7 +90,6 @@ impl KoshWorkspace {
         let catalog = manager.load_catalog(profile.clone(), cached);
         cx.spawn_in(window, async move |this, cx| {
             let register = manager.clone();
-            let engine = profile.engine.clone();
             let outcome = run_on_tokio(manager.runtime(), async move {
                 if let Some(pkg) = package {
                     let driver = pkg.prepare(&root, &engine, consent).await?;

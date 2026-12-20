@@ -24,7 +24,14 @@ pub(super) fn eligible(profile: &ConnectionProfile) -> bool {
         .as_deref()
         .filter(|p| !p.is_empty())
         .unwrap_or(&profile.database);
-    profile.engine == EngineKind::Sqlite
+    // A local libSQL file already uses the SQLite backend. Never send a
+    // remote URL or a libSQL credential to the shared SQLite executable.
+    let sqlite_file = profile.engine == EngineKind::Sqlite
+        || (profile.engine == EngineKind::LibSql
+            && !path.contains("://")
+            && profile.password.is_empty()
+            && profile.options.keys().all(|k| matches!(k.as_str(), "seed_sample" | "sqlite_isolated")));
+    sqlite_file
         && matches!(
             profile.environment,
             EnvironmentTag::Local | EnvironmentTag::Development
@@ -232,6 +239,26 @@ mod tests {
         assert!(!eligible(&p));
         p.database.clear();
         p.engine = EngineKind::External("sqlite".into());
+        assert!(!eligible(&p));
+    }
+
+    #[test]
+    fn only_plain_local_libsql_files_use_the_sqlite_package() {
+        let mut p = ConnectionProfile::new("test", EngineKind::LibSql);
+        p.file_path = Some("retail.db".into());
+        assert!(eligible(&p));
+        for uri in ["https://host", "http://host", "libsql://host", "file:retail.db"] {
+            p.uri = Some(uri.into());
+            assert!(!eligible(&p));
+            p.uri = None;
+            p.file_path = Some(uri.into());
+            assert!(!eligible(&p));
+        }
+        p.file_path = Some("retail.db".into());
+        p.password = "secret".into();
+        assert!(!eligible(&p));
+        p.password.clear();
+        p.options.insert("auth_token".into(), "token".into());
         assert!(!eligible(&p));
     }
 }

@@ -446,9 +446,10 @@ impl ConnectionManager {
                     Arc::new(crate::external_driver_process::ExternalProcessSession::connect(profile, &manifest).await?)
                 }
                 #[allow(unreachable_patterns)]
-                other => {
-                    let manifest = self.packaged_drivers.read().get(other).cloned()
-                        .with_context(|| format!("Install the {} driver to connect", other.display_name()))?;
+                _ => {
+                    let engine = crate::external_driver_process::package_engine(profile);
+                    let manifest = self.packaged_drivers.read().get(engine).cloned()
+                        .with_context(|| format!("Install the {} driver to connect", engine.display_name()))?;
                     Arc::new(self.packaged_pool.connect(profile, &manifest).await?)
                 }
             };

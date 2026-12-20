@@ -33,7 +33,11 @@ Use **Parse URI** or press Enter in the URI field to fill the connection form. A
 
 MySQL, MariaDB, PostgreSQL, Redis and Valkey release an idle browsing connection after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
 
-For SQLite, local and development profiles share a driver process in groups of up to four. Every profile has a separate connection, even for in-memory databases. A worker crash disconnects that group. Kosh does not replay queries. For a separate process, select **Dedicated** under **SQLite process** with the mouse or the right arrow. Choose this mode for `ATTACH` and global SQLite settings. The left arrow switches back to **Shared**. Staging, production, URI profiles and community drivers always run separately.
+Local and development SQLite profiles share one driver process in groups of up to four. Local libSQL files also use this SQLite package when they have no URI, credentials or custom driver options. Remote libSQL connections use the libSQL package. Every profile has a separate connection, even for in-memory databases. A worker crash disconnects that group. Kosh does not replay queries. For a separate process, select **Dedicated** under **SQLite process** with the mouse or the right arrow. Choose this mode for `ATTACH` and global SQLite settings. The left arrow switches back to **Shared**. Staging, production, URI profiles and community drivers always run separately.
+
+**SQL Console Query Cap** in Settings controls the number of rows in a query preview. For a plain table read such as `SELECT * FROM orders`, MySQL, MariaDB, PostgreSQL and remote libSQL request one extra row to check for more data. Kosh keeps the original text in the editor and history. For joins, filters, locking reads and expressions, add your own `LIMIT` when you want to bound server output. A small result can still require a full scan or sort.
+
+ClickHouse applies the cap to the final result. DuckDB limits query results before building the grid and starts with one execution thread. Use `SET threads = 4` in a writable DuckDB session for more parallelism. Large sorts and aggregates can require extra memory or temporary disk space.
 
 For remote connections choose **Require** or **Verify Full**. Both require a trusted server certificate in the built-in network drivers. A server using an untrusted certificate can stop connecting after this update. Configure a certificate trusted by the driver. **Prefer** is engine-specific and can use plaintext. PostgreSQL can proceed without encryption if the server explicitly declines TLS in Prefer mode. A failed handshake or login ends the attempt. Local files have no network transport.
 
@@ -45,7 +49,7 @@ The standard build accepts only a release asset whose length and SHA-256 digest 
 | --- | --- |
 | Included | MySQL, MariaDB |
 | postgresql | PostgreSQL |
-| sqlite | SQLite |
+| sqlite | SQLite and shared local libSQL files |
 | libsql | libSQL and Turso |
 | duckdb | DuckDB |
 | mongodb | MongoDB |

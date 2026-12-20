@@ -171,14 +171,18 @@ impl KoshWorkspace {
                 let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
                     return;
                 };
-                let engine = &profile.engine;
+                let engine = database_drivers::external_driver_process::package_engine(profile);
                 let Some(pkg) = package(engine) else {
                     return;
                 };
                 vec![
                     Row {
                         title: format!("Install {}", engine.display_name()),
-                        detail: format!("{} · Connect", pkg.size_label()),
+                        detail: if engine != &profile.engine {
+                            format!("{} · Open local libSQL file", pkg.size_label())
+                        } else {
+                            format!("{} · Connect", pkg.size_label())
+                        },
                         icon: engine_icon(engine),
                         action: Choice::Driver(engine.clone()),
                     },

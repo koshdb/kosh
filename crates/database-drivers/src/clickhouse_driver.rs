@@ -276,7 +276,12 @@ impl DatabaseSession for ClickHouseSession {
 
             // Consume complete HTTP chunks. An AsyncRead adapter may return
             // Pending between the JSON header and data in a single read.
-            let mut reader = client.query(trimmed).fetch_bytes("JSONCompact")?;
+            // The HTTP setting caps the final result after aggregation and
+            // respects a smaller SQL LIMIT. One lookahead row drives has_more.
+            let mut reader = client
+                .query(trimmed)
+                .with_setting("limit", max_rows.saturating_add(1).to_string())
+                .fetch_bytes("JSONCompact")?;
             let buf = tokio::time::timeout(self.query_timeout, async {
                 let mut buf = Vec::new();
                 while let Some(chunk) = reader.next().await? {

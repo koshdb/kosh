@@ -34,6 +34,7 @@ The desktop and website display the same reviewed [source index](packaging/regis
 
 - **On-demand connections**. Restoring tabs and opening cached schemas work offline. A query or table read connects on demand. Use **Connect / Refresh Schema** for current metadata or **Disconnect Session** to release a profile. Separate saved profiles have separate sessions.
 - **MySQL and MariaDB** release browsing sockets after two idle minutes. Custom SQL and filtered reads retain the session until disconnect to preserve state. Refreshing an active profile reuses the session.
+- **Query previews**. Plain table reads on MySQL, MariaDB, PostgreSQL and remote libSQL stop at the console cap plus one row. DuckDB and ClickHouse limit query results before the grid receives them. [See which queries still need an explicit limit](docs/wiki/Workbench.md#start-with-a-connection).
 - **Memory use** varies with results and edits. The first-page cache shares grid cells until edited and holds up to three pages with an estimated 3 MiB cell budget. Clean inactive tabs can unload their grids. Redis and Valkey show collection sizes and up to 4 KiB per string in previews.
 - **Drivers and extensions**. Search Marketplace for database drivers, 19 built-in themes and SQL Essentials completions.
 - **Keyboard layouts**. Choose VS Code, DataGrip, DBeaver or Kosh bindings on first launch. Change individual commands in Settings.

@@ -28,8 +28,22 @@ async fn clickhouse_reads_complete_chunks_and_limits_preview_bytes() -> anyhow::
         .await?;
     assert_eq!(result.grid.row_count, 30000);
     assert_eq!(result.grid.get(29999, 0), Some(&Value::I64(29999)));
+    let page = session
+        .execute(
+            "SELECT number FROM numbers(1000000) LIMIT 999900 OFFSET 100",
+            10,
+        )
+        .await?;
+    assert_eq!(page.grid.row_count, 10);
+    assert_eq!(page.grid.get(0, 0), Some(&Value::I64(100)));
+    assert!(page.has_more);
+    let small = session
+        .execute("SELECT number FROM numbers(100) LIMIT 3", 10)
+        .await?;
+    assert_eq!(small.grid.row_count, 3);
+    assert!(!small.has_more);
     let error = session
-        .execute("SELECT repeat('x', 16384) FROM numbers(257)", 1)
+        .execute("SELECT repeat('x', 16384) FROM numbers(257)", 257)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("4 MiB"), "{error:#}");

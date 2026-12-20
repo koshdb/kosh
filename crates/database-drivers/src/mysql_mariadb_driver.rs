@@ -679,7 +679,8 @@ impl DatabaseSession for MysqlSession {
                 continue;
             }
 
-            let res = self.execute_single_with_retry(&mut guard, stmt, max_rows).await?;
+            let sql = database_domain::table_preview_sql(&self.engine, stmt, max_rows);
+            let res = self.execute_single_with_retry(&mut guard, &sql, max_rows).await?;
             last_result = Some(res);
         }
 

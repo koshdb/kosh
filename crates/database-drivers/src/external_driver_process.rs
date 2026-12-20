@@ -15,6 +15,16 @@ use crate::session_manager::{DatabaseSession, ObjectKind};
 mod local;
 pub use local::PackagedDriverPool;
 
+/// Select the same verified executable for consent, registration and login.
+/// The profile keeps its original engine and its own connection.
+pub fn package_engine(profile: &ConnectionProfile) -> &EngineKind {
+    if local::eligible(profile) {
+        &EngineKind::Sqlite
+    } else {
+        &profile.engine
+    }
+}
+
 enum Transport {
     Dedicated(Box<RpcIo>),
     Local(Option<local::Lease>),

@@ -22,7 +22,10 @@ pub(super) async fn serve() -> Result<()> {
         drop(line);
         let session = match &envelope.request {
             DriverRpcRequest::Connect { profile } => {
-                ensure!(profile.engine == EngineKind::Sqlite, "Expected SQLite");
+                ensure!(
+                    database_drivers::external_driver_process::package_engine(profile) == &EngineKind::Sqlite,
+                    "Expected a local SQLite file"
+                );
                 ensure!(
                     sessions.len() < 4 && !sessions.contains_key(&key),
                     "Invalid SQLite channel"

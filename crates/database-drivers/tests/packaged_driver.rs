@@ -83,8 +83,10 @@ async fn local_databases_share_a_worker_but_keep_distinct_state() -> anyhow::Res
     let package = sqlite_package();
     let mut sessions = vec![];
     for i in 0..5 {
-        let profile = ConnectionProfile::new(format!("fixture-{i}"), EngineKind::Sqlite);
+        let engine = if i == 1 { EngineKind::LibSql } else { EngineKind::Sqlite };
+        let profile = ConnectionProfile::new(format!("fixture-{i}"), engine.clone());
         let db = pool.connect(&profile, &package).await?;
+        assert_eq!(db.engine(), &engine);
         db.execute(&format!("CREATE TEMP TABLE mine AS SELECT {i} AS n"), 1)
             .await?;
         sessions.push(db);

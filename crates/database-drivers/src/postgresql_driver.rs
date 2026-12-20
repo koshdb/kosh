@@ -913,7 +913,8 @@ impl DatabaseSession for PostgresSession {
 
         let mut last_result: Option<QueryResult> = None;
         for stmt_sql in &statements {
-            let res = self.execute_single_with_retry(stmt_sql, max_rows, Usage::UserSql).await?;
+            let sql = database_domain::table_preview_sql(&EngineKind::PostgreSql, stmt_sql, max_rows);
+            let res = self.execute_single_with_retry(&sql, max_rows, Usage::UserSql).await?;
             if let Some(schema) = search_path_target(stmt_sql) {
                 *self.active_schema.write() = Some(schema);
             }

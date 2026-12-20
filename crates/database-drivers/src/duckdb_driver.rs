@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
-use duckdb::{Connection, types::ValueRef};
+use duckdb::{AccessMode, Config, Connection, types::ValueRef};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use database_domain::{
     TableKind, TableRef, Value,
 };
 
-use crate::session_manager::{DatabaseSession, ObjectKind};
+use crate::session_manager::{DatabaseSession, ObjectKind, split_sql_statements};
 
 pub struct DuckDbSession {
     conn: Arc<Mutex<Connection>>,
@@ -34,10 +34,15 @@ impl DuckDbSession {
         let read_only = profile.read_only;
 
         let conn = tokio::task::spawn_blocking(move || -> Result<Connection> {
+            // Keep browsing inexpensive on many-core hosts. SET threads still
+            // lets an analytical session opt into more parallelism.
+            let config = Config::default().threads(1)?;
             let conn = if path.is_empty() || path == ":memory:" {
-                Connection::open_in_memory()?
+                Connection::open_in_memory_with_flags(config)?
+            } else if read_only {
+                Connection::open_with_flags(&path, config.access_mode(AccessMode::ReadOnly)?)?
             } else {
-                Connection::open(&path)?
+                Connection::open_with_flags(&path, config)?
             };
             if seed_demo && !read_only {
                 conn.execute_batch(
@@ -262,21 +267,34 @@ impl DatabaseSession for DuckDbSession {
             let guard = conn.lock();
             let trimmed = sql.trim();
 
-            if read_only
-                && !matches!(
-                    trimmed
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_uppercase()
-                        .as_str(),
-                    "SELECT" | "WITH" | "EXPLAIN" | "SUMMARIZE" | "DESCRIBE" | "SHOW" | "PRAGMA"
-                )
-            {
-                anyhow::bail!("Connection is in Read-Only mode.");
-            }
-
-            let mut stmt = guard.prepare(trimmed)?;
+            let statements = split_sql_statements(trimmed);
+            let [statement] = statements.as_slice() else {
+                anyhow::bail!("Run one DuckDB statement at a time or use a batch.");
+            };
+            let head = statement
+                .trim_start_matches('(')
+                .trim_start()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            // DuckDB materializes the result before Rows::next. Bound the result
+            // inside DuckDB, preserving aliases, ORDER BY, OFFSET and smaller LIMITs.
+            // Keep one extra row to distinguish a full page from a final page.
+            let mut stmt = match head.as_str() {
+                "SELECT" | "WITH" | "VALUES" | "FROM" | "TABLE" => {
+                    let sql = format!("({statement}\n) LIMIT {}", max_rows.saturating_add(1));
+                    match guard.prepare(&sql) {
+                        // WITH may also introduce a write. Only fall back before
+                        // execution, and never allow that path in read-only mode.
+                        Err(_) if head == "WITH" && !read_only => guard.prepare(trimmed)?,
+                        prepared => prepared?,
+                    }
+                }
+                "EXPLAIN" | "SUMMARIZE" | "DESCRIBE" | "SHOW" | "PRAGMA" => guard.prepare(trimmed)?,
+                _ if read_only => anyhow::bail!("Connection is in Read-Only mode."),
+                _ => guard.prepare(trimmed)?,
+            };
             let mut rows = stmt.query([])?;
             let col_count = rows.as_ref().map(|s| s.column_count()).unwrap_or(0);
             if col_count == 0 {

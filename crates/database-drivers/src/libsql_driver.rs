@@ -174,7 +174,8 @@ impl DatabaseSession for LibSqlSession {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
 
-        let mut rows = self.conn.query(trimmed, ()).await?;
+        let sql = database_domain::table_preview_sql(&self.engine, trimmed, max_rows);
+        let mut rows = self.conn.query(&sql, ()).await?;
         let col_count = rows.column_count() as usize;
         if col_count == 0 {
             return Ok(QueryResult::command_ok(

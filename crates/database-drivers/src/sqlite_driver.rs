@@ -37,7 +37,7 @@ impl SqliteSession {
 
     /// The verified local worker must protect process-wide settings across sessions.
     pub async fn connect_local(profile: &ConnectionProfile) -> Result<Self> {
-        Self::open(profile, EngineKind::Sqlite, true).await
+        Self::open(profile, profile.engine.clone(), true).await
     }
 
     async fn open(profile: &ConnectionProfile, engine: EngineKind, shared: bool) -> Result<Self> {
@@ -67,6 +67,10 @@ impl SqliteSession {
                 Connection::open(&path)?
             };
             conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            if shared {
+                // Per-handle, in KiB. Never change the database's persistent defaults.
+                conn.pragma_update(None, "cache_size", -512)?;
+            }
             if seed_demo && !read_only {
                 conn.execute_batch(SAMPLE_SQLITE_SEED_SQL)
                     .context("Failed seeding SQLite sample playground")?;
