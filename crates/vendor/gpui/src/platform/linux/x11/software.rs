@@ -1,4 +1,4 @@
-//! Opaque X11 drawing for hosts without a render node. Keep one bounded strip
+//! Opaque X11 drawing for compatible 24-bit displays. Keep one bounded strip
 //! of pixels and upload it to an X pixmap before swapping the complete frame.
 use std::{
     borrow::Cow,

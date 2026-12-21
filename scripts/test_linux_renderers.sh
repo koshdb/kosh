@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Run on private displays. Check automatic fallback and the explicit Vulkan path.
+# Run on private displays. Check an unconfigured launch and the explicit Vulkan path.
 set -euo pipefail
 output="${KOSH_UI_CAPTURE_DIR:?Set a directory for the comparison screenshots}"
-for mode in auto vulkan; do
-    KOSH_RENDERER="$mode" KOSH_UI_CAPTURE_DIR="$output/$mode" \
-        xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "$1"
-done
+unset KOSH_RENDERER LIBGL_ALWAYS_SOFTWARE WAYLAND_DISPLAY
+KOSH_UI_CAPTURE_DIR="$output/auto" \
+    xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "$1"
+KOSH_RENDERER=vulkan KOSH_UI_CAPTURE_DIR="$output/vulkan" \
+    xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "$1"
 
 # The footer includes live RAM readings. Compare the rest of each compact frame.
 for name in layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved; do

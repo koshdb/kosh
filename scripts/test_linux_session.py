@@ -167,7 +167,9 @@ def run_session(args, isolated):
         runtime.mkdir(mode=0o700)
         env = dict(os.environ, HOME=directory, XDG_CONFIG_HOME=str(config.parent),
                    XDG_CACHE_HOME=str(home / "cache"), XDG_DATA_HOME=str(home / "data"),
-                   XDG_RUNTIME_DIR=str(runtime), LIBGL_ALWAYS_SOFTWARE="1")
+                   XDG_RUNTIME_DIR=str(runtime))
+        for key in ("KOSH_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "WAYLAND_DISPLAY"):
+            env.pop(key, None)
         # Never send simulated keys to an existing display.
         with subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "1440x900x24",
                                "-nolisten", "tcp"], stdout=subprocess.PIPE, text=True) as x:

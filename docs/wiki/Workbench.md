@@ -110,9 +110,9 @@ The check opens a fresh temporary profile and real window for each process mode,
 
 ## Linux rendering
 
-On X11, Kosh uses Vulkan with a hardware GPU. On supported 24-bit displays, it can draw directly with the CPU when Vulkan is unavailable or emulated. This avoids loading a software Vulkan stack on systems without a graphics device. The CPU renderer uploads at most 4 MiB of pixels at a time and keeps a separate window-sized pixmap on the X server. Memory reported for Kosh and its drivers excludes the display server.
+On supported 24-bit X11 displays, Kosh draws with the CPU by default to avoid loading large Vulkan drivers at startup. It uploads at most 4 MiB of pixels at a time and keeps a separate window-sized pixmap on the X server. Memory reported for Kosh and its drivers excludes the display server. Other X11 display formats require Vulkan.
 
-If the window is blank or text looks wrong, try launching once with `KOSH_RENDERER=software kosh`. Use `KOSH_RENDERER=vulkan kosh` to force Vulkan for comparison. Omit the variable to restore automatic selection. These controls apply only to X11. Native Wayland, macOS and Windows use their usual renderers.
+If scrolling is slow or text looks wrong, try `KOSH_RENDERER=vulkan kosh`. This may increase memory use. Omit the variable to restore the default. The setting applies only to X11. Native Wayland, macOS and Windows use their usual renderers.
 
 ## Update checks
 

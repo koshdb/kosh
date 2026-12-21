@@ -5,7 +5,7 @@ export HOME="${RUNNER_TEMP:-/tmp}/kosh-window-$$"
 export XDG_CONFIG_HOME="$HOME/config"
 export XDG_CACHE_HOME="$HOME/cache"
 export XDG_DATA_HOME="$HOME/data"
-export LIBGL_ALWAYS_SOFTWARE=1
+unset WAYLAND_DISPLAY
 export RUST_LOG=warn,gpui::platform::linux::x11=info
 export APPIMAGE_EXTRACT_AND_RUN=1
 export XDG_RUNTIME_DIR="$HOME/run"
@@ -92,7 +92,7 @@ for _ in {1..30}; do
         if (( colors >= 64 )); then
             echo "Rendered Kosh window ($colors distinct colors)"
             case "${KOSH_RENDERER:-}" in
-                auto|software) grep -q 'Using the X11 software renderer' "$HOME/launch.log" ;;
+                ""|auto|software) grep -q 'Using the X11 software renderer' "$HOME/launch.log" ;;
                 vulkan) grep -q 'Using the Vulkan renderer' "$HOME/launch.log" ;;
             esac
             if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
