@@ -60,7 +60,8 @@ impl KoshWorkspace {
         let Some(mut profile) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
             return;
         };
-        let package = crate::driver_store::package(&profile.engine);
+        let engine = database_drivers::external_driver_process::package_engine(&profile).clone();
+        let package = crate::driver_store::package(&engine);
         let root = self.extensions.config_dir().to_owned();
         if !consent && package.is_some_and(|pkg| !pkg.path(&root).exists()) {
             self.open_sheet(super::Page::Install(profile_id, run_active_tab_after), window, cx);
@@ -89,7 +90,6 @@ impl KoshWorkspace {
         let catalog = manager.load_catalog(profile.clone(), cached);
         cx.spawn_in(window, async move |this, cx| {
             let register = manager.clone();
-            let engine = profile.engine.clone();
             let outcome = run_on_tokio(manager.runtime(), async move {
                 if let Some(pkg) = package {
                     let driver = pkg.prepare(&root, &engine, consent).await?;
@@ -204,12 +204,13 @@ impl KoshWorkspace {
         if trimmed.is_empty() {
             return;
         }
-        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
-            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
-        {
-            p.database = trimmed.clone();
-        }
+        let selected_tab = self.tabs.get(self.active_tab_idx).map(|tab| tab.id);
         let Some(session) = self.manager.get_session(conn_id) else {
+            if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
+                && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+            {
+                p.database = trimmed.clone();
+            }
             self.status_notice = format!("Selected {trimmed} (connect to apply)");
             cx.notify();
             return;
@@ -228,9 +229,18 @@ impl KoshWorkspace {
             .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.manager.get_session(conn_id).is_some_and(|live| std::sync::Arc::ptr_eq(&session, &live)) {
+                    return;
+                }
                 match res {
                     Ok(()) => {
-                        if let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                        let target_db = session.active_database().filter(|db| !db.is_empty()).unwrap_or(target_db);
+                        if let Some(p) = this.profiles.iter_mut().find(|p| p.id == conn_id)
+                            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+                        {
+                            p.database = target_db.clone();
+                        }
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| Some(tab.id) == selected_tab)
                             && tab.connection_id == Some(conn_id)
                         {
                             tab.database_name = Some(target_db.clone());

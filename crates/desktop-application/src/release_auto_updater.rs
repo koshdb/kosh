@@ -896,20 +896,26 @@ exec "$3"
 const SWAP_BUNDLE: &str = r#"
 set -eu
 while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-work=$(mktemp -d "$3.update.XXXXXXXX")
-ditto "$2" "$work/new.app"
-mv "$3" "$work/previous.app"
-if ! mv "$work/new.app" "$3"; then
-    mv "$work/previous.app" "$3"
-    exit 1
+if ! work=$(mktemp -d "$3.update.XXXXXXXX"); then
+    open -n "$3"
+    exit 0
 fi
-if ! open -n "$3"; then
+if ! ditto "$2" "$work/new.app" || ! mv "$3" "$work/previous.app"; then
+    rm -rf "$work/new.app" || true
+    rmdir "$work" 2>/dev/null || true
+    open -n "$3"
+    exit 0
+fi
+if mv "$work/new.app" "$3"; then
+    if open -n "$3"; then
+        rm -rf "$work/previous.app"
+        rmdir "$work"
+        exit 0
+    fi
     mv "$3" "$work/failed.app"
-    mv "$work/previous.app" "$3"
-    exit 1
 fi
-rm -rf "$work/previous.app"
-rmdir "$work"
+mv "$work/previous.app" "$3"
+open -n "$3"
 "#;
 
 #[cfg(unix)]
@@ -1052,10 +1058,16 @@ $backup = $next + '.prev'
 try {
   [IO.File]::Copy($env:KOSH_STAGED_EXE, $next)
   [IO.File]::Replace($next, $dest, $backup)
-  try { Start-Process -FilePath $dest }
-  catch { [IO.File]::Replace($backup, $dest, $null); throw }
-  [IO.File]::Delete($backup)
+  Start-Process -FilePath $dest
+} catch {
+  if ([IO.File]::Exists($backup)) {
+    if ([IO.File]::Exists($dest)) { [IO.File]::Replace($backup, $dest, $null) }
+    else { [IO.File]::Move($backup, $dest) }
+  }
+  Start-Process -FilePath $dest
+  return
 } finally { [IO.File]::Delete($next) }
+[IO.File]::Delete($backup)
 "#;
             std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-Command", REPLACE])
@@ -1247,6 +1259,38 @@ mod tests {
                 .check_allowed(UpdateCheck::Manual, state.retry_after.unwrap())
                 .unwrap()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn bundle_copy_failure_and_failed_launch_reopen_the_previous_version() {
+        for fail in ["copy", "launch", "none"] {
+            let dir = tempfile::tempdir().unwrap();
+            let old = dir.path().join("Current app.app");
+            let new = dir.path().join("Staged app.app");
+            for (path, version) in [(&old, "old"), (&new, "new")] {
+                fs::create_dir(path).unwrap();
+                fs::write(path.join("version"), version).unwrap();
+            }
+            // Substitute only the desktop launcher. All renames and copies
+            // run against real bundles in this test's temporary directory.
+            let test = format!(r#"
+open() {{
+    version=$(cat "$2/version")
+    if [ "$version" = new ] && [ "$FAIL" = launch ]; then return 1; fi
+    echo "$version"
+}}
+{SWAP_BUNDLE}"#);
+            let mut cmd = swap_command(&test, i32::MAX as u32, &new, &old).unwrap();
+            if fail == "copy" {
+                fs::rename(&new, dir.path().join("missing")).unwrap();
+            }
+            let output = cmd.env("FAIL", fail).output().unwrap();
+            let expected = if fail == "none" { "new" } else { "old" };
+            assert!(output.status.success(), "{:?}", output.stderr);
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+            assert_eq!(fs::read_to_string(old.join("version")).unwrap(), expected);
+        }
     }
 
     #[test]

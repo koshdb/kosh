@@ -1084,6 +1084,7 @@ impl KoshWorkspace {
                 .children(filtered_crashes.into_iter().take(6).map(|(ix, rep)| {
                     let (message, location) = (rep.message.clone(), rep.panic_location.clone());
                     let timestamp = rep.timestamp_utc.clone();
+                    let reports = crashes.clone();
                     h_flex()
                         .id(("diag-crash-row", ix))
                         .px_2()
@@ -1119,7 +1120,6 @@ impl KoshWorkspace {
                                 .with_size(btn_sz)
                                 .label("Inspect")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let reports = this.diagnostics.list_crash_reports();
                                     if let Some(report) = reports.get(ix).and_then(|r| r.open())
                                     {
                                         this.capture_previous_focus(window, cx);

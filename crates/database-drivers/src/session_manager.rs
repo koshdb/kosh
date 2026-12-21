@@ -82,6 +82,14 @@ impl ObjectKind {
     }
 }
 
+#[derive(Debug)]
+pub struct AppliedChanges {
+    pub statements: u64,
+    /// An explicit transaction was opened through this session. False is
+    /// not a guarantee of durability for arbitrary third-party drivers.
+    pub in_user_transaction: bool,
+}
+
 #[async_trait]
 pub trait DatabaseSession: Send + Sync {
     fn engine(&self) -> &EngineKind;
@@ -114,6 +122,18 @@ pub trait DatabaseSession: Send + Sync {
     async fn ping(&self) -> Result<()>;
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot>;
     async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult>;
+    /// Desktop calls need to compare the tab with the live SQL Server context
+    /// under the same lock as dispatch, including after a worker replacement.
+    async fn execute_in_database(
+        &self, _expected: Option<&str>, _query: &str, _max_rows: usize,
+    ) -> Result<(QueryResult, Option<String>)> {
+        bail!("Database-bound execution requires a managed session")
+    }
+    async fn apply_grid_changes(
+        &self, _expected: Option<&str>, _statements: &[String],
+    ) -> Result<AppliedChanges> {
+        bail!("Grid changes require a managed session")
+    }
     async fn fetch_table_page(
         &self,
         schema: Option<&str>,
@@ -536,6 +556,7 @@ pub fn split_sql_statement_spans(sql: &str) -> Vec<(usize, usize, String)> {
     let mut stmt_start: Option<usize> = None;
     let mut last_non_ws_end = 0usize;
     let mut in_single = false;
+    let mut escape_literal = false;
     let mut in_double = false;
     let mut in_backtick = false;
     let mut dollar_tag: Option<Vec<u8>> = None;
@@ -554,6 +575,11 @@ pub fn split_sql_statement_spans(sql: &str) -> Vec<(usize, usize, String)> {
             continue;
         }
         if in_single {
+            if escape_literal && b == b'\\' && i + 1 < len {
+                i += 2;
+                last_non_ws_end = i;
+                continue;
+            }
             if b == b'\'' {
                 if i + 1 < len && bytes[i + 1] == b'\'' {
                     i += 2;
@@ -638,7 +664,15 @@ pub fn split_sql_statement_spans(sql: &str) -> Vec<(usize, usize, String)> {
             }
         }
         match b {
-            b'\'' => in_single = true,
+            b'\'' => {
+                // DuckDB and PostgreSQL escape strings allow backslash-quoted
+                // delimiters. A trailing e in an identifier is not a prefix.
+                escape_literal = i > 0
+                    && matches!(bytes[i - 1], b'e' | b'E')
+                    && (i == 1 || (bytes[i - 2].is_ascii_punctuation()
+                        && !matches!(bytes[i - 2], b'_' | b'$') || bytes[i - 2].is_ascii_whitespace()));
+                in_single = true;
+            }
             b'"' => in_double = true,
             b'`' => in_backtick = true,
             _ => {}

@@ -75,7 +75,7 @@ impl DatabaseSession for LibSqlSession {
         let result = self
             .execute(
                 "SELECT m.name,m.type,CASE WHEN COALESCE(p.cid,0)=0 THEN m.sql END,
-                    p.name,p.type,p.[notnull],p.pk
+                    p.name,p.type,p.[notnull],p.pk,p.dflt_value
              FROM sqlite_master AS m LEFT JOIN pragma_table_info(m.name) AS p
              WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite_%'
              ORDER BY m.name,p.cid",
@@ -88,9 +88,9 @@ impl DatabaseSession for LibSqlSession {
         );
         let mut tables: Vec<TableInfo> = Vec::new();
         let mut views: Vec<TableInfo> = Vec::new();
-        let (rows, remainder) = result.grid.cells.as_chunks::<7>();
+        let (rows, remainder) = result.grid.cells.as_chunks::<8>();
         anyhow::ensure!(
-            result.grid.col_count == 7 && remainder.is_empty(),
+            result.grid.col_count == 8 && remainder.is_empty(),
             "Invalid libSQL catalog response"
         );
         for row in rows {
@@ -132,7 +132,7 @@ impl DatabaseSession for LibSqlSession {
                         is_primary_key: pk,
                         is_unique: pk,
                         auto_increment: false,
-                        default_value: None,
+                        default_value: (!row[7].is_null()).then(|| row[7].display_full()),
                         comment: None,
                     });
             }
@@ -201,7 +201,7 @@ impl DatabaseSession for LibSqlSession {
         }
         let mut budget = database_domain::PreviewBudget::default();
         let mut result = QueryResult::empty();
-        stream
+        let oversized = stream
             .cursor(Stmt::new(sql, true), |entry| {
                 match entry {
                     CursorEntry::StepBegin(step) => {
@@ -246,6 +246,10 @@ impl DatabaseSession for LibSqlSession {
             .await?;
         result.execution_time_ms = started.elapsed().as_secs_f64() * 1000.0;
         result.warnings = budget.warnings();
+        if oversized {
+            result.has_more = false;
+            result.warnings.push(database_domain::PREVIEW_NOTICE.into());
+        }
         Ok(result)
     }
 

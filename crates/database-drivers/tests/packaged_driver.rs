@@ -242,3 +242,16 @@ async fn interrupted_dedicated_pipe_cannot_accept_another_statement() -> anyhow:
     assert!(error.to_string().contains("interrupted"));
     Ok(())
 }
+
+#[tokio::test]
+async fn rejected_login_frame_preserves_the_other_sqlite_transaction() -> anyhow::Result<()> {
+    let pool = PackagedDriverPool::default();
+    let manifest = sqlite_package();
+    let mut profile = ConnectionProfile::new("first", EngineKind::Sqlite);
+    let session = pool.connect(&profile, &manifest).await?;
+    session.execute("BEGIN", 1).await?;
+    profile.name = "x".repeat(driver_plugin_sdk::MAX_FRAME as usize);
+    assert!(pool.connect(&profile, &manifest).await.is_err());
+    session.execute("ROLLBACK", 1).await?;
+    session.close().await
+}

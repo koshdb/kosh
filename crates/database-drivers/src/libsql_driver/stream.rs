@@ -4,12 +4,10 @@ use crate::session_manager::{connect_timeout_for, query_timeout_for};
 use anyhow::{Context, Result, bail, ensure};
 use database_domain::{ConnectionProfile, PREVIEW_BYTES};
 use driver_http::{Client, Response, Url, header::HeaderValue};
-use futures::{StreamExt, TryStreamExt};
+use futures::TryStreamExt;
 use libsql_hrana::proto::{self, *};
-use tokio_util::{
-    codec::{FramedRead, LinesCodec},
-    io::StreamReader,
-};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+use tokio_util::io::StreamReader;
 
 pub(super) struct Stream {
     http: Client,
@@ -229,11 +227,12 @@ impl Stream {
         Ok(())
     }
 
+    // The return value indicates a wire row larger than the preview buffer.
     pub(super) async fn cursor(
         &mut self,
         stmt: Stmt,
         mut accept: impl FnMut(CursorEntry) -> Result<bool>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let select = stmt
             .sql
             .as_deref()
@@ -256,34 +255,86 @@ impl Stream {
                 .bytes_stream()
                 .map_err(|e| std::io::Error::other(e.without_url())),
         );
-        let mut lines = FramedRead::new(reader, LinesCodec::new_with_max_length(2 * PREVIEW_BYTES));
-        let header = lines
-            .next()
+        let mut reader = reader;
+        let mut line = Vec::new();
+        let limit = (2 * PREVIEW_BYTES + 1) as u64;
+        (&mut reader)
+            .take(limit)
+            .read_until(b'\n', &mut line)
             .await
-            .context(INTERRUPTED)?
             .context(INTERRUPTED)?;
-        let header: CursorRespBody = serde_json::from_str(&header)?;
-        self.advance(header.base_url, header.baton)?;
-        // Consume the final metadata and HTTP terminator so the next command
-        // reuses the socket. Abandon oversized results instead of draining them.
+        ensure!(line.ends_with(b"\n"), "{INTERRUPTED}");
+        let header: CursorRespBody = serde_json::from_slice(&line)?;
+        // The new baton is valid only after the complete HTTP response. Drain
+        // remaining rows without materializing values and surface late errors.
+        let mut collecting = true;
+        let mut oversized = false;
         let mut complete = false;
-        while let Some(line) = lines.next().await {
-            let line = line.context(INTERRUPTED)?;
-            let entry: CursorEntry = serde_json::from_str(&line)?;
+        let mut failure = None;
+        loop {
+            line.clear();
+            let n = (&mut reader)
+                .take(limit)
+                .read_until(b'\n', &mut line)
+                .await
+                .context(INTERRUPTED)?;
+            if n == 0 {
+                break;
+            }
+            if n as u64 == limit && !line.ends_with(b"\n") {
+                ensure!(
+                    is_row(&line),
+                    "Oversized libSQL control response. Reconnect before continuing."
+                );
+                while !line.ends_with(b"\n") {
+                    line.clear();
+                    let n = (&mut reader)
+                        .take(limit)
+                        .read_until(b'\n', &mut line)
+                        .await
+                        .context(INTERRUPTED)?;
+                    ensure!(n > 0, "{INTERRUPTED}");
+                }
+                oversized |= collecting;
+                collecting = false;
+                continue;
+            }
+            if !collecting && is_row(&line) {
+                continue;
+            }
+            let entry: CursorEntry = serde_json::from_slice(&line)?;
             match entry {
-                CursorEntry::StepError(e) => bail!("{} ({})", e.error.message, e.error.code),
-                CursorEntry::Error { error } => bail!("{} ({})", error.message, error.code),
+                CursorEntry::StepError(e) => failure = Some(e.error),
+                CursorEntry::Error { error } => failure = Some(error),
                 CursorEntry::ReplicationIndex { .. } => continue,
                 CursorEntry::StepEnd(_) => complete = true,
+                _ if collecting => collecting = accept(entry)?,
                 _ => {}
             }
-            if !accept(entry)? {
-                return Ok(());
-            }
         }
-        ensure!(complete, "{INTERRUPTED}");
-        Ok(())
+        ensure!(complete || failure.is_some(), "{INTERRUPTED}");
+        ensure!(self.autocommit || header.baton.is_some(), "{INTERRUPTED}");
+        self.advance(header.base_url, header.baton)?;
+        if let Some(error) = failure {
+            bail!("{} ({})", error.message, error.code);
+        }
+        Ok(oversized)
     }
+}
+
+// A row can dwarf the entire preview. Inspect only its envelope so an
+// oversized error or metadata frame never passes for a truncated result.
+fn is_row(line: &[u8]) -> bool {
+    let Some(obj) = line.trim_ascii_start().strip_prefix(b"{") else {
+        return false;
+    };
+    let obj = obj.trim_ascii_start();
+    if obj.starts_with(br#""row""#) {
+        return true;
+    }
+    obj.strip_prefix(br#""type""#)
+        .and_then(|s| s.trim_ascii_start().strip_prefix(b":"))
+        .is_some_and(|s| s.trim_ascii_start().starts_with(br#""row""#))
 }
 
 #[cfg(test)]

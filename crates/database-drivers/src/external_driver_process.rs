@@ -61,7 +61,7 @@ pub struct ExternalProcessSession {
     timeout: std::time::Duration,
     next_id: AtomicU64,
     engine: EngineKind,
-    database: parking_lot::RwLock<String>,
+    database: parking_lot::RwLock<Option<String>>,
     capabilities: std::sync::OnceLock<Vec<String>>,
 }
 
@@ -129,7 +129,7 @@ impl ExternalProcessSession {
             timeout: crate::session_manager::query_timeout_for(profile),
             next_id: AtomicU64::new(1),
             engine: profile.engine.clone(),
-            database: parking_lot::RwLock::new(profile.database.clone()),
+            database: parking_lot::RwLock::new(Some(profile.database.clone())),
             capabilities: std::sync::OnceLock::new(),
         };
 
@@ -156,12 +156,13 @@ impl ExternalProcessSession {
     }
 
     async fn exchange(&self, transport: &mut Transport, request: DriverRpcRequest) -> Result<DriverRpcResult> {
+        let switching = matches!(request, DriverRpcRequest::SetActiveDatabase { .. });
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let io = match transport {
             Transport::Dedicated(io) => io,
             Transport::Local(slot) => {
                 let reply = local::exchange(slot, request, self.timeout).await?;
-                return self.payload(reply);
+                return self.payload(reply, switching);
             }
         };
         // Cancellation can drop a future between a write and its reply. Never
@@ -196,13 +197,15 @@ impl ExternalProcessSession {
             }
         };
         io.awaiting_reply = false;
-        self.payload(resp)
+        self.payload(resp, switching)
     }
 
     // Called with the transport locked so result order and context order agree.
-    fn payload(&self, resp: RpcResponse) -> Result<DriverRpcResult> {
-        if let Some(effective) = resp.active_database {
-            *self.database.write() = effective;
+    fn payload(&self, resp: RpcResponse, switching: bool) -> Result<DriverRpcResult> {
+        // An unreported context after a switch is unknown. Do not skip
+        // restoration on the assumption that the old database is still active.
+        if resp.active_database.is_some() || (resp.ok && switching) {
+            *self.database.write() = resp.active_database;
         }
         if let Some(capabilities) = resp.capabilities {
             let _ = self.capabilities.set(capabilities);
@@ -260,7 +263,7 @@ impl DatabaseSession for ExternalProcessSession {
     }
 
     fn active_database(&self) -> Option<String> {
-        Some(self.database.read().clone())
+        self.database.read().clone()
     }
 
     async fn set_active_database(&self, database: &str) -> Result<()> {
@@ -401,6 +404,34 @@ impl DatabaseSession for ExternalProcessSession {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_without_reported_context_forgets_the_previous_database() {
+        let session = ExternalProcessSession {
+            io: Mutex::new(Transport::Local(None)),
+            pid: 0,
+            timeout: std::time::Duration::ZERO,
+            next_id: AtomicU64::new(1),
+            engine: EngineKind::External("fixture".into()),
+            database: parking_lot::RwLock::new(Some("sales".into())),
+            capabilities: Default::default(),
+        };
+        let mut reply = RpcResponse {
+            id: 1,
+            ok: true,
+            result: Some(DriverRpcResult::Ack),
+            active_database: None,
+            error: None,
+            capabilities: None,
+        };
+        session.payload(reply.clone(), false).unwrap();
+        assert_eq!(session.active_database().as_deref(), Some("sales"));
+        session.payload(reply.clone(), true).unwrap();
+        assert_eq!(session.active_database(), None);
+        reply.active_database = Some("warehouse".into());
+        session.payload(reply, true).unwrap();
+        assert_eq!(session.active_database().as_deref(), Some("warehouse"));
+    }
 
     #[tokio::test]
     async fn child_environment_excludes_parent_secrets() {

@@ -23,7 +23,6 @@ use crate::session_manager::{
 struct MssqlConnHolder {
     closed: bool,
     client: Option<Client<Compat<TcpStream>>>,
-    applied_database: Option<String>,
 }
 
 pub struct MssqlSession {
@@ -76,7 +75,6 @@ impl MssqlSession {
             conn: Mutex::new(MssqlConnHolder {
                 closed: false,
                 client: Some(client),
-                applied_database: initial_db.clone(),
             }),
             engine: EngineKind::SqlServer,
             active_db: RwLock::new(initial_db),
@@ -135,42 +133,37 @@ impl MssqlSession {
         &self,
         holder: &'a mut MssqlConnHolder,
     ) -> Result<&'a mut Client<Compat<TcpStream>>> {
-        let desired_db = self.active_db.read().clone();
-        anyhow::ensure!(!holder.closed, "SQL Server session disconnected");
+        anyhow::ensure!(!holder.closed, "SQL Server session disconnected. Reconnect before continuing.");
         if holder.client.is_none() {
+            let desired_db = self.active_db.read().clone();
             let client = Self::open_raw_client(&self.profile, desired_db.as_deref()).await?;
-            holder.applied_database = desired_db;
             return Ok(holder.client.insert(client));
         }
-        if let Some(db) = desired_db
-            && holder.applied_database.as_deref() != Some(db.as_str())
-        {
-            let use_sql = format!("USE {}", quote_mssql_ident(&db));
-            let ok = if let Some(c) = holder.client.as_mut() {
-                c.simple_query(&use_sql)
-                    .await
-                    .ok()
-                    .map(|_| true)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            if ok {
-                if let Some(c) = holder.client.as_mut() {
-                    let _ = c
-                        .simple_query("SELECT 1")
-                        .await
-                        .ok();
-                }
-                holder.applied_database = Some(db);
-            } else {
-                holder.client.take();
-                let client = Self::open_raw_client(&self.profile, Some(&db)).await?;
-                holder.applied_database = Some(db);
-                return Ok(holder.client.insert(client));
-            }
-        }
         Ok(holder.client.as_mut().expect("client open"))
+    }
+
+    async fn switch_database(&self, holder: &mut MssqlConnHolder, target: &str) -> Result<()> {
+        self.ensure_ready_client(holder).await?;
+        let sql = format!("USE {}", quote_mssql_ident(target));
+        // A cancelled future must discard the socket too. Only a complete
+        // response establishes whether it is safe to use this session again.
+        let mut client = holder.client.take().context("SQL Server session disconnected")?;
+        holder.closed = true;
+        let result = tokio::time::timeout(self.query_timeout, async {
+            client.simple_query(&sql).await?.into_results().await
+        }).await.context("SQL Server database change timed out. Reconnect before continuing.")?;
+        match result {
+            Ok(_) => *self.active_db.write() = Some(target.to_owned()),
+            Err(err @ tiberius::error::Error::Server(_)) => {
+                holder.client = Some(client);
+                holder.closed = false;
+                return Err(err.into());
+            }
+            Err(err) => return Err(err).context("Database change interrupted. Reconnect before continuing."),
+        }
+        holder.client = Some(client);
+        holder.closed = false;
+        Ok(())
     }
 }
 
@@ -190,14 +183,7 @@ impl DatabaseSession for MssqlSession {
             return Ok(());
         }
         let mut guard = self.conn.lock().await;
-        let client = self.ensure_ready_client(&mut guard).await?;
-        let sql = format!("USE {}", quote_mssql_ident(trimmed));
-        tokio::time::timeout(self.query_timeout, async {
-            client.simple_query(&sql).await?.into_results().await
-        }).await.context("SQL Server database change timed out")??;
-        guard.applied_database = Some(trimmed.to_string());
-        *self.active_db.write() = Some(trimmed.to_string());
-        Ok(())
+        self.switch_database(&mut guard, trimmed).await
     }
 
     async fn ping(&self) -> Result<()> {
@@ -376,15 +362,7 @@ impl DatabaseSession for MssqlSession {
         for stmt in &statements {
             if let Some(target_db) = extract_tsql_use_target(stmt) {
                 let started = Instant::now();
-                let use_sql = format!("USE {}", quote_mssql_ident(&target_db));
-                let client = self.ensure_ready_client(&mut guard).await?;
-                let _ = tokio::time::timeout(self.query_timeout, async {
-                    client.simple_query(&use_sql).await?.into_results().await
-                })
-                .await
-                .context("SQL Server USE database timed out")??;
-                guard.applied_database = Some(target_db.clone());
-                *self.active_db.write() = Some(target_db.clone());
+                self.switch_database(&mut guard, &target_db).await?;
                 last_result = Some(QueryResult::command_ok(
                     0,
                     started.elapsed().as_secs_f64() * 1000.0,
@@ -484,7 +462,6 @@ impl DatabaseSession for MssqlSession {
     async fn close(&self) -> Result<()> {
         let mut guard = self.conn.lock().await;
         guard.closed = true;
-        guard.applied_database = None;
         guard.client.take();
         Ok(())
     }
@@ -549,7 +526,6 @@ impl MssqlSession {
             Ok(Err(err)) if !is_mssql_reconnectable_error(&err) => Err(err.into()),
             interrupted => {
                 guard.client.take();
-                guard.applied_database = None;
                 let reason = match interrupted {
                     Ok(Err(err)) => err.to_string(),
                     _ => "SQL Server query timed out".to_string(),

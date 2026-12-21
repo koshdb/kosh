@@ -83,7 +83,7 @@ impl SqliteSession {
                     authorize(ctx.action, read_only, shared)
                 }))?;
             }
-            // Also interrupt a queued operation that has not entered sqlite3_step yet.
+            // Stop long-running VM programs as well as queued calls.
             conn.progress_handler(4096, Some(move || stopped.load(std::sync::atomic::Ordering::Relaxed)))?;
             Ok(conn)
         })
@@ -106,14 +106,16 @@ impl DatabaseSession for SqliteSession {
     }
 
     fn interrupt(&self) {
-        self.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
         self.interrupt.interrupt();
     }
 
     async fn ping(&self) -> Result<()> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             guard.query_row("SELECT 1", [], |_| Ok(()))?;
             Ok(())
         })
@@ -123,8 +125,10 @@ impl DatabaseSession for SqliteSession {
 
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<CatalogSnapshot> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let version: String = guard
                 .query_row("SELECT sqlite_version()", [], |r| r.get(0))
                 .unwrap_or_else(|_| "3.x".to_string());
@@ -327,17 +331,20 @@ impl DatabaseSession for SqliteSession {
 
     async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let sql = query.to_string();
 
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let trimmed = sql.trim();
 
             let stmt = guard.prepare(trimmed)?;
             let col_count = stmt.column_count();
             if col_count == 0 {
                 drop(stmt);
+                check_open(&cancelled)?;
                 guard.execute_batch(trimmed)?;
                 let changes = guard.changes();
                 return Ok(QueryResult::command_ok(
@@ -395,6 +402,7 @@ impl DatabaseSession for SqliteSession {
         limit: usize,
     ) -> Result<QueryResult> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let schema_owned = schema.map(ToString::to_string);
         let table_owned = table.to_string();
         let where_owned = where_clause.map(ToString::to_string);
@@ -403,6 +411,7 @@ impl DatabaseSession for SqliteSession {
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let quoted = table_owned.replace('"', "\"\"");
 
             let pragma_sql = format!("PRAGMA table_info(\"{quoted}\")");
@@ -501,8 +510,10 @@ impl DatabaseSession for SqliteSession {
             format!("EXPLAIN QUERY PLAN {clean}")
         };
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<String> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let mut stmt = guard.prepare(&sql)?;
             let mut lines = Vec::new();
             let mut rows = stmt.query([])?;
@@ -528,9 +539,11 @@ impl DatabaseSession for SqliteSession {
         name: &str,
     ) -> Result<String> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || -> Result<String> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let sql: Option<String> = guard
                 .query_row(
                     "SELECT sql FROM sqlite_master WHERE name = ?1 LIMIT 1",
@@ -548,11 +561,14 @@ impl DatabaseSession for SqliteSession {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let batch = statements.join("\n");
         tokio::task::spawn_blocking(move || -> Result<u64> {
             let mut guard = conn.lock();
+            check_open(&cancelled)?;
             let tx = guard.transaction()?;
             tx.execute_batch(&batch)?;
+            check_open(&cancelled)?;
             tx.commit()?;
             Ok(statements_count_estimate(&batch))
         })
@@ -562,6 +578,11 @@ impl DatabaseSession for SqliteSession {
     async fn close(&self) -> Result<()> {
         Ok(())
     }
+}
+
+fn check_open(cancelled: &std::sync::atomic::AtomicBool) -> Result<()> {
+    anyhow::ensure!(!cancelled.load(std::sync::atomic::Ordering::Acquire), "SQLite session disconnected");
+    Ok(())
 }
 
 // SQLite checks the compiled operation even for CTEs, triggers and later
