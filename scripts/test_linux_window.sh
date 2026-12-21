@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run inside an isolated Xvfb display. Reject an empty application window.
 set -euo pipefail
-export HOME="${RUNNER_TEMP:-/tmp}/kosh-window-$$"
+source "$(dirname "$0")/linux_window_process.sh"
+export HOME
+HOME="$(mktemp -d "${RUNNER_TEMP:-/tmp}/kosh-window-XXXXXXXX")"
 export XDG_CONFIG_HOME="$HOME/config"
 export XDG_CACHE_HOME="$HOME/cache"
 export XDG_DATA_HOME="$HOME/data"
@@ -16,9 +18,8 @@ printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.jso
 cat > "$XDG_CONFIG_HOME/kosh/connections.json" <<'JSON'
 [{"id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","name":"Inventory","engine":{"kind":"MySql"},"host":"127.0.0.1","port":3306,"database":"inventory","username":"reader","tls_mode":"Prefer","read_only":true,"environment":"Local","max_rows_per_page":150,"query_timeout_secs":20,"options":{}}]
 JSON
-"$1" > "$HOME/launch.log" 2>&1 &
-pid=$!
-trap 'kill "$pid" 2>/dev/null || true; cat "$HOME/launch.log"' EXIT
+start_window "$HOME/launch.log" "$1"
+trap 'stop_window; tail -c 8192 "$HOME/launch.log"; rm -rf "$HOME"' EXIT
 # Capture only the isolated fixture in CI. Compare each result to the preceding
 # state so a live window with an unresponsive keyboard cannot pass.
 exercise_keyboard() {
@@ -99,6 +100,20 @@ for _ in {1..30}; do
                 mkdir -p "$KOSH_UI_CAPTURE_DIR"
                 cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/startup.png"
                 exercise_keyboard "$KOSH_UI_CAPTURE_DIR"
+            fi
+            if [[ "${KOSH_RENDERER:-auto}" == auto ]]; then
+                # XKillClient severs just this fixture's server connection.
+                xdotool windowkill "$window"
+                for _ in {1..100}; do
+                    kill -0 "$pid" 2>/dev/null || break
+                    sleep 0.1
+                done
+                if kill -0 "$pid" 2>/dev/null; then
+                    echo "Process still running after X11 disconnect" >&2
+                    exit 1
+                fi
+                wait "$pid"
+                grep -q 'X11 display disconnected' "$HOME/launch.log"
             fi
             exit 0
         fi

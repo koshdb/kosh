@@ -600,6 +600,13 @@ impl X11Client {
                         break;
                     }
                     Err(err) => {
+                        // A disconnected XCB fd stays readable. Polling it again
+                        // would spin the event loop and write a warning per poll.
+                        if xcb_connection.has_error().is_some() {
+                            log::warn!("X11 display disconnected: {err}");
+                            self.0.borrow().common.signal.stop();
+                            return Ok(());
+                        }
                         let err = handle_connection_error(err);
                         log::warn!("error while polling for X11 events: {err:?}");
                         break;
@@ -1618,7 +1625,9 @@ impl LinuxClient for X11Client {
         // queue before the fd is polled. MapNotify starts the frame timer.
         let connection = self.0.borrow().xcb_connection.clone();
         self.process_x11_events(&connection).log_err();
-        event_loop.run(None, &mut self.clone(), |_| {}).log_err();
+        if connection.has_error().is_none() {
+            event_loop.run(None, &mut self.clone(), |_| {}).log_err();
+        }
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
