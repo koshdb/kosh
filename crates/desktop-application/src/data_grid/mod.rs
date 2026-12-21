@@ -723,8 +723,14 @@ impl DataGridView {
             if self.result.grid.col_count == 0 {
                 self.result.grid.col_count = next_page.grid.col_count;
             }
-            std::sync::Arc::make_mut(&mut self.result.grid.cells)
-                .extend(std::sync::Arc::unwrap_or_clone(next_page.grid.cells));
+            // Reserve exactly the admitted length. Plain extend can double
+            // capacity and exceed the preview budget even for a single new row.
+            let cells = Arc::make_mut(&mut self.result.grid.cells);
+            if cells.try_reserve_exact(next_page.grid.cells.len()).is_err() {
+                self.stop_paging(cx);
+                return Err("Unable to reserve memory for another page");
+            }
+            cells.extend(Arc::unwrap_or_clone(next_page.grid.cells));
             self.result.grid.row_count += next_page.grid.row_count;
             // Keep the first offset. row_count already includes every appended page.
             self.result.has_more = next_page.has_more && next_page.grid.row_count > 0;
@@ -1284,6 +1290,7 @@ impl DataGridView {
         if let Some(selection) = GridSelection::select_matching_values(anchor, &self.display_rows, |row| self.effective_cell_value(row, anchor.col)) {
             self.selection = selection;
             self.context_menu = None;
+            self.emit_inspect(anchor, false, cx);
             cx.notify();
         }
     }

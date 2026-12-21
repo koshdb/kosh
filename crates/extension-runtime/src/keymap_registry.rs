@@ -48,6 +48,12 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+Shift+/",
     },
     ShortcutDescriptor {
+        id: "connection_sessions",
+        label: "Manage connection sessions",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Alt+c",
+    },
+    ShortcutDescriptor {
         id: "schema_diagram",
         label: "Schema diagram",
         category: ShortcutCategory::General,
@@ -589,6 +595,7 @@ fn preset_binding(preset: &str, desc: &ShortcutDescriptor) -> &'static str {
         ("VS Code", "search_panel_tabs") => "Mod+k",
         ("VS Code", "format_sql") => "Shift+Alt+f",
         ("VS Code", "duplicate_line") => "Shift+Alt+Down",
+        ("VS Code", "focus_panel_down") if !cfg!(target_os = "macos") => "Mod+Shift+Alt+Down",
         ("DataGrip", "search_everywhere") => "Mod+Shift+a",
         ("DataGrip", "quick_open") => "Mod+Shift+o",
         ("DataGrip", "open_connection_modal") => "Mod+Alt+n",
@@ -601,6 +608,17 @@ fn preset_binding(preset: &str, desc: &ShortcutDescriptor) -> &'static str {
 }
 
 impl KeymapConfig {
+    /// Show the binding that switching layouts would actually install.
+    pub fn preview_shortcut(&self, preset: &str, action_id: &str) -> String {
+        let current = self.binding(action_id);
+        let raw = SHORTCUT_DESCRIPTORS.iter()
+            .find(|desc| desc.id == action_id && current == preset_binding(&self.preset, desc))
+            .map_or(current, |desc| preset_binding(preset, desc));
+        ParsedShortcut::parse(raw)
+            .map(|key| key.display_label())
+            .unwrap_or_else(|| raw.to_owned())
+    }
+
     pub fn apply_preset(&mut self, preset: &str) {
         for desc in SHORTCUT_DESCRIPTORS {
             if self.binding(desc.id) == preset_binding(&self.preset, desc) {
@@ -776,6 +794,29 @@ mod tests {
             }
         }
         assert_eq!(keys.binding("quick_open"), "Mod+p");
+    }
+
+    #[test]
+    fn layout_preview_matches_applied_shortcuts_including_overrides() {
+        let mut keys = KeymapConfig::default();
+        keys.set_binding("run_all_query", "F8");
+        for layout in ["VS Code", "DataGrip", "DBeaver", "Kosh"] {
+            let mut applied = keys.clone();
+            applied.apply_preset(layout);
+            for desc in SHORTCUT_DESCRIPTORS {
+                assert_eq!(keys.preview_shortcut(layout, desc.id), applied.display_for(desc.id));
+            }
+            assert_eq!(applied.display_for("run_all_query"), "F8");
+            keys = applied;
+        }
+    }
+
+    #[test]
+    fn duplicate_line_and_panel_navigation_are_distinct() {
+        let mut keys = KeymapConfig::default();
+        keys.apply_preset("VS Code");
+        assert!(keys.matches_action_with_ctrl("duplicate_line", "down", false, false, true, true));
+        assert!(!keys.matches_action_with_ctrl("focus_panel_down", "down", false, false, true, true));
     }
 
     #[test]

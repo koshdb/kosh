@@ -2019,6 +2019,16 @@ impl KoshWorkspace {
 
             let _ = this.update_in(cx, |this, _, cx| {
                 this.paging_tabs.remove(&tab_id);
+                // Only one page per tab can run. A replacement filter can fail
+                // and leave the previous grid visible after this request ends.
+                if let Some(tab) = this.tabs.iter().find(|tab| tab.id == tab_id)
+                    && tab.result_generation != expected_gen
+                {
+                    if let Some(grid) = &tab.grid {
+                        grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                    }
+                    return;
+                }
                 trim_allocator_caches();
                 this.rss_mb = read_process_rss_mb();
                 match next_res {

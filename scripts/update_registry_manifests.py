@@ -143,12 +143,23 @@ ManifestVersion: 1.10.0
     inst_file.write_text(inst_content, encoding="utf-8")
 
 
-def update_flatpak_manifest(root: Path, ver: str, commit: str | None) -> None:
+def update_flatpak_manifest(root: Path, ver: str, commit: str) -> None:
+    # The development manifest builds this checkout with its own Cargo.lock.
+    # Published manifests must pin the exact tree used to generate cargo-sources.
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Expected a full Git commit for Flatpak")
     yml = root / "packaging/linux/flatpak/cd.cc.kosh.Kosh.yml"
     txt = yml.read_text(encoding="utf-8")
-    txt = replace_or_fail(txt, r"^\s*tag:\s*v[^\s]+$", f"        tag: v{ver}", "flatpak tag")
-    if commit:
-        txt = replace_or_fail(txt, r"^\s*commit:\s*'?[0-9a-fA-F]+'?$", f"        commit: '{commit}'", "flatpak commit")
+    source = f"""      - type: git
+        url: https://github.com/koshdb/kosh.git
+        tag: v{ver}
+        commit: '{commit}'"""
+    txt = replace_or_fail(
+        txt,
+        r"^      - type: (?:dir\n        path: \.\./\.\./\.\.|git\n        url: https://github\.com/koshdb/kosh\.git\n        tag: v\S+\n        commit: '[0-9a-f]{40}')$",
+        source,
+        "flatpak source",
+    )
     yml.write_text(txt, encoding="utf-8")
 
 
@@ -157,6 +168,11 @@ def update_aur_packages(root: Path, ver: str, src_sha: str, deb_x64_sha: str, de
     stxt = src_pkgbuild.read_text(encoding="utf-8")
     stxt = replace_or_fail(stxt, r"^pkgver=.*$", f"pkgver={ver}", "aur src pkgver")
     stxt = replace_or_fail(stxt, r"^sha256sums=\('[^']+'\)$", f"sha256sums=('{src_sha}')", "aur src sha256")
+    # The last published 0.5.x tarball predates the bundled feature.
+    build = "  cargo build --frozen --release -p desktop-application"
+    if tuple(map(int, ver.split(".")[:2])) >= (0, 6):
+        build += " --features bundled"
+    stxt = replace_or_fail(stxt, r"^  cargo build .+$", build, "aur build command")
     src_pkgbuild.write_text(stxt, encoding="utf-8")
 
     srcinfo = f"""pkgbase = kosh
@@ -227,7 +243,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", required=True)
     ap.add_argument("--checksums", type=Path, required=True)
-    ap.add_argument("--commit", default=None)
+    ap.add_argument("--commit", required=True)
     ap.add_argument("--x64-product-code", default=None)
     ap.add_argument("--arm64-product-code", default=None)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])

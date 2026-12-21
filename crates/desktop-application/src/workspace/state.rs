@@ -131,7 +131,7 @@ pub(crate) enum SearchAction {
     ActivatePanelTab(EntityId, usize, String),
     OpenFile(PathBuf),
     OpenTable(Uuid, String, String),
-    OpenRoutine(Uuid, String, String),
+    OpenRoutine(Uuid, String, String, database_domain::RoutineKind),
     ConnectProfile(Uuid),
     SwitchTheme(String),
     ApplyLayout(String),

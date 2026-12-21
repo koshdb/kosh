@@ -262,32 +262,7 @@ impl GridSelection {
     }
 
     pub fn all_selected_cells(&self, col_count: usize) -> Vec<CellCoord> {
-        let mut set = BTreeSet::new();
-        for &r in &self.selected_rows {
-            for c in 0..col_count {
-                set.insert(CellCoord::new(r, c));
-            }
-        }
-        for &cell in &self.sparse_cells {
-            set.insert(cell);
-        }
-        for range in &self.ranges {
-            let (r0, r1, c0, c1) = range.normalized();
-            if let Some(allowed) = &range.allowed_rows {
-                for &r in allowed.range(r0..=r1) {
-                    for c in c0..=c1 {
-                        set.insert(CellCoord::new(r, c));
-                    }
-                }
-            } else {
-                for r in r0..=r1 {
-                    for c in c0..=c1 {
-                        set.insert(CellCoord::new(r, c));
-                    }
-                }
-            }
-        }
-        set.into_iter().collect()
+        self.sample_cells(col_count, usize::MAX).1
     }
 
     /// Limit the status-bar sample without expanding large rectangles or full rows.
@@ -308,17 +283,57 @@ impl GridSelection {
         if self.ranges.is_empty() && self.selected_rows.is_empty() {
             return (self.sparse_cells.len(), self.sparse_cells.iter().take(limit).copied().collect());
         }
-        // Multiple overlapping rectangles or mixed row/cell selections need deduplication.
-        let mut cells = self.all_selected_cells(col_count);
-        let total = cells.len();
-        cells.truncate(limit);
+        // Each source emits sorted, inclusive column spans. Merge overlapping
+        // spans while counting, retaining only the requested prefix of cells.
+        type Span = (usize, usize, usize);
+        type Spans<'a> = std::iter::Peekable<Box<dyn Iterator<Item = Span> + 'a>>;
+        fn spans<'a>(iter: impl Iterator<Item = Span> + 'a) -> Spans<'a> {
+            let iter: Box<dyn Iterator<Item = Span> + 'a> = Box::new(iter);
+            iter.peekable()
+        }
+        let mut sources = Vec::with_capacity(self.ranges.len() + 2);
+        if col_count > 0 {
+            sources.push(spans(self.selected_rows.iter().map(|&r| (r, 0, col_count - 1))));
+        }
+        sources.push(spans(self.sparse_cells.iter().map(|c| (c.row, c.col, c.col))));
+        for range in &self.ranges {
+            let (r0, r1, c0, c1) = range.normalized();
+            sources.push(match &range.allowed_rows {
+                Some(rows) => spans(rows.range(r0..=r1).map(move |&r| (r, c0, c1))),
+                None => spans((r0..=r1).map(move |r| (r, c0, c1))),
+            });
+        }
+
+        let mut cells = Vec::new();
+        let mut total = 0usize;
+        let mut last = None;
+        while let Some((i, (row, mut start, end))) = sources.iter_mut().enumerate()
+            .filter_map(|(i, source)| source.peek().map(|&span| (i, span)))
+            .min_by_key(|&(_, span)| span)
+        {
+            sources[i].next();
+            if let Some((prev_row, prev_end)) = last && prev_row == row {
+                if end <= prev_end {
+                    continue;
+                }
+                start = start.max(prev_end + 1);
+            }
+            last = Some((row, end));
+            total = total.saturating_add((end - start).saturating_add(1));
+            if cells.len() < limit {
+                cells.extend((start..=end).take(limit - cells.len()).map(|col| CellCoord::new(row, col)));
+            }
+        }
         (total, cells)
     }
 
     pub fn summary(&self, col_count: usize) -> String {
         if !self.selected_rows.is_empty() && self.ranges.is_empty() && self.sparse_cells.is_empty()
         {
-            return format!("{} row(s) selected", self.selected_rows.len());
+            return match self.selected_rows.len() {
+                1 => "1 row selected".to_string(),
+                n => format!("{n} rows selected"),
+            };
         }
         let (count, _) = self.sample_cells(col_count, 0);
         if count == 0 {
@@ -636,6 +651,46 @@ mod tests {
         assert_eq!((total, cells.len()), (5000000, 5000));
         selection.select_all_visible(&[9, 1, 6], 4);
         assert_eq!(selection.sample_cells(4, 12).1, selection.all_selected_cells(4));
+    }
+
+    #[test]
+    fn mixed_selection_samples_match_sorted_unique_cells() {
+        let mut selection = GridSelection::default();
+        selection.select_all_visible(&[1, 4, 5, 8], 3);
+        selection.ranges.push(CellRange::new(CellCoord::new(6, 4), CellCoord::new(3, 2)));
+        selection.selected_rows.extend([0, 1, 5, 9]);
+        selection.sparse_cells.extend([CellCoord::new(1, 1), CellCoord::new(3, 0), CellCoord::new(6, 7)]);
+        for columns in [0, 1, 3, 8] {
+            let mut all = Vec::new();
+            for row in 0..=9 {
+                for col in 0..8 {
+                    let cell = CellCoord::new(row, col);
+                    if (col < columns && selection.selected_rows.contains(&row))
+                        || selection.sparse_cells.contains(&cell)
+                        || selection.ranges.iter().any(|r| r.contains(cell))
+                    {
+                        all.push(cell);
+                    }
+                }
+            }
+            assert_eq!(selection.all_selected_cells(columns), all);
+            for limit in 0..=all.len() + 1 {
+                let (total, sample) = selection.sample_cells(columns, limit);
+                assert_eq!(total, all.len());
+                assert_eq!(sample, all[..limit.min(total)]);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_selection_counts_large_spans_without_expanding_rows() {
+        let mut selection = GridSelection::default();
+        selection.select_all(5000, 100_000);
+        selection.toggle_cell(CellCoord::new(4999, 4));
+        selection.toggle_row(5000);
+        let (total, sample) = selection.sample_cells(100_000, 2);
+        assert_eq!(total, 500_100_000);
+        assert_eq!(sample, [CellCoord::new(0, 0), CellCoord::new(0, 1)]);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run inside an isolated Xvfb display. Reject an empty application window.
 set -euo pipefail
-export HOME="${RUNNER_TEMP:-/tmp}/kosh-window-$$"
+source "$(dirname "$0")/linux_window_process.sh"
+export HOME
+HOME="$(mktemp -d "${RUNNER_TEMP:-/tmp}/kosh-window-XXXXXXXX")"
 export XDG_CONFIG_HOME="$HOME/config"
 export XDG_CACHE_HOME="$HOME/cache"
 export XDG_DATA_HOME="$HOME/data"
@@ -10,9 +12,8 @@ export RUST_LOG=warn,gpui::platform::linux::x11=info
 export APPIMAGE_EXTRACT_AND_RUN=1
 mkdir -p "$XDG_CONFIG_HOME/kosh"
 printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.json"
-"$1" > "$HOME/launch.log" 2>&1 &
-pid=$!
-trap 'kill "$pid" 2>/dev/null || true; cat "$HOME/launch.log"' EXIT
+start_window "$HOME/launch.log" "$1"
+trap 'stop_window; tail -c 8192 "$HOME/launch.log"; rm -rf "$HOME"' EXIT
 for _ in {1..30}; do
     kill -0 "$pid"
     window="$(xdotool search --onlyvisible --name '^Kosh$' 2>/dev/null | head -1 || true)"

@@ -926,8 +926,9 @@ impl KoshWorkspace {
             .trim()
             .to_ascii_lowercase();
         let filtered_crashes: Vec<_> = crashes
-            .into_iter()
-            .filter(|rep| {
+            .iter()
+            .enumerate()
+            .filter(|(_, rep)| {
                 tools_q.is_empty()
                     || ui_components::command_palette::fuzzy_matches(&tools_q, &rep.message)
                     || ui_components::command_palette::fuzzy_matches(&tools_q, &rep.panic_location)
@@ -981,7 +982,8 @@ impl KoshWorkspace {
                                 Button::new("diag-copy-rep")
                                     .outline()
                                     .with_size(btn_sz)
-                                    .label("Copy Bundle")
+                                    .label("Copy diagnostics")
+                                    .tooltip("Includes recent events and memory totals. Review before sharing.")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let rep = this
                                             .diagnostics
@@ -989,7 +991,7 @@ impl KoshWorkspace {
                                         let md = format_crash_report_markdown(&rep);
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(md));
                                         this.status_notice =
-                                            "Copied sanitized diagnostic bundle to clipboard."
+                                            "Copied diagnostics and recent events. Review before sharing."
                                                 .to_string();
                                         cx.notify();
                                     })),
@@ -998,14 +1000,12 @@ impl KoshWorkspace {
                                 Button::new("diag-gh-issue")
                                     .primary()
                                     .with_size(btn_sz)
-                                    .label("Report Bug")
+                                    .label("GitHub draft")
+                                    .tooltip("Opens a draft with only the app version and platform")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let rep = this
-                                            .diagnostics
-                                            .export_current_diagnostics_report("Bug / Error Report");
-                                        open_url_in_os(&build_github_issue_url(&rep));
+                                        open_url_in_os(&build_github_issue_url());
                                         this.status_notice =
-                                            "Opened pre-filled GitHub issue on koshdb/kosh."
+                                            "Opened GitHub draft. Diagnostics stayed local."
                                                 .to_string();
                                         cx.notify();
                                     })),
@@ -1033,10 +1033,11 @@ impl KoshWorkspace {
                         .text_xs()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.danger)
-                        .child(format!("SAVED CRASH REPORTS ({crash_cnt})")),
+                        .child(format!("Recent reports · showing {} of {crash_cnt}", crash_cnt.min(6))),
                 )
-                .children(filtered_crashes.into_iter().take(6).enumerate().map(|(ix, rep)| {
-                    let rep_open = rep.clone();
+                .children(filtered_crashes.into_iter().take(6).map(|(ix, rep)| {
+                    let (message, location) = (rep.message.clone(), rep.panic_location.clone());
+                    let timestamp = rep.timestamp_utc.clone();
                     h_flex()
                         .id(("diag-crash-row", ix))
                         .px_2()
@@ -1056,14 +1057,14 @@ impl KoshWorkspace {
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(theme.danger)
                                         .truncate()
-                                        .child(rep.message),
+                                        .child(message),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(theme.text_muted)
                                         .truncate()
-                                        .child(format!("{} · {}", rep.timestamp_utc, rep.panic_location)),
+                                        .child(format!("{timestamp} · {location}")),
                                 ),
                         )
                         .child(
@@ -1072,8 +1073,15 @@ impl KoshWorkspace {
                                 .with_size(btn_sz)
                                 .label("Inspect")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.crash_report_modal = Some(rep_open.clone());
-                                    this.focus_handle.focus(window);
+                                    let reports = this.diagnostics.list_crash_reports();
+                                    if let Some(report) = reports.get(ix).and_then(|r| r.open())
+                                    {
+                                        this.capture_previous_focus(window, cx);
+                                        this.crash_report_modal = Some(report);
+                                        this.focus_handle.focus(window);
+                                    } else {
+                                        this.status_notice = "Report unavailable. Check the diagnostics folder.".into();
+                                    }
                                     cx.notify();
                                 })),
                         )

@@ -31,6 +31,7 @@ semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+sqlparser.workspace = true
 tar.workspace = true
 tempfile = "3"
 tokio.workspace = true
@@ -46,8 +47,18 @@ ui-components.workspace = true
 ui-assets.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 objc = "0.2.7"
 raw-window-handle = "0.6.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[build-dependencies]
+anyhow.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3"
