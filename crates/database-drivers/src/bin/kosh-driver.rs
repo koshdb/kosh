@@ -21,6 +21,13 @@ impl Driver {
 
 #[async_trait]
 impl ExternalDriver for Driver {
+    fn active_database(&self) -> Option<String> {
+        self.session.get()?.active_database()
+    }
+    fn capabilities(&self) -> &'static [&'static str] {
+        &["set_active_database", "filtered_page"]
+    }
+
     async fn connect(&self, profile: ConnectionProfile) -> Result<()> {
         anyhow::ensure!(self.session.get().is_none(), "Already connected");
         #[cfg(feature = "driver-sqlite")]

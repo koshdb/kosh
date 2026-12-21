@@ -73,3 +73,18 @@ async fn read_only_queries_reject_mutating_ctes_and_multiple_statements() -> any
     std::fs::remove_file(file)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn catalog_reports_all_primary_key_columns_but_not_unique_values() -> anyhow::Result<()> {
+    let profile = ConnectionProfile::new("keys", EngineKind::DuckDb);
+    let session = DuckDbSession::connect(&profile).await?;
+    session.execute(
+        "CREATE TABLE items (tenant INT, id INT, sku VARCHAR UNIQUE, PRIMARY KEY(tenant, id))",
+        1,
+    ).await?;
+    let snapshot = session.introspect_catalog().await?;
+    let (_, table) = snapshot.all_tables().into_iter().find(|(_, t)| t.name == "items").unwrap();
+    let keys: Vec<_> = table.columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.as_str()).collect();
+    assert_eq!(keys, ["tenant", "id"]);
+    session.close().await
+}

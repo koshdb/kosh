@@ -62,6 +62,7 @@ pub struct ExternalProcessSession {
     next_id: AtomicU64,
     engine: EngineKind,
     database: parking_lot::RwLock<String>,
+    capabilities: std::sync::OnceLock<Vec<String>>,
 }
 
 impl RpcIo {
@@ -129,6 +130,7 @@ impl ExternalProcessSession {
             next_id: AtomicU64::new(1),
             engine: profile.engine.clone(),
             database: parking_lot::RwLock::new(profile.database.clone()),
+            capabilities: std::sync::OnceLock::new(),
         };
 
         tokio::time::timeout(
@@ -148,13 +150,18 @@ impl ExternalProcessSession {
         self.exchange(&mut transport, request).await
     }
 
+    fn supports(&self, method: &str) -> bool {
+        !matches!(self.engine, EngineKind::External(_))
+            || self.capabilities.get().is_some_and(|names| names.iter().any(|name| name == method))
+    }
+
     async fn exchange(&self, transport: &mut Transport, request: DriverRpcRequest) -> Result<DriverRpcResult> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let io = match transport {
             Transport::Dedicated(io) => io,
             Transport::Local(slot) => {
                 let reply = local::exchange(slot, request, self.timeout).await?;
-                return Self::payload(reply);
+                return self.payload(reply);
             }
         };
         // Cancellation can drop a future between a write and its reply. Never
@@ -189,10 +196,17 @@ impl ExternalProcessSession {
             }
         };
         io.awaiting_reply = false;
-        Self::payload(resp)
+        self.payload(resp)
     }
 
-    fn payload(resp: RpcResponse) -> Result<DriverRpcResult> {
+    // Called with the transport locked so result order and context order agree.
+    fn payload(&self, resp: RpcResponse) -> Result<DriverRpcResult> {
+        if let Some(effective) = resp.active_database {
+            *self.database.write() = effective;
+        }
+        if let Some(capabilities) = resp.capabilities {
+            let _ = self.capabilities.set(capabilities);
+        }
         if !resp.ok {
             bail!(
                 resp.error
@@ -229,6 +243,14 @@ impl DatabaseSession for ExternalProcessSession {
         }
     }
 
+    fn terminated(&self) -> bool {
+        let Ok(mut transport) = self.io.try_lock() else { return false };
+        match &mut *transport {
+            Transport::Local(lease) => lease.as_ref().is_none_or(|lease| lease.closed()),
+            Transport::Dedicated(io) => io.awaiting_reply || matches!(io.child.try_wait(), Ok(Some(_))),
+        }
+    }
+
     fn driver_pid(&self) -> Option<u32> {
         Some(self.pid)
     }
@@ -242,11 +264,11 @@ impl DatabaseSession for ExternalProcessSession {
     }
 
     async fn set_active_database(&self, database: &str) -> Result<()> {
-        self.call(DriverRpcRequest::SetActiveDatabase {
+        anyhow::ensure!(self.supports("set_active_database"), "This driver does not advertise database switching");
+        let mut transport = self.io.lock().await;
+        self.exchange(&mut transport, DriverRpcRequest::SetActiveDatabase {
             database: database.into(),
-        })
-        .await?;
-        *self.database.write() = database.into();
+        }).await?;
         Ok(())
     }
 
@@ -261,6 +283,7 @@ impl DatabaseSession for ExternalProcessSession {
         let Some(filter) = where_clause.filter(|s| !s.trim().is_empty()) else {
             return self.fetch_table_page(schema, table, offset, limit).await;
         };
+        anyhow::ensure!(self.supports("filtered_page"), "This driver does not advertise filtered pages");
         match self
             .call(DriverRpcRequest::FetchFilteredPage {
                 schema: schema.map(str::to_owned),

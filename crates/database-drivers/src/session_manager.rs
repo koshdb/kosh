@@ -95,6 +95,11 @@ pub trait DatabaseSession: Send + Sync {
     }
 
 
+    /// A permanent local transport failure. Never ping the server here.
+    fn terminated(&self) -> bool {
+        false
+    }
+
     /// Only out-of-process sessions add a separate working set to the desktop.
     fn driver_pid(&self) -> Option<u32> {
         None
@@ -308,12 +313,17 @@ impl ConnectionManager {
     }
 
     pub fn get_session(&self, id: Uuid) -> Option<Arc<dyn DatabaseSession>> {
-        let sessions = self.sessions.read();
-        let entry = sessions.get(&id)?;
+        let entry = self.sessions.read().get(&id)?.clone();
         if entry.cancelled.is_cancelled() {
             return None;
         }
-        Some(entry.session.get()?.handle.clone())
+        let handle = &entry.session.get()?.handle;
+        if handle.terminated() {
+            entry.cancelled.cancel();
+            self.discard_reservation(id, &entry);
+            return None;
+        }
+        Some(handle.clone())
     }
 
     /// Reserved profiles and effective cap at the most constrained configured
@@ -329,7 +339,8 @@ impl ConnectionManager {
     fn reserve(&self, id: Uuid) -> SessionSlot {
         let mut sessions = self.sessions.write();
         let entry = sessions.entry(id).or_default();
-        if entry.cancelled.is_cancelled() {
+        if entry.cancelled.is_cancelled() || entry.session.get().is_some_and(|s| s.handle.terminated()) {
+            entry.cancelled.cancel();
             *entry = SessionSlot::default();
         }
         entry.clone()

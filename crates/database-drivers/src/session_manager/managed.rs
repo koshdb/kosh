@@ -70,6 +70,10 @@ impl DatabaseSession for Handle {
         &self.engine
     }
 
+    fn terminated(&self) -> bool {
+        self.driver().is_ok_and(|driver| driver.terminated())
+    }
+
     fn driver_pid(&self) -> Option<u32> {
         self.driver().ok()?.driver_pid()
     }

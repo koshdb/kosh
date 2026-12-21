@@ -156,6 +156,8 @@ async fn cancelled_sqlite_query_and_failed_open_leave_peers_usable() -> anyhow::
         result = probe => result?,
         result = slow => panic!("Long query stopped too early: {result:?}"),
     }
+    assert!(running.terminated());
+    assert!(!peer.terminated());
     assert!(running.ping().await.is_err());
     peer.ping().await?;
     let next = pool.connect(&other, &package).await?;
@@ -189,7 +191,9 @@ async fn worker_exit_fails_closed_until_explicit_reconnect() -> anyhow::Result<(
     );
     assert!(first.ping().await.is_err());
     assert!(second.ping().await.is_err());
+    assert!(first.terminated() && second.terminated());
     let replacement = pool.connect(&profile, &package).await?;
+    assert!(!replacement.terminated());
     assert_ne!(replacement.driver_pid(), Some(pid));
     replacement.ping().await?;
     assert!(second.ping().await.is_err());
@@ -222,5 +226,19 @@ async fn shared_worker_blocks_global_changes_and_read_only_writes() -> anyhow::R
     writer.execute("CREATE TEMP TABLE x(n)", 1).await?;
     reader.close().await?;
     writer.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_dedicated_pipe_cannot_accept_another_statement() -> anyhow::Result<()> {
+    let profile = ConnectionProfile::new("dedicated", EngineKind::Sqlite);
+    let session = ExternalProcessSession::connect(&profile, &sqlite_package()).await?;
+    assert!(!session.terminated());
+    let slow = session.execute(
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<1000000000) SELECT sum(n) FROM t", 1);
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), slow).await.is_err());
+    assert!(session.terminated());
+    let error = session.execute("SELECT 1", 1).await.unwrap_err();
+    assert!(error.to_string().contains("interrupted"));
     Ok(())
 }

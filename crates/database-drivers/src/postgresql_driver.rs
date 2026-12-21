@@ -1132,18 +1132,18 @@ impl PostgresSession {
                 let Some(item) = next_res else {
                     break;
                 };
+                // A late server error must reach the caller even when the
+                // preview is full. Drain remaining rows without decoding them.
                 let row = item?;
-                if grid.row_count >= max_rows {
+                if budget.full() || grid.row_count >= max_rows {
                     has_more = true;
-                    break;
+                    continue;
                 }
                 let mut vals = Vec::with_capacity(columns.len());
                 for i in 0..columns.len() {
                     vals.push(decode_pg_value(&row, i));
                 }
-                if !budget.push(&mut grid, vals) {
-                    break;
-                }
+                budget.push(&mut grid, vals);
             }
 
             return Ok(QueryResult {

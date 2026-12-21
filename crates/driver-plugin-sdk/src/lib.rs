@@ -82,12 +82,24 @@ pub struct RpcResponse {
     pub ok: bool,
     pub result: Option<DriverRpcResult>,
     pub error: Option<String>,
+    /// Effective context after this call. Missing on older drivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_database: Option<String>,
+    /// Optional RPCs supported by this process. Advertised only at login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 /// Trait implemented by community-authored database drivers compiled with `driver-plugin-sdk`.
 #[async_trait]
 pub trait ExternalDriver: Send + Sync {
     async fn connect(&self, profile: ConnectionProfile) -> Result<()>;
+    fn active_database(&self) -> Option<String> {
+        None
+    }
+    fn capabilities(&self) -> &'static [&'static str] {
+        &[]
+    }
     async fn ping(&self) -> Result<()>;
     async fn activity(&self) -> database_domain::SessionActivity {
         database_domain::SessionActivity::Ready
@@ -186,6 +198,8 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
             Err(err) => {
                 let resp = RpcResponse {
                     id: 0,
+                    active_database: None,
+                    capabilities: None,
                     ok: false,
                     result: None,
                     error: Some(format!("Invalid RPC envelope: {err}")),
@@ -212,16 +226,21 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
 
 /// Dispatch one complete request and bound its reply before touching the pipe.
 pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) -> Result<Vec<u8>> {
+    let login = matches!(envelope.request, DriverRpcRequest::Connect { .. });
     let outcome = dispatch(driver, envelope.request).await;
     let resp = match outcome {
         Ok(payload) => RpcResponse {
             id: envelope.id,
             ok: true,
+            active_database: driver.active_database(),
+            capabilities: login.then(|| driver.capabilities().iter().map(|s| s.to_string()).collect()),
             result: Some(payload),
             error: None,
         },
         Err(err) => RpcResponse {
             id: envelope.id,
+            active_database: driver.active_database(),
+            capabilities: None,
             ok: false,
             result: None,
             error: Some(format!("{err:#}")),
@@ -230,6 +249,8 @@ pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) 
 
     let encoded = encode_frame(&resp).or_else(|_| encode_frame(&RpcResponse {
         id: resp.id, ok: false, result: None,
+        active_database: resp.active_database.clone(),
+        capabilities: None,
         error: Some("Cannot encode result within 16 MiB. Select fewer rows or columns. Check transaction state before retrying.".into()),
     }))?;
     drop(resp);
@@ -312,6 +333,12 @@ mod tests {
 
     #[async_trait]
     impl ExternalDriver for TestDriver {
+        fn active_database(&self) -> Option<String> {
+            Some("inventory".into())
+        }
+        fn capabilities(&self) -> &'static [&'static str] {
+            &["filtered_page"]
+        }
         async fn connect(&self, _profile: ConnectionProfile) -> Result<()> {
             Ok(())
         }
@@ -339,6 +366,30 @@ mod tests {
         ) -> Result<QueryResult> {
             self.execute_query(table, 10).await
         }
+    }
+
+    #[tokio::test]
+    async fn optional_metadata_preserves_old_frames_and_reports_context_on_failure() -> Result<()> {
+        let old: RpcResponse = serde_json::from_str(r#"{"id":1,"ok":false,"error":"denied"}"#)?;
+        assert!(old.active_database.is_none() && old.capabilities.is_none());
+        let login = RpcEnvelope {
+            id: 2,
+            request: DriverRpcRequest::Connect {
+                profile: Box::new(ConnectionProfile::new("test", EngineKind::External("fixture".into()))),
+            },
+        };
+        let connected: RpcResponse = serde_json::from_slice(&encode_reply(&TestDriver, login).await?)?;
+        assert!(connected.ok);
+        assert_eq!(connected.capabilities.unwrap(), ["filtered_page"]);
+        let switch = RpcEnvelope {
+            id: 3,
+            request: DriverRpcRequest::SetActiveDatabase { database: "missing".into() },
+        };
+        let failed: RpcResponse = serde_json::from_slice(&encode_reply(&TestDriver, switch).await?)?;
+        assert!(!failed.ok);
+        assert_eq!(failed.active_database.as_deref(), Some("inventory"));
+        assert!(failed.capabilities.is_none());
+        Ok(())
     }
 
     #[tokio::test]

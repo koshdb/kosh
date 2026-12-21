@@ -105,10 +105,16 @@ impl DatabaseSession for DuckDbSession {
 
             let mut cols_by_table: BTreeMap<(String, String), Vec<ColumnInfo>> = BTreeMap::new();
             if let Ok(mut cstmt) = guard.prepare(
-                "SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default
-                 FROM information_schema.columns
-                 WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
-                 ORDER BY table_schema, table_name, ordinal_position",
+                "SELECT c.table_schema, c.table_name, c.column_name, c.data_type, c.is_nullable, c.column_default,
+                        k.column_name IS NOT NULL
+                 FROM information_schema.columns c
+                 LEFT JOIN (
+                    SELECT database_name, schema_name, table_name, unnest(constraint_column_names) AS column_name
+                    FROM duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY'
+                 ) k ON k.database_name = c.table_catalog AND k.schema_name = c.table_schema
+                    AND k.table_name = c.table_name AND k.column_name = c.column_name
+                 WHERE c.table_schema NOT IN ('information_schema', 'pg_catalog')
+                 ORDER BY c.table_schema, c.table_name, c.ordinal_position",
             ) && let Ok(citer) = cstmt.query_map([], |cr| {
                 Ok((
                     cr.get::<_, String>(0)?,
@@ -118,7 +124,7 @@ impl DatabaseSession for DuckDbSession {
                         data_type: cr.get(3)?,
                         nullable: cr.get::<_, String>(4)? == "YES",
                         default_value: cr.get(5).ok(),
-                        is_primary_key: false,
+                        is_primary_key: cr.get(6)?,
                         is_unique: false,
                         auto_increment: false,
                         comment: None,

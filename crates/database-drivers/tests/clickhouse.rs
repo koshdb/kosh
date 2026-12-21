@@ -42,11 +42,13 @@ async fn clickhouse_reads_complete_chunks_and_limits_preview_bytes() -> anyhow::
         .await?;
     assert_eq!(small.grid.row_count, 3);
     assert!(!small.has_more);
-    let error = session
+    let preview = session
         .execute("SELECT repeat('x', 16384) FROM numbers(257)", 257)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("4 MiB"), "{error:#}");
+        .await?;
+    assert!((1..257).contains(&preview.grid.row_count));
+    assert!(!preview.has_more);
+    assert_eq!(preview.warnings, [database_domain::PREVIEW_NOTICE]);
+    assert!(preview.grid.approx_mem_bytes() <= database_domain::PREVIEW_BYTES);
     session.ping().await?;
     session.close().await
 }

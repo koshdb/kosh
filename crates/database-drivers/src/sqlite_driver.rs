@@ -278,6 +278,19 @@ impl DatabaseSession for SqliteSession {
                 }
             }
 
+            // SQLite resolves table identifiers case-insensitively (ASCII),
+            // but foreign_key_list returns the spelling used by REFERENCES.
+            let names: std::collections::HashMap<_, _> = tables.iter()
+                .map(|table| (table.name.to_ascii_lowercase(), table.name.clone()))
+                .collect();
+            for table in tables.iter_mut().chain(&mut views) {
+                for fk in &mut table.foreign_keys {
+                    if let Some(name) = names.get(&fk.ref_table.to_ascii_lowercase()) {
+                        fk.ref_table.clone_from(name);
+                    }
+                }
+            }
+
             let mut sequences = Vec::new();
             if let Ok(mut seq_stmt) = guard.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name")
                 && let Ok(seq_iter) = seq_stmt.query_map([], |r| {
