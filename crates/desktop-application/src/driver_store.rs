@@ -60,7 +60,7 @@ impl Package {
         verify_file(path, self.bytes, &self.sha256)
     }
 
-    async fn download(&self, path: &Path) -> Result<()> {
+    async fn download(&self, path: &Path, repair: bool) -> Result<()> {
         ensure!(
             self.bytes > 0 && self.bytes <= MAX_PACKAGE_BYTES,
             "Unsupported driver size"
@@ -84,6 +84,7 @@ impl Package {
             .error_for_status()?;
         self.install_stream(
             path,
+            repair,
             response.bytes_stream().map(|item| item.map_err(Into::into)),
         )
         .await
@@ -92,6 +93,7 @@ impl Package {
     async fn install_stream<B: AsRef<[u8]>>(
         &self,
         path: &Path,
+        repair: bool,
         stream: impl futures::Stream<Item = Result<B>>,
     ) -> Result<()> {
         let dir = path.parent().context("Missing driver directory")?;
@@ -117,6 +119,14 @@ impl Package {
             tmp.as_file()
                 .set_permissions(fs::Permissions::from_mode(0o700))?;
         }
+        if repair {
+            ensure!(
+                path.symlink_metadata()?.is_file(),
+                "Only regular driver files can be repaired"
+            );
+            tmp.persist(path).map_err(|err| err.error)?;
+            return Ok(());
+        }
         match tmp.persist_noclobber(path) {
             Ok(_) => Ok(()),
             Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -125,6 +135,18 @@ impl Package {
             }
             Err(err) => Err(err.error.into()),
         }
+    }
+
+    // Called only after explicit confirmation. Keep the previous file in
+    // place until a complete, verified replacement is ready on the same volume.
+    pub async fn repair(&self, root: &Path) -> Result<()> {
+        let _guard = self.installing.lock().await;
+        let path = self.path(root);
+        ensure!(
+            path.symlink_metadata()?.is_file(),
+            "Only regular driver files can be repaired"
+        );
+        self.download(&path, true).await
     }
 
     pub async fn prepare(
@@ -140,7 +162,7 @@ impl Package {
             // A different profile may have installed the file while we waited.
             // Recheck its digest even when this process performed the install.
             if !path.try_exists()? {
-                self.download(&path).await?;
+                self.download(&path, false).await?;
             } else {
                 self.verify(&path)?;
             }
@@ -237,23 +259,36 @@ mod tests {
         let path = pkg.path(dir.path());
         let empty = || fs::read_dir(path.parent().unwrap()).unwrap().count() == 0;
         let pending = stream::iter([Ok("go")]).chain(stream::pending());
-        assert!(pkg.install_stream(&path, pending).now_or_never().is_none());
+        assert!(
+            pkg.install_stream(&path, false, pending)
+                .now_or_never()
+                .is_none()
+        );
         assert!(empty());
         for case in ["go", "good!", "fake"] {
             assert!(
-                pkg.install_stream(&path, stream::iter([Ok(case)]))
+                pkg.install_stream(&path, false, stream::iter([Ok(case)]))
                     .await
                     .is_err()
             );
             assert!(empty());
         }
-        let install = || pkg.install_stream(&path, stream::iter([Ok("go"), Ok("od")]));
+        let install = || pkg.install_stream(&path, false, stream::iter([Ok("go"), Ok("od")]));
         install().await?;
         install().await?;
         assert_eq!(fs::read(&path)?, b"good");
         fs::write(&path, b"other")?;
         assert!(install().await.is_err());
         assert_eq!(fs::read(&path)?, b"other");
+        assert!(
+            pkg.install_stream(&path, true, stream::iter([Ok("fake")]))
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(&path)?, b"other");
+        pkg.install_stream(&path, true, stream::iter([Ok("good")]))
+            .await?;
+        assert_eq!(fs::read(&path)?, b"good");
         assert_eq!(fs::read_dir(path.parent().unwrap())?.count(), 1);
         Ok(())
     }
@@ -316,7 +351,7 @@ mod tests {
                         Err(e) => Some(Err(e.into())),
                     }
                 });
-                pkg.install_stream(&pkg.path(root), futures::stream::iter(chunks))
+                pkg.install_stream(&pkg.path(root), false, futures::stream::iter(chunks))
                     .await?;
             }
             let driver = pkg.prepare(root, &engine, false).await?;

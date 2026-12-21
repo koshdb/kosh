@@ -882,13 +882,13 @@ fn find_extracted_binary(dir: &Path, bin_name: &str) -> Option<PathBuf> {
 const SWAP_BINARY: &str = r#"
 set -eu
 while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-work=$(mktemp -d "$3.update.XXXXXXXX")
-trap 'rm -f "$work/kosh"; rmdir "$work" 2>/dev/null || true' EXIT
-cp "$2" "$work/kosh"
-chmod 755 "$work/kosh"
-mv -f "$work/kosh" "$3"
-rmdir "$work"
-trap - EXIT
+if work=$(mktemp -d "$3.update.XXXXXXXX"); then
+    if ! (cp "$2" "$work/kosh" && chmod 755 "$work/kosh" && mv -f "$work/kosh" "$3"); then
+        echo "Update failed. Restarting the installed version." >&2
+        rm -f "$work/kosh" || true
+    fi
+    rmdir "$work" 2>/dev/null || true
+fi
 exec "$3"
 "#;
 
@@ -1391,14 +1391,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let current = dir.path().join("Kosh $HOME 'test'");
         let new = dir.path().join("staged $USER");
-        fs::write(&current, "previous").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let original = "#!/bin/sh\nprintf previous\n";
+        fs::write(&current, original).unwrap();
+        fs::set_permissions(&current, fs::Permissions::from_mode(0o700)).unwrap();
         let mut missing = swap_command(SWAP_BINARY, i32::MAX as u32, &new, &current);
         assert!(missing.is_err());
         fs::write(&new, "#!/bin/sh\nexit 0\n").unwrap();
         missing = swap_command(SWAP_BINARY, i32::MAX as u32, &new, &current);
         fs::remove_file(&new).unwrap();
-        assert!(!missing.unwrap().output().unwrap().status.success());
-        assert_eq!(fs::read_to_string(&current).unwrap(), "previous");
+        let restarted = missing.unwrap().output().unwrap();
+        assert!(restarted.status.success());
+        assert_eq!(restarted.stdout, b"previous");
+        assert_eq!(fs::read_to_string(&current).unwrap(), original);
         fs::write(&new, "#!/bin/sh\nexit 0\n").unwrap();
         assert!(
             swap_command(SWAP_BINARY, i32::MAX as u32, &new, &current)

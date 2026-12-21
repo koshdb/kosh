@@ -19,6 +19,7 @@ pub(crate) enum Page {
     Sources,
     Diagram,
     Install(Uuid, bool),
+    Repair(&'static EngineKind),
 }
 
 #[derive(Clone)]
@@ -86,7 +87,7 @@ impl KoshWorkspace {
                         "Included · New connection".into()
                     } else if let Some(pkg) = package(engine) {
                         if pkg.path(root).exists() {
-                            "Installed · New connection".into()
+                            "Verify · New connection".into()
                         } else {
                             format!("Install · {}", pkg.size_label())
                         }
@@ -167,6 +168,22 @@ impl KoshWorkspace {
                 }
             },
             Page::Diagram => Vec::new(),
+            Page::Repair(engine) => vec![
+                Row {
+                    title: "Cancel".into(),
+                    detail: "Keep the current file".into(),
+                    icon: IconName::KeyRound,
+                    action: Choice::Cancel,
+                },
+                Row {
+                    title: format!("Reinstall {}", engine.display_name()),
+                    detail: package(engine)
+                        .map(|pkg| pkg.size_label())
+                        .unwrap_or_default(),
+                    icon: engine_icon(engine),
+                    action: Choice::Driver(engine.clone()),
+                },
+            ],
             Page::Install(id, _) => {
                 let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
                     return;
@@ -347,25 +364,46 @@ impl KoshWorkspace {
             Choice::Driver(engine) => {
                 if let Page::Install(id, run) = page {
                     self.connect_with_consent(id, run, true, window, cx);
-                } else if let Some(pkg) =
-                    package(&engine).filter(|p| !p.path(self.extensions.config_dir()).exists())
-                {
+                } else if let Some(pkg) = package(&engine) {
                     let root = self.extensions.config_dir().to_owned();
                     let manager = self.manager.clone();
                     let name = engine.display_name().to_owned();
-                    self.status_notice = format!("Downloading {name}…");
+                    let repair = matches!(page, Page::Repair(_));
+                    let verify = !repair && pkg.path(&root).exists();
+                    let action = if verify { "Verifying" } else { "Downloading" };
+                    self.status_notice = format!("{action} {name}…");
                     cx.spawn_in(window, async move |this, cx| {
+                        let selected = engine.clone();
                         let result = run_on_tokio(manager.runtime(), async move {
-                            pkg.prepare(&root, &engine, true).await
+                            if repair {
+                                pkg.repair(&root).await?;
+                            }
+                            pkg.prepare(&root, &engine, !verify && !repair).await
                         })
                         .await;
                         let _ = this.update_in(cx, |this, window, cx| {
                             let (level, msg) = match result {
+                                Ok(_) if verify => {
+                                    if !this.has_modal_open() {
+                                        this.open_connection_modal_focused(window, cx);
+                                        if let Some(m) = this.connection_modal.as_mut() {
+                                            m.select_engine(selected, window, cx);
+                                        }
+                                    }
+                                    (ToastLevel::Success, format!("{name} verified"))
+                                }
                                 Ok(_) => (ToastLevel::Success, format!("{name} installed")),
-                                Err(e) => (
-                                    ToastLevel::Error,
-                                    format!("{name} installation failed · {e:#}"),
-                                ),
+                                Err(e) => {
+                                    if verify
+                                        && !this.has_modal_open()
+                                        && let Some(engine) = EngineKind::all_builtin()
+                                            .iter()
+                                            .find(|e| **e == selected)
+                                    {
+                                        this.open_sheet(Page::Repair(engine), window, cx);
+                                    }
+                                    (ToastLevel::Error, format!("{name} · {e:#}"))
+                                }
                             };
                             this.status_notice = msg.clone();
                             push_simple_toast("driver-install", level, "Drivers", msg, window, cx);
@@ -373,7 +411,7 @@ impl KoshWorkspace {
                         });
                     })
                     .detach();
-                } else if is_builtin(&engine) || package(&engine).is_some() {
+                } else if is_builtin(&engine) {
                     self.open_connection_modal_focused(window, cx);
                     if let Some(m) = self.connection_modal.as_mut() {
                         m.select_engine(engine, window, cx);
@@ -409,6 +447,12 @@ impl KoshWorkspace {
             .clone()
             .unwrap_or_else(|| database_domain::synthesize_table_ddl(&profile.engine, table));
         self.close_all_modals(window, cx);
+        // The diagram overrides the DDL for the current tab until its context changes.
+        self.last_synced_ddl_key = self
+            .tabs
+            .get(self.active_tab_idx)
+            .and_then(|tab| tab.table_context.clone())
+            .or_else(|| self.active_table_context.clone());
         self.ddl_editor
             .update(cx, |e, cx| e.set_value(ddl, window, cx));
         self.reveal_section(WorkspaceSection::Ddl, window, cx);
@@ -578,6 +622,10 @@ impl KoshWorkspace {
             Page::Diagram => (
                 "Schema diagram",
                 "Select a table or relationship below. Open a table card to inspect its DDL.",
+            ),
+            Page::Repair(_) => (
+                "Driver verification failed",
+                "Replace the local file with a verified download from the official GitHub release?",
             ),
             Page::Install(..) => (
                 "Install driver and connect?",

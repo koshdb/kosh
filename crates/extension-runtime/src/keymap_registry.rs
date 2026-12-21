@@ -595,6 +595,7 @@ fn preset_binding(preset: &str, desc: &ShortcutDescriptor) -> &'static str {
         ("VS Code", "search_panel_tabs") => "Mod+k",
         ("VS Code", "format_sql") => "Shift+Alt+f",
         ("VS Code", "duplicate_line") => "Shift+Alt+Down",
+        ("VS Code", "focus_panel_down") if !cfg!(target_os = "macos") => "Mod+Shift+Alt+Down",
         ("DataGrip", "search_everywhere") => "Mod+Shift+a",
         ("DataGrip", "quick_open") => "Mod+Shift+o",
         ("DataGrip", "open_connection_modal") => "Mod+Alt+n",
@@ -808,6 +809,14 @@ mod tests {
             assert_eq!(applied.display_for("run_all_query"), "F8");
             keys = applied;
         }
+    }
+
+    #[test]
+    fn duplicate_line_and_panel_navigation_are_distinct() {
+        let mut keys = KeymapConfig::default();
+        keys.apply_preset("VS Code");
+        assert!(keys.matches_action_with_ctrl("duplicate_line", "down", false, false, true, true));
+        assert!(!keys.matches_action_with_ctrl("focus_panel_down", "down", false, false, true, true));
     }
 
     #[test]

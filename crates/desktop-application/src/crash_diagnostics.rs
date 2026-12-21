@@ -460,6 +460,7 @@ pub fn build_github_issue_url() -> String {
 
 /// Scrubs database credentials, URIs with embedded passwords, bearer tokens, and auth keys.
 pub fn sanitize_diagnostic_text(input: &str) -> String {
+    let truncated = input.len() > 8192;
     let input = &input[..input.floor_char_boundary(input.len().min(8192))];
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
@@ -474,7 +475,11 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
         let candidate = &after_scheme[..token_end];
         let authority_end = candidate.find(['/', '?', '#']).unwrap_or(candidate.len());
         let authority = &candidate[..authority_end];
-        if let Some(at_pos) = authority.rfind('@') {
+        if truncated && token_end == after_scheme.len() && authority_end == token_end {
+            // A credential separator may lie beyond the output bound. Do not
+            // export any part of an unfinished authority.
+            out.push_str("***");
+        } else if let Some(at_pos) = authority.rfind('@') {
             let user_info = &authority[..at_pos];
             if let Some(colon_pos) = user_info.find(':') {
                 out.push_str(&user_info[..colon_pos + 1]);
@@ -668,6 +673,16 @@ mod tests {
         assert!(!cleaned.contains("=abc"));
         assert!(!cleaned.contains("xyz"));
         assert!(cleaned.contains("postgres://alice:***@db.example.com:5432/prod"));
+    }
+
+    #[test]
+    fn truncated_uri_never_exports_a_partial_password() {
+        for prefix in 8158..8180 {
+            let input = format!("{} postgres://u:password-value@host/db", "x".repeat(prefix));
+            let clean = sanitize_diagnostic_text(&input);
+            assert!(!clean.contains("u:p"));
+            assert!(!clean.contains("password-value"));
+        }
     }
 
     #[test]
