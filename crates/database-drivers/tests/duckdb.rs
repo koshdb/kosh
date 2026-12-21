@@ -78,13 +78,41 @@ async fn read_only_queries_reject_mutating_ctes_and_multiple_statements() -> any
 async fn catalog_reports_all_primary_key_columns_but_not_unique_values() -> anyhow::Result<()> {
     let profile = ConnectionProfile::new("keys", EngineKind::DuckDb);
     let session = DuckDbSession::connect(&profile).await?;
-    session.execute(
-        "CREATE TABLE items (tenant INT, id INT, sku VARCHAR UNIQUE, PRIMARY KEY(tenant, id))",
-        1,
-    ).await?;
+    session
+        .execute(
+            "CREATE TABLE items (tenant INT, id INT, sku VARCHAR UNIQUE, PRIMARY KEY(tenant, id))",
+            1,
+        )
+        .await?;
     let snapshot = session.introspect_catalog().await?;
-    let (_, table) = snapshot.all_tables().into_iter().find(|(_, t)| t.name == "items").unwrap();
-    let keys: Vec<_> = table.columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.as_str()).collect();
+    let (_, table) = snapshot
+        .all_tables()
+        .into_iter()
+        .find(|(_, t)| t.name == "items")
+        .unwrap();
+    let keys: Vec<_> = table
+        .columns
+        .iter()
+        .filter(|c| c.is_primary_key)
+        .map(|c| c.name.as_str())
+        .collect();
     assert_eq!(keys, ["tenant", "id"]);
     session.close().await
+}
+
+#[tokio::test]
+async fn escaped_quotes_keep_semicolons_inside_selected_text() -> anyhow::Result<()> {
+    let session =
+        DuckDbSession::connect(&ConnectionProfile::new("fixture", EngineKind::DuckDb)).await?;
+    for sql in [r"SELECT E'it\'s;ok'", r"SELECT e'it\'s;ok';"] {
+        let result = session.execute(sql, 2).await?;
+        assert_eq!(result.grid.get(0, 0).unwrap().display_full(), "it's;ok");
+    }
+    assert!(
+        session
+            .execute(r"SELECT E'it\'s;ok'; SELECT 2", 2)
+            .await
+            .is_err()
+    );
+    Ok(())
 }

@@ -34,6 +34,16 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
         let session = &sessions[0];
         assert!(sessions.iter().all(|s| Arc::ptr_eq(s, session)));
         let before = session.execute(id_query, 1).await?;
+        if profile.engine == EngineKind::PostgreSql {
+            session.execute("CREATE TEMP TABLE draft(n int)", 1).await?;
+            let edit = ["INSERT INTO draft VALUES (1)".to_string()];
+            assert!(!session.apply_grid_changes(None, &edit).await?.in_user_transaction);
+            session.execute("BEGIN", 1).await?;
+            assert!(sessions[1].apply_grid_changes(None, &edit).await?.in_user_transaction);
+            session.execute("ROLLBACK", 1).await?;
+            let result = session.execute("SELECT * FROM draft", 5).await?;
+            assert_eq!(result.grid.row_count, 1);
+        }
         for _ in 0..3 {
             manager.load_catalog(profile.clone(), None).await?;
         }

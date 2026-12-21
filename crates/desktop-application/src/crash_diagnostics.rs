@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}};
 use uuid::Uuid;
 
 const MAX_RECENT_EVENTS: usize = 64;
@@ -192,7 +192,8 @@ struct DiagnosticsInner {
 pub struct DiagnosticsStore {
     root_dir: PathBuf,
     crashes_dir: PathBuf,
-    reports: OnceLock<Vec<CrashSummary>>,
+    reports: Mutex<Arc<[CrashSummary]>>,
+    refresh_reports: AtomicBool,
     marker_path: PathBuf,
     marker_lock: Option<fs::File>,
     session_log_path: PathBuf,
@@ -243,7 +244,8 @@ impl DiagnosticsStore {
         let store = Arc::new(Self {
             root_dir,
             crashes_dir,
-            reports: OnceLock::new(),
+            reports: Mutex::default(),
+            refresh_reports: AtomicBool::new(true),
             marker_path,
             marker_lock,
             session_log_path,
@@ -350,9 +352,12 @@ impl DiagnosticsStore {
             .count()
     }
 
-    pub fn list_crash_reports(&self) -> &[CrashSummary] {
-        self.reports
-            .get_or_init(|| recent_reports(&self.crashes_dir))
+    pub fn list_crash_reports(&self) -> Arc<[CrashSummary]> {
+        let mut reports = self.reports.lock();
+        if self.refresh_reports.swap(false, Ordering::AcqRel) {
+            *reports = recent_reports(&self.crashes_dir).into();
+        }
+        reports.clone()
     }
 
     pub fn export_current_diagnostics_report(&self, title: &str) -> CrashReport {
@@ -498,6 +503,8 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
     for key in ["password=", "pwd=", "auth_token=", "token=", "secret="] {
         out = redact_key_value(&out, key);
     }
+    // Redaction may expand a short secret at the truncation boundary.
+    out.truncate(out.floor_char_boundary(out.len().min(8192)));
     out
 }
 
@@ -595,8 +602,11 @@ fn install_panic_hook(store: Arc<DiagnosticsStore>) {
                 "file_path".to_string(),
                 serde_json::Value::String(json_path.display().to_string()),
             );
-            if let Ok(raw) = serde_json::to_string_pretty(&rep_with_path) {
-                let _ = fs::write(&json_path, raw);
+            if let Ok(raw) = serde_json::to_string_pretty(&rep_with_path)
+                && fs::write(&json_path, raw).is_ok()
+            {
+                // The hook may run while rendering Diagnostics. Never take the cache lock here.
+                store.refresh_reports.store(true, Ordering::Release);
             }
         }
         let _ = fs::write(&log_path, format_crash_report_markdown(&report));
@@ -680,6 +690,7 @@ mod tests {
         for prefix in 8158..8180 {
             let input = format!("{} postgres://u:password-value@host/db", "x".repeat(prefix));
             let clean = sanitize_diagnostic_text(&input);
+            assert!(clean.len() <= 8192);
             assert!(!clean.contains("u:p"));
             assert!(!clean.contains("password-value"));
         }

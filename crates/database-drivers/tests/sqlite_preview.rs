@@ -68,11 +68,39 @@ async fn dense_json_does_not_need_a_value_tree() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn foreign_keys_use_the_canonical_table_name() -> anyhow::Result<()> {
-    let session = SqliteSession::connect(&ConnectionProfile::new("test", EngineKind::Sqlite)).await?;
-    session.execute("CREATE TABLE Users(id INTEGER PRIMARY KEY)", 1).await?;
-    session.execute("CREATE TABLE orders(owner INTEGER REFERENCES users(id))", 1).await?;
+    let session =
+        SqliteSession::connect(&ConnectionProfile::new("test", EngineKind::Sqlite)).await?;
+    session
+        .execute("CREATE TABLE Users(id INTEGER PRIMARY KEY)", 1)
+        .await?;
+    session
+        .execute("CREATE TABLE orders(owner INTEGER REFERENCES users(id))", 1)
+        .await?;
     let snapshot = session.introspect_catalog().await?;
-    let (_, table) = snapshot.all_tables().into_iter().find(|(_, t)| t.name == "orders").unwrap();
+    let (_, table) = snapshot
+        .all_tables()
+        .into_iter()
+        .find(|(_, t)| t.name == "orders")
+        .unwrap();
     assert_eq!(table.foreign_keys[0].ref_table, "Users");
     session.close().await
+}
+
+#[tokio::test]
+async fn interrupted_sessions_cannot_start_short_writes() -> anyhow::Result<()> {
+    let session =
+        SqliteSession::connect(&ConnectionProfile::new("test", EngineKind::Sqlite)).await?;
+    session.execute("CREATE TABLE items(n)", 1).await?;
+    session.interrupt();
+    let insert = "INSERT INTO items VALUES(1)";
+    for error in [
+        session.execute(insert, 1).await.err(),
+        session
+            .execute_batch_statements(&[insert.into()])
+            .await
+            .err(),
+    ] {
+        assert!(error.unwrap().to_string().contains("disconnected"));
+    }
+    Ok(())
 }

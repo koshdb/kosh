@@ -217,12 +217,13 @@ impl KoshWorkspace {
         if trimmed.is_empty() {
             return;
         }
-        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
-            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
-        {
-            p.database = trimmed.clone();
-        }
+        let selected_tab = self.tabs.get(self.active_tab_idx).map(|tab| tab.id);
         let Some(session) = self.manager.get_session(conn_id) else {
+            if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
+                && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+            {
+                p.database = trimmed.clone();
+            }
             self.status_notice = format!("Selected {trimmed} (connect to apply)");
             cx.notify();
             return;
@@ -241,9 +242,18 @@ impl KoshWorkspace {
             .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.manager.get_session(conn_id).is_some_and(|live| std::sync::Arc::ptr_eq(&session, &live)) {
+                    return;
+                }
                 match res {
                     Ok(()) => {
-                        if let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                        let target_db = session.active_database().filter(|db| !db.is_empty()).unwrap_or(target_db);
+                        if let Some(p) = this.profiles.iter_mut().find(|p| p.id == conn_id)
+                            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+                        {
+                            p.database = target_db.clone();
+                        }
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| Some(tab.id) == selected_tab)
                             && tab.connection_id == Some(conn_id)
                         {
                             tab.database_name = Some(target_db.clone());

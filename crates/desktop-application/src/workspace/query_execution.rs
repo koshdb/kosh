@@ -777,6 +777,11 @@ impl KoshWorkspace {
             let sess = session.clone();
             let sql_clone = sql.clone();
             let res = run_on_tokio(manager.runtime(), async move {
+                if sess.engine() == &EngineKind::SqlServer {
+                    // The SQL Server driver runs an entire script under one lock,
+                    // so a USE inside a script cannot race another tab.
+                    return sess.execute_in_database(tab_db.as_deref(), &sql_clone, max_rows).await;
+                }
                 if run_entire_script
                     && sess.engine().query_language() == database_domain::QueryLanguage::Sql
                 {
@@ -787,14 +792,19 @@ impl KoshWorkspace {
                             last_res = Some(sess.execute(&stmt, max_rows).await?);
                         }
                         if let Some(res) = last_res {
-                            return Ok(res);
+                            return Ok((res, None));
                         }
                     }
                 }
-                sess.execute(&sql_clone, max_rows).await
+                sess.execute(&sql_clone, max_rows).await.map(|r| (r, None))
             })
             .await;
-            let live_db = sess_hist_db.or_else(|| session.active_database());
+            let live_db = if engine == EngineKind::SqlServer {
+                res.as_ref().ok().and_then(|(_, database)| database.clone())
+                    .or_else(|| session.active_database()).or(sess_hist_db)
+            } else {
+                sess_hist_db.or_else(|| session.active_database())
+            };
 
             let _ = this.update_in(cx, |this, window, cx| {
                 this.loading_tabs.remove(&tab_id);
@@ -805,7 +815,7 @@ impl KoshWorkspace {
                 let now = chrono::Local::now().format("%H:%M:%S").to_string();
 
                 match res {
-                    Ok(mut query_result) => {
+                    Ok((mut query_result, _)) => {
                         finish_console_preview(&mut query_result);
                         if let Some(msg) = query_result.warnings.first() {
                             push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
@@ -822,6 +832,12 @@ impl KoshWorkspace {
                         let rows = query_result.grid.row_count;
                         let fks = this.fks_for_result(conn_id, &query_result);
                         let src_tbl = query_result.source_table.clone();
+                        if engine == EngineKind::SqlServer
+                            && let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
+                            && tab.result_generation == next_gen
+                        {
+                            tab.database_name = live_db.clone();
+                        }
                         let tab_db = this
                             .tabs
                             .iter()
@@ -839,7 +855,11 @@ impl KoshWorkspace {
                             if let Some(tab) = this.tabs.get_mut(tab_ix) {
                                 tab.last_error = None;
                                 tab.table_context = src_tbl.map(|st| (conn_id, st.schema, st.name));
-                                tab.origin = Some(ResultOrigin::new(conn_id, &session, false));
+                                let mut origin = ResultOrigin::new(conn_id, &session, false);
+                                if engine == EngineKind::SqlServer {
+                                    origin.database = live_db.clone();
+                                }
+                                tab.origin = Some(origin);
                                 if let Some(grid) = &tab.grid {
                                     grid.update(cx, |g, cx| {
                                         g.set_loading(None, cx);
@@ -1449,7 +1469,11 @@ impl KoshWorkspace {
                 cx,
             );
             new_tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
-            new_tab.database_name = schema.clone().or_else(|| session.active_database());
+            new_tab.database_name = if engine == EngineKind::SqlServer {
+                session.active_database()
+            } else {
+                schema.clone().or_else(|| session.active_database())
+            };
             self.tabs.push(new_tab);
             let new_ix = self.tabs.len() - 1;
             if !self.prefs.link_active_panels_only {
@@ -1661,7 +1685,7 @@ impl KoshWorkspace {
                             | EngineKind::ClickHouse
                     )
                 {
-                    let _ = sess.set_active_database(sc_name).await;
+                    sess.set_active_database(sc_name).await?;
                 }
                 sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), 0, page_size)
                     .await
@@ -1872,7 +1896,7 @@ impl KoshWorkspace {
                             | EngineKind::ClickHouse
                     )
                 {
-                    let _ = sess.set_active_database(sc_name).await;
+                    sess.set_active_database(sc_name).await?;
                 }
                 sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), next_offset, page_size)
                     .await
@@ -2011,14 +2035,15 @@ impl KoshWorkspace {
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
             let statements = commit.statements.clone();
+            let expected = origin.database.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                sess.execute_batch_statements(&statements).await
+                sess.apply_grid_changes(expected.as_deref(), &statements).await
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 grid.update(cx, |g, cx| g.finish_commit(res.is_ok(), cx));
                 this.table_cache.retain(|(id, _, _), _| *id != origin.profile);
                 match res {
-                    Ok(count) => {
+                    Ok(applied) => {
                         // Never rerun arbitrary editor text or a user filter after a write.
                         let refresh = origin.unfiltered_page
                             && this.tabs.get(this.active_tab_idx).is_some_and(|tab| {
@@ -2026,12 +2051,14 @@ impl KoshWorkspace {
                                     .is_some_and(|(id, _, _)| *id == origin.profile)
                             })
                             && this.manager.get_session(origin.profile).is_some_and(|s| origin.matches(&s));
-                        let detail = if refresh {
+                        let detail = if applied.in_user_transaction {
+                            "Changes are pending. Run COMMIT to save them or ROLLBACK to undo them."
+                        } else if refresh {
                             "Refreshing the table."
                         } else {
                             "Refresh the result to see current values."
                         };
-                        this.status_notice = format!("Applied {count} SQL statements. {detail}");
+                        this.status_notice = format!("Applied {} SQL statements. {detail}", applied.statements);
                         push_simple_toast(
                             "commit-ok", ToastLevel::Success, "Changes applied", detail, window, cx,
                         );
