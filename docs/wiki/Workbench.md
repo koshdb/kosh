@@ -46,7 +46,7 @@ For remote connections choose **Require** or **Verify Full**. Both require a tru
 
 Kosh stores complete connection URIs, remote file URLs, passwords and recognized secret options in `credentials.vault`. Connection names, hosts, database names, usernames and local paths can appear in `connections.json`. Protect the configuration directory and back up `connections.json`, `credentials.vault` and `vault.key` together. Anyone who can read the vault and key can recover credentials. If Kosh reports an unreadable profile store, check permissions or restore the matching files before restarting. A failed save leaves the edit form open and the existing session connected.
 
-The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
+The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. On macOS and Linux, verify the checksum and use `chmod u+x` on that file. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
 
 | Driver package | Engines |
 | --- | --- |
@@ -110,9 +110,9 @@ The check opens a fresh temporary profile and real window for each process mode,
 
 ## Linux rendering
 
-On supported 24-bit X11 displays, Kosh draws with the CPU by default to avoid loading large Vulkan drivers at startup. It uploads at most 4 MiB of pixels at a time and keeps a separate window-sized pixmap on the X server. Memory reported for Kosh and its drivers excludes the display server. Other X11 display formats require Vulkan.
+Kosh draws with the CPU by default on supported 24-bit X11 displays and little-endian Wayland systems. This avoids loading large Vulkan drivers at startup. Kosh paints strips of up to 4 MiB. X11 keeps a window-sized pixmap on the X server. Wayland uses up to two shared frame buffers and waits for the compositor to release each buffer before reusing it. The memory display measures Kosh and its drivers. It excludes the display server and may omit shared buffers.
 
-If scrolling is slow or text looks wrong, try `KOSH_RENDERER=vulkan kosh`. This may increase memory use. Omit the variable to restore the default. The setting applies only to X11. Native Wayland, macOS and Windows use their usual renderers.
+If scrolling is slow or text looks wrong, try `KOSH_RENDERER=vulkan kosh`. This may increase memory use. Omit the variable to restore the default. The setting applies to X11 and Wayland. macOS and Windows use their usual renderers.
 
 ## Update checks
 

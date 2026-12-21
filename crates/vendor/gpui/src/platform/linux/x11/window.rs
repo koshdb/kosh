@@ -1511,7 +1511,7 @@ impl PlatformWindow for X11Window {
         let inner = self.0.state.borrow();
         match &inner.renderer {
             Renderer::Vulkan(renderer) => renderer.sprite_atlas().clone(),
-            Renderer::Software(renderer) => renderer.atlas.clone(),
+            Renderer::Software(renderer) => renderer.raster.atlas.clone(),
         }
     }
 
