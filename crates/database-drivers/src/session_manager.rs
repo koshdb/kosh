@@ -13,6 +13,8 @@ use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResul
 use driver_plugin_sdk::DriverManifest;
 use tokio_util::sync::CancellationToken;
 
+mod managed;
+use managed::ManagedSession;
 mod server_limits;
 pub use server_limits::server_connection_limit;
 use server_limits::{Permit, ServerLimits};
@@ -213,11 +215,6 @@ pub async fn open_native_session(profile: &ConnectionProfile) -> Result<Arc<dyn 
 type CatalogRequest = OnceCell<Result<Arc<CatalogSnapshot>, String>>;
 type SessionSlot = Arc<SessionEntry>;
 
-struct ManagedSession {
-    inner: Arc<dyn DatabaseSession>,
-    permit: parking_lot::Mutex<Option<Permit>>,
-}
-
 #[derive(Default)]
 struct SessionEntry {
     session: OnceCell<ManagedSession>,
@@ -230,8 +227,7 @@ impl SessionEntry {
         // Wait for a racing initializer to publish or unwind. Never open a
         // session here, even when a queued catalog task still owns this slot.
         if let Ok(session) = self.session.get_or_try_init(|| async { Err(()) }).await {
-            session.inner.close().await?;
-            session.permit.lock().take();
+            session.handle.close().await?;
         }
         Ok(())
     }
@@ -312,7 +308,12 @@ impl ConnectionManager {
     }
 
     pub fn get_session(&self, id: Uuid) -> Option<Arc<dyn DatabaseSession>> {
-        self.sessions.read().get(&id)?.session.get().map(|s| s.inner.clone())
+        let sessions = self.sessions.read();
+        let entry = sessions.get(&id)?;
+        if entry.cancelled.is_cancelled() {
+            return None;
+        }
+        Some(entry.session.get()?.handle.clone())
     }
 
     /// Reserved profiles and effective cap at the most constrained configured
@@ -322,11 +323,16 @@ impl ConnectionManager {
     }
 
     pub fn is_connected(&self, id: Uuid) -> bool {
-        self.sessions.read().get(&id).is_some_and(|s| s.session.initialized())
+        self.get_session(id).is_some()
     }
 
     fn reserve(&self, id: Uuid) -> SessionSlot {
-        self.sessions.write().entry(id).or_default().clone()
+        let mut sessions = self.sessions.write();
+        let entry = sessions.entry(id).or_default();
+        if entry.cancelled.is_cancelled() {
+            *entry = SessionSlot::default();
+        }
+        entry.clone()
     }
 
     /// Reuse a profile until explicit disconnect. Profile edits must disconnect first.
@@ -334,7 +340,7 @@ impl ConnectionManager {
         let slot = self.reserve(profile.id);
         let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot)).await?;
         self.check_current(profile.id, &slot)?;
-        Ok(session.inner.clone())
+        Ok(session.handle.clone())
     }
 
     // Invalidate the reservation before releasing waiters on a failed login.
@@ -348,7 +354,7 @@ impl ConnectionManager {
                 let permit = self.server_limits.reserve(profile).await?;
                 self.check_current(profile.id, slot)?;
                 let inner = self.open_session(profile).await?;
-                Ok(ManagedSession { inner, permit: parking_lot::Mutex::new(permit) })
+                Ok(ManagedSession::new(inner, permit, slot.cancelled.clone()))
             } => result,
         };
         if result.is_err() {
@@ -365,7 +371,7 @@ impl ConnectionManager {
     }
 
     fn check_current(&self, id: Uuid, slot: &SessionSlot) -> Result<()> {
-        if !self.sessions.read().get(&id).is_some_and(|s| Arc::ptr_eq(s, slot)) {
+        if slot.cancelled.is_cancelled() || !self.sessions.read().get(&id).is_some_and(|s| Arc::ptr_eq(s, slot)) {
             bail!("Connection cancelled");
         }
         Ok(())
@@ -410,12 +416,12 @@ impl ConnectionManager {
             let catalog = tokio::select! {
                 biased;
                 _ = slot.cancelled.cancelled() => bail!("Connection cancelled"),
-                result = session.inner.introspect_catalog() => result,
+                result = session.handle.introspect_catalog() => result,
             };
             match catalog {
                 Ok(cat) => initial = Some(Arc::new(cat)),
                 Err(err) => {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), session.inner.close()).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), session.handle.close()).await;
                     self.discard_reservation(profile.id, slot);
                     return Err(err);
                 }
@@ -425,7 +431,7 @@ impl ConnectionManager {
         self.check_current(profile.id, slot)?;
         match initial {
             Some(cat) => Ok(cat),
-            None => session.inner.introspect_catalog().await.map(Arc::new),
+            None => session.handle.introspect_catalog().await.map(Arc::new),
         }
     }
 
@@ -485,7 +491,7 @@ impl ConnectionManager {
     /// Snapshot process IDs without pinging the database or waiting for a query.
     pub fn driver_pids(&self) -> Vec<u32> {
         let mut pids: Vec<_> = self.sessions.read().values()
-            .filter_map(|slot| slot.session.get()?.inner.driver_pid())
+            .filter_map(|slot| slot.session.get()?.handle.driver_pid())
             .collect();
         pids.sort_unstable();
         pids.dedup();
@@ -493,7 +499,7 @@ impl ConnectionManager {
     }
 
     pub fn active_connection_count(&self) -> usize {
-        self.sessions.read().values().filter(|s| s.session.initialized()).count()
+        self.sessions.read().values().filter(|s| s.session.initialized() && !s.cancelled.is_cancelled()).count()
     }
 
     pub async fn close_all(&self) {

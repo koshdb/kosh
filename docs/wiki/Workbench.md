@@ -12,10 +12,13 @@ The default desktop build includes the MySQL driver. MariaDB uses the same clien
 
 Select **Sessions** on the status bar, run **Manage connection sessions** in the command palette or press Cmd + Option + C on macOS and Ctrl + Alt + C elsewhere. Open profiles come first. Press R to refresh the snapshot without sending a database query. Use the arrow keys and Enter to edit a profile, connect or disconnect all its tabs. Disconnect asks for confirmation and keeps your SQL text.
 
+Commit or roll back pending edits before disconnecting. Cancelling the prompt keeps the session and transaction open. Confirming stops new work on that session and waits for the driver to close. Check the result of any in-flight writes before trying again. Running a query after disconnect opens a fresh session. Other profiles stay connected.
+
 | State | What it means |
 | --- | --- |
 | Offline | No session for this profile |
 | Connecting | A driver is preparing or logging in |
+| Disconnecting | The driver is finishing active work and releasing this profile’s slot |
 | Session open | A driver session exists. This does not check the server. |
 | Browsing | A connection is open for browsing |
 | Idle · Socket released | A new request reconnects on demand |

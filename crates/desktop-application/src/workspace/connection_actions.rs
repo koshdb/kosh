@@ -54,6 +54,12 @@ impl KoshWorkspace {
         &mut self, profile_id: Uuid, run_active_tab_after: bool, consent: bool,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        if self.closing_ids.contains(&profile_id) {
+            self.pending_operations.remove(&profile_id);
+            self.status_notice = "Disconnecting. Wait for the session to close, then try again.".into();
+            cx.notify();
+            return;
+        }
         if self.connecting_ids.contains_key(&profile_id) {
             return;
         }
@@ -285,19 +291,53 @@ impl KoshWorkspace {
             || self.destructive_sql_modal.is_some()
     }
 
-    pub(super) fn disconnect_profile(&mut self, id: Uuid) {
+    fn disconnect_profile(&mut self, id: Uuid) -> tokio::task::JoinHandle<anyhow::Result<()>> {
         self.connecting_ids.remove(&id);
         self.table_cache.retain(|(cid, _, _), _| *cid != id);
         self.pending_operations.remove(&id);
         let close = self.manager.disconnect(id);
-        self.manager.runtime().spawn(async move {
-            if let Err(err) = close.await {
+        let task = self.manager.runtime().spawn(async move {
+            let result = close.await;
+            if let Err(err) = &result {
                 tracing::warn!("Error closing database session: {err}");
             }
+            result
         });
         self.catalogs.remove(&id);
         self.sample_memory();
         self.sync_completion_context();
+        task
+    }
+
+    pub(super) fn end_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.closing_ids.insert(id) {
+            return;
+        }
+        let name = self.profiles.iter().find(|p| p.id == id)
+            .map_or_else(|| "session".to_string(), |p| p.name.clone());
+        let task = self.disconnect_profile(id);
+        self.expanded_nodes.remove(&format!("conn:{id}"));
+        let notice = format!("Disconnecting {name}…");
+        self.status_notice = notice.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closing_ids.remove(&id);
+                this.refresh_sessions(window, cx);
+                this.sample_memory();
+                let (level, message) = match result {
+                    Ok(()) => (ToastLevel::Success, format!("{name} disconnected")),
+                    Err(_) => {
+                        (ToastLevel::Warning, format!("Could not confirm disconnect for {name}. Verify any writes before retrying."))
+                    }
+                };
+                if this.status_notice == notice {
+                    this.status_notice = message.clone();
+                }
+                push_simple_toast("session-end", level, "Connection sessions", message, window, cx);
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn persist_profiles(&mut self, profiles: Vec<database_domain::ConnectionProfile>, cx: &mut Context<Self>) -> bool {
@@ -335,7 +375,7 @@ impl KoshWorkspace {
         }
         self.connection_modal = None;
         if editing {
-            self.disconnect_profile(id);
+            drop(self.disconnect_profile(id));
             remove_single_cached_catalog(self.extensions.config_dir(), id);
         }
         self.close_all_modals(window, cx);
@@ -420,7 +460,7 @@ impl KoshWorkspace {
         if !self.persist_profiles(profiles, cx) {
             return;
         }
-        self.disconnect_profile(profile_id);
+        drop(self.disconnect_profile(profile_id));
         self.expanded_nodes.remove(&format!("conn:{profile_id}"));
         remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
         if self.active_connection_id == Some(profile_id) {

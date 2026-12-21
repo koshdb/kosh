@@ -318,11 +318,7 @@ impl KoshWorkspace {
             Choice::Open(_) => unreachable!(),
             Choice::Edit(id) => self.open_edit_connection_modal(id, window, cx),
             Choice::Connect(id) => self.connect_profile(id, false, window, cx),
-            Choice::End(id) => {
-                self.disconnect_profile(id);
-                self.expanded_nodes.remove(&format!("conn:{id}"));
-                self.status_notice = "Session disconnected".into();
-            }
+            Choice::End(id) => self.end_session(id, window, cx),
             Choice::Snippets(enabled) => {
                 let result = if let Some(on) = enabled {
                     self.extensions.set_extension_enabled("sql-essentials", !on)

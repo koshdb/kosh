@@ -328,7 +328,7 @@ pub fn measure_session() {
                     assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx), "Unhandled {key}");
                 }).unwrap();
             }
-            this.update_in(cx, |ws, _, cx| {
+            this.update_in(cx, |ws, _, _| {
                 let saved = ws.profiles.last().unwrap();
                 assert_eq!(ws.profiles.len(), 4);
                 assert_eq!(ws.manager.server_usage(saved), Some((0, 1)));
@@ -340,9 +340,38 @@ pub fn measure_session() {
                 let (offline, peak, samples) = sampler.join().unwrap();
                 assert!(offline > 0 && samples > 50);
                 println!("KOSH_SESSION offline={offline} combined={peak} samples={samples}");
-                cx.quit();
-            })
-            .unwrap();
+            }).unwrap();
+            let stale = this.update_in(cx, |ws, window, cx| {
+                let id = ws.profiles[1].id;
+                let handle = ws.manager.get_session(id).unwrap();
+                ws.open_sheet(super::Page::Sessions, window, cx);
+                for key in ["down", "enter", "enter", "down", "enter"] {
+                    ws.sheet_key(key, window, cx);
+                }
+                assert!(ws.closing_ids.contains(&id) && !ws.manager.is_connected(id));
+                assert!(ws.status_notice.starts_with("Disconnecting"));
+                handle
+            }).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+                if this.update_in(cx, |ws, _, _| ws.closing_ids.is_empty()).unwrap() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Disconnect did not finish");
+            }
+            let peer = this.update_in(cx, |ws, _, _| {
+                assert!(ws.status_notice.ends_with("disconnected"));
+                assert_eq!(ws.tabs.len(), 12);
+                assert_eq!(ws.manager.active_connection_count(), 2);
+                assert_eq!(ws.manager.driver_pids().len(), if isolated { 2 } else { 1 });
+                ws.manager.get_session(ws.profiles[0].id).unwrap()
+            }).unwrap();
+            super::persistence_helpers::run_on_tokio(manager.runtime(), async move {
+                assert!(stale.ping().await.is_err());
+                peer.ping().await
+            }).await.unwrap();
+            this.update_in(cx, |_, _, cx| cx.quit()).unwrap();
         })
         .detach();
     });

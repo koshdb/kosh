@@ -31,7 +31,9 @@ impl KoshWorkspace {
     }
 
     fn session_open(&self, id: Uuid) -> bool {
-        self.connecting_ids.contains_key(&id) || self.manager.is_connected(id)
+        self.closing_ids.contains(&id)
+            || self.connecting_ids.contains_key(&id)
+            || self.manager.is_connected(id)
     }
 
     pub(super) fn session_rows(&self) -> Vec<Row> {
@@ -44,7 +46,9 @@ impl KoshWorkspace {
         profiles
             .into_iter()
             .map(|p| {
-                let state = if self.connecting_ids.contains_key(&p.id) {
+                let state = if self.closing_ids.contains(&p.id) {
+                    "Disconnecting…"
+                } else if self.connecting_ids.contains_key(&p.id) {
                     "Connecting…"
                 } else if self.manager.is_connected(p.id) {
                     "Session open"
@@ -55,7 +59,11 @@ impl KoshWorkspace {
                     title: format!("{} · {}", p.name, p.engine.short_badge()),
                     detail: detail(state, self.manager.server_usage(p)),
                     icon: engine_icon(&p.engine),
-                    action: Choice::Open(Page::Session(p.id)),
+                    action: if self.closing_ids.contains(&p.id) {
+                        Choice::Open(Page::Sessions)
+                    } else {
+                        Choice::Open(Page::Session(p.id))
+                    },
                 }
             })
             .collect()
@@ -104,7 +112,7 @@ impl KoshWorkspace {
             },
             Row {
                 title: "Disconnect".into(),
-                detail: "End session for all tabs".into(),
+                detail: "Finish active work and close for all tabs".into(),
                 icon: IconName::Close,
                 action: Choice::End(id),
             },

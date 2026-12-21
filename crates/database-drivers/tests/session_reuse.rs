@@ -184,3 +184,55 @@ async fn pending_mysql_logins_count_before_handshake_and_release_on_cancel() -> 
     assert_eq!(manager.server_usage(&other), Some((0, 2)));
     Ok(())
 }
+
+#[cfg(feature = "driver-sqlite")]
+#[tokio::test]
+async fn stale_tabs_cannot_keep_a_transaction_or_reopen_after_disconnect() -> anyhow::Result<()> {
+    let manager = ConnectionManager::new()?;
+    let mut profile = ConnectionProfile::new("tabs", EngineKind::Sqlite);
+    let file = std::env::temp_dir().join(format!("{}.sqlite", profile.id));
+    profile.file_path = Some(file.to_string_lossy().into_owned());
+    let first = manager.connect(&profile).await?;
+    let tab = manager.connect(&profile).await?;
+    assert!(Arc::ptr_eq(&first, &tab));
+    first.execute("CREATE TABLE test (id INT)", 1).await?;
+    first.execute("BEGIN IMMEDIATE", 1).await?;
+    tab.execute("INSERT INTO test VALUES (1)", 1).await?;
+    let close = manager.disconnect(profile.id);
+    // A queued action may still hold a handle while the close task is waiting to run.
+    let stale = tab.execute("INSERT INTO test VALUES (2)", 1).await;
+    close.await?;
+    let observer = rusqlite::Connection::open(&file)?;
+    observer.busy_timeout(std::time::Duration::ZERO)?;
+    let unlocked = observer.execute_batch("BEGIN IMMEDIATE; ROLLBACK");
+    let count: i64 = observer.query_row("SELECT COUNT(*) FROM test", [], |r| r.get(0))?;
+    drop(observer);
+    let fresh = manager.connect(&profile).await?;
+    fresh.ping().await?;
+    manager.close_all().await;
+    let closed = fresh.ping().await.is_err() && first.ping().await.is_err();
+    drop((first, tab, fresh));
+    std::fs::remove_file(file)?;
+    unlocked?;
+    assert_eq!(count, 0);
+    assert!(stale.is_err() && closed);
+    Ok(())
+}
+
+#[cfg(feature = "driver-sqlite")]
+#[tokio::test]
+async fn abandoned_close_and_manager_drop_revoke_handles() -> anyhow::Result<()> {
+    let manager = ConnectionManager::new()?;
+    let profile = ConnectionProfile::new("window", EngineKind::Sqlite);
+    let handle = manager.connect(&profile).await?;
+    drop(manager.disconnect(profile.id));
+    assert!(handle.ping().await.is_err());
+    let fresh = manager.connect(&profile).await?;
+    fresh.close().await?;
+    assert!(!manager.is_connected(profile.id));
+    let last = manager.connect(&profile).await?;
+    last.ping().await?;
+    drop(manager);
+    assert!(last.ping().await.is_err());
+    Ok(())
+}
