@@ -7,6 +7,7 @@ pub mod intelligence;
 pub mod mutation;
 pub mod preview;
 pub mod result;
+mod table_preview;
 pub mod value;
 
 pub use catalog::*;
@@ -18,6 +19,7 @@ pub use intelligence::*;
 pub use mutation::*;
 pub use preview::*;
 pub use result::*;
+pub use table_preview::table_preview_sql;
 pub use value::*;
 
 #[cfg(test)]

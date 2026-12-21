@@ -363,6 +363,8 @@ jobs:
         run: |
           cargo test --locked -p extension-runtime --test marketplace
           cargo test --release --locked -p desktop-application packaged_marketplace -- --ignored
+      - name: Check HTTPS delivery and concurrent driver installation
+        run: python3 scripts/test_driver_delivery.py
       - run: cargo build --release --locked -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}

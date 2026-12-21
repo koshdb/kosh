@@ -43,7 +43,10 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
         .await?;
         assert!(pages.iter().all(|p| p.grid.row_count == 1));
         let wide = session
-            .execute("SELECT REPEAT('x', 1048576) FROM sample a CROSS JOIN sample b", 10)
+            .execute(
+                "SELECT REPEAT('x', 1048576) FROM sample a CROSS JOIN sample b",
+                10,
+            )
             .await?;
         assert_eq!(wide.grid.row_count, 3);
         assert!(!wide.has_more);
@@ -59,8 +62,49 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
             "{:?}: backend {:?} unchanged",
             profile.engine, after.grid.cells
         );
+        // Count physical backends from the first connection. The fixture is
+        // private, so the observer must see exactly these two profiles.
+        let count_sql = match profile.engine {
+            EngineKind::MySql => {
+                "SELECT COUNT(*) FROM information_schema.processlist WHERE db = DATABASE()"
+            }
+            _ => {
+                "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'"
+            }
+        };
+        let mut second = profile.clone();
+        second.id = uuid::Uuid::new_v4();
+        let mut third = profile.clone();
+        third.id = uuid::Uuid::new_v4();
+        let peer = manager.connect(&second).await?;
+        assert!(!Arc::ptr_eq(&peer, session));
+        let err = manager.load_catalog(third.clone(), None).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Server connection limit reached (2)")
+        );
+        let count = session.execute(count_sql, 1).await?;
+        assert_eq!(count.grid.get(0, 0).unwrap().display_full(), "2");
+        assert_eq!(manager.server_usage(&third), Some((2, 2)));
+        manager.disconnect(second.id).await?;
+        manager.connect(&third).await?.ping().await?;
+        manager.disconnect(third.id).await?;
         manager.disconnect(profile.id).await?;
         assert!(session.ping().await.is_err());
+        assert_eq!(manager.server_usage(&profile), Some((0, 2)));
+
+        profile
+            .options
+            .insert("server_connection_limit".into(), "1".into());
+        manager.connect(&profile).await?;
+        let queued = manager.load_catalog(profile.clone(), None);
+        let disconnect = manager.disconnect(profile.id);
+        let (reopened, ()) = tokio::try_join!(biased; manager.connect(&profile), disconnect)?;
+        assert!(queued.await.is_err());
+        assert_eq!(manager.server_usage(&profile), Some((1, 1)));
+        reopened.ping().await?;
+        manager.close_all().await;
+        assert_eq!(manager.server_usage(&profile), Some((0, 1)));
     }
     Ok(())
 }
@@ -83,5 +127,112 @@ async fn redis_previews_bound_large_values() -> anyhow::Result<()> {
     assert!(values.iter().any(|v| v.len() == 4099 && v.ends_with('…')));
     manager.disconnect(profile.id).await?;
     assert!(session.ping().await.is_err());
+    Ok(())
+}
+
+#[cfg(feature = "driver-mysql")]
+#[tokio::test]
+async fn pending_mysql_logins_count_before_handshake_and_release_on_cancel() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+
+    // Keep the handshake pending without a database, credentials or any remote I/O.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let manager = Arc::new(ConnectionManager::new()?);
+    let mut profile = ConnectionProfile::new("first", EngineKind::MySql);
+    profile.port = Some(listener.local_addr()?.port());
+    profile
+        .options
+        .insert("server_connection_limit".into(), "1".into());
+    let mut other = ConnectionProfile::new("other", EngineKind::MariaDb);
+    other.port = profile.port;
+    let deadline = Duration::from_secs(3);
+
+    let pending = tokio::spawn(manager.load_catalog(profile.clone(), None));
+    let (_socket, _) = timeout(deadline, listener.accept()).await??;
+    assert_eq!(manager.active_connection_count(), 0);
+    assert_eq!(manager.server_usage(&other), Some((1, 1)));
+    let err = timeout(deadline, manager.connect(&other))
+        .await?
+        .err()
+        .unwrap();
+    assert!(
+        err.to_string()
+            .contains("Server connection limit reached (1)")
+    );
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    timeout(deadline, manager.disconnect(profile.id)).await??;
+    assert!(pending.await?.is_err());
+    assert_eq!(manager.server_usage(&other), Some((0, 2)));
+
+    let aborted = tokio::spawn(manager.load_catalog(other.clone(), None));
+    let (_socket, _) = timeout(deadline, listener.accept()).await??;
+    aborted.abort();
+    assert!(aborted.await.unwrap_err().is_cancelled());
+    assert_eq!(manager.server_usage(&other), Some((0, 2)));
+
+    let rejected = tokio::spawn(manager.load_catalog(other.clone(), None));
+    let (socket, _) = timeout(deadline, listener.accept()).await??;
+    drop(socket);
+    assert!(timeout(deadline, rejected).await??.is_err());
+    assert_eq!(manager.server_usage(&other), Some((0, 2)));
+    Ok(())
+}
+
+#[cfg(feature = "driver-sqlite")]
+#[tokio::test]
+async fn stale_tabs_cannot_keep_a_transaction_or_reopen_after_disconnect() -> anyhow::Result<()> {
+    let manager = ConnectionManager::new()?;
+    let mut profile = ConnectionProfile::new("tabs", EngineKind::Sqlite);
+    let file = std::env::temp_dir().join(format!("{}.sqlite", profile.id));
+    profile.file_path = Some(file.to_string_lossy().into_owned());
+    let first = manager.connect(&profile).await?;
+    let tab = manager.connect(&profile).await?;
+    assert!(Arc::ptr_eq(&first, &tab));
+    first.execute("CREATE TABLE test (id INT)", 1).await?;
+    first.execute("BEGIN IMMEDIATE", 1).await?;
+    tab.execute("INSERT INTO test VALUES (1)", 1).await?;
+    let close = manager.disconnect(profile.id);
+    // A queued action may still hold a handle while the close task is waiting to run.
+    let stale = tab.execute("INSERT INTO test VALUES (2)", 1).await;
+    close.await?;
+    let observer = rusqlite::Connection::open(&file)?;
+    observer.busy_timeout(std::time::Duration::ZERO)?;
+    let unlocked = observer.execute_batch("BEGIN IMMEDIATE; ROLLBACK");
+    let count: i64 = observer.query_row("SELECT COUNT(*) FROM test", [], |r| r.get(0))?;
+    drop(observer);
+    let fresh = manager.connect(&profile).await?;
+    fresh.ping().await?;
+    manager.close_all().await;
+    let closed = fresh.ping().await.is_err() && first.ping().await.is_err();
+    drop((first, tab, fresh));
+    std::fs::remove_file(file)?;
+    unlocked?;
+    assert_eq!(count, 0);
+    assert!(stale.is_err() && closed);
+    Ok(())
+}
+
+#[cfg(feature = "driver-sqlite")]
+#[tokio::test]
+async fn abandoned_close_and_manager_drop_revoke_handles() -> anyhow::Result<()> {
+    let manager = ConnectionManager::new()?;
+    let profile = ConnectionProfile::new("window", EngineKind::Sqlite);
+    let handle = manager.connect(&profile).await?;
+    drop(manager.disconnect(profile.id));
+    assert!(handle.ping().await.is_err());
+    let fresh = manager.connect(&profile).await?;
+    fresh.close().await?;
+    assert!(!manager.is_connected(profile.id));
+    let last = manager.connect(&profile).await?;
+    last.ping().await?;
+    drop(manager);
+    assert!(last.ping().await.is_err());
     Ok(())
 }

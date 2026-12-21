@@ -162,7 +162,7 @@ pub(crate) struct MacPlatformState {
     text_system: Arc<dyn PlatformTextSystem>,
     renderer_context: renderer::Context,
     headless: bool,
-    pasteboard: id,
+    pasteboard: std::cell::OnceCell<id>,
     text_hash_pasteboard_type: id,
     metadata_pasteboard_type: id,
     reopen: Option<Box<dyn FnMut()>>,
@@ -185,6 +185,12 @@ impl Default for MacPlatform {
     }
 }
 
+impl MacPlatformState {
+    fn pasteboard(&self) -> id {
+        *self.pasteboard.get_or_init(|| unsafe { NSPasteboard::generalPasteboard(nil) })
+    }
+}
+
 impl MacPlatform {
     pub(crate) fn new(headless: bool) -> Self {
         let dispatcher = Arc::new(MacDispatcher);
@@ -204,7 +210,7 @@ impl MacPlatform {
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
             renderer_context: renderer::Context::default(),
-            pasteboard: unsafe { NSPasteboard::generalPasteboard(nil) },
+            pasteboard: std::cell::OnceCell::new(),
             text_hash_pasteboard_type: unsafe { ns_string("zed-text-hash") },
             metadata_pasteboard_type: unsafe { ns_string("zed-metadata") },
             reopen: None,
@@ -225,7 +231,7 @@ impl MacPlatform {
     unsafe fn read_from_pasteboard(&self, pasteboard: *mut Object, kind: id) -> Option<&[u8]> {
         unsafe {
             let data = pasteboard.dataForType(kind);
-            if data == nil {
+            if data == nil || data.bytes().is_null() {
                 None
             } else {
                 Some(slice::from_raw_parts(
@@ -435,7 +441,7 @@ impl MacPlatform {
                     match menu_type {
                         SystemMenuType::Services => {
                             let app: id = msg_send![APP_CLASS, sharedApplication];
-                            app.setServicesMenu_(item);
+                            app.setServicesMenu_(submenu);
                         }
                     }
 
@@ -1042,7 +1048,7 @@ impl Platform for MacPlatform {
                     None => {
                         // Writing an empty list of entries just clears the clipboard.
                         let state = self.0.lock();
-                        state.pasteboard.clearContents();
+                        state.pasteboard().clearContents();
                     }
                 }
             } else {
@@ -1066,7 +1072,7 @@ impl Platform for MacPlatform {
                 };
 
                 let state = self.0.lock();
-                state.pasteboard.clearContents();
+                state.pasteboard().clearContents();
 
                 // Only set rich text clipboard types if we actually have 1+ images to include.
                 if any_images {
@@ -1076,7 +1082,7 @@ impl Platform for MacPlatform {
                     );
                     if rtfd_data != nil {
                         state
-                            .pasteboard
+                            .pasteboard()
                             .setData_forType(rtfd_data, NSPasteboardTypeRTFD);
                     }
 
@@ -1086,22 +1092,30 @@ impl Platform for MacPlatform {
                     );
                     if rtf_data != nil {
                         state
-                            .pasteboard
+                            .pasteboard()
                             .setData_forType(rtf_data, NSPasteboardTypeRTF);
                     }
                 }
 
                 let plain_text = attributed_string.string();
                 state
-                    .pasteboard
+                    .pasteboard()
                     .setString_forType(plain_text, NSPasteboardTypeString);
             }
         }
     }
 
+    fn read_clipboard_text(&self) -> Option<String> {
+        let state = self.0.lock();
+        unsafe {
+            let bytes = self.read_from_pasteboard(state.pasteboard(), NSPasteboardTypeString)?;
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        }
+    }
+
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let state = self.0.lock();
-        let pasteboard = state.pasteboard;
+        let pasteboard = state.pasteboard();
 
         // First, see if it's a string.
         unsafe {
@@ -1251,12 +1265,12 @@ impl MacPlatform {
         unsafe {
             let text = String::from_utf8_lossy(text_bytes).to_string();
             let metadata = self
-                .read_from_pasteboard(state.pasteboard, state.text_hash_pasteboard_type)
+                .read_from_pasteboard(state.pasteboard(), state.text_hash_pasteboard_type)
                 .and_then(|hash_bytes| {
                     let hash_bytes = hash_bytes.try_into().ok()?;
                     let hash = u64::from_be_bytes(hash_bytes);
                     let metadata = self
-                        .read_from_pasteboard(state.pasteboard, state.metadata_pasteboard_type)?;
+                        .read_from_pasteboard(state.pasteboard(), state.metadata_pasteboard_type)?;
 
                     if hash == ClipboardString::text_hash(&text) {
                         String::from_utf8(metadata.to_vec()).ok()
@@ -1274,7 +1288,7 @@ impl MacPlatform {
     unsafe fn write_plaintext_to_clipboard(&self, string: &ClipboardString) {
         unsafe {
             let state = self.0.lock();
-            state.pasteboard.clearContents();
+            state.pasteboard().clearContents();
 
             let text_bytes = NSData::dataWithBytes_length_(
                 nil,
@@ -1282,7 +1296,7 @@ impl MacPlatform {
                 string.text.len() as u64,
             );
             state
-                .pasteboard
+                .pasteboard()
                 .setData_forType(text_bytes, NSPasteboardTypeString);
 
             if let Some(metadata) = string.metadata.as_ref() {
@@ -1293,7 +1307,7 @@ impl MacPlatform {
                     hash_bytes.len() as u64,
                 );
                 state
-                    .pasteboard
+                    .pasteboard()
                     .setData_forType(hash_bytes, state.text_hash_pasteboard_type);
 
                 let metadata_bytes = NSData::dataWithBytes_length_(
@@ -1302,7 +1316,7 @@ impl MacPlatform {
                     metadata.len() as u64,
                 );
                 state
-                    .pasteboard
+                    .pasteboard()
                     .setData_forType(metadata_bytes, state.metadata_pasteboard_type);
             }
         }
@@ -1311,7 +1325,7 @@ impl MacPlatform {
     unsafe fn write_image_to_clipboard(&self, image: &Image) {
         unsafe {
             let state = self.0.lock();
-            state.pasteboard.clearContents();
+            state.pasteboard().clearContents();
 
             let bytes = NSData::dataWithBytes_length_(
                 nil,
@@ -1320,7 +1334,7 @@ impl MacPlatform {
             );
 
             state
-                .pasteboard
+                .pasteboard()
                 .setData_forType(bytes, Into::<UTType>::into(image.format).inner_mut());
         }
     }
@@ -1668,6 +1682,7 @@ mod tests {
     #[test]
     fn test_clipboard() {
         let platform = build_platform();
+        assert_eq!(platform.read_clipboard_text(), None);
         assert_eq!(platform.read_from_clipboard(), None);
 
         let item = ClipboardItem::new_string("1".to_string());
@@ -1692,9 +1707,10 @@ mod tests {
             platform
                 .0
                 .lock()
-                .pasteboard
+                .pasteboard()
                 .setData_forType(bytes, NSPasteboardTypeString);
         }
+        assert_eq!(platform.read_clipboard_text().as_deref(), Some(text_from_other_app));
         assert_eq!(
             platform.read_from_clipboard(),
             Some(ClipboardItem::new_string(text_from_other_app.to_string()))
@@ -1703,7 +1719,7 @@ mod tests {
 
     fn build_platform() -> MacPlatform {
         let platform = MacPlatform::new(false);
-        platform.0.lock().pasteboard = unsafe { NSPasteboard::pasteboardWithUniqueName(nil) };
+        platform.0.lock().pasteboard.set(unsafe { NSPasteboard::pasteboardWithUniqueName(nil) }).unwrap();
         platform
     }
 }

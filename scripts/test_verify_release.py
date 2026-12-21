@@ -1,4 +1,5 @@
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +7,30 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from test_desktop_session import verify as verify_session
+from update_registry_manifests import update_aur_packages, update_flatpak_manifest
 from verify_release import ARCHES, DRIVERS, PLATFORMS, digest, verify
+
+
+class SourcePackages(unittest.TestCase):
+    def test_source_and_build_options_match_the_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            linux = Path("packaging/linux")
+            for folder in ("arch", "flatpak"):
+                shutil.copytree(Path(__file__).resolve().parents[1] / linux / folder, root / linux / folder)
+            manifest = root / linux / "flatpak/cd.cc.kosh.Kosh.yml"
+            with self.assertRaises(ValueError):
+                update_flatpak_manifest(root, "0.6.1", "main")
+            for commit in ("a" * 40, "b" * 40):
+                update_flatpak_manifest(root, "0.6.1", commit)
+                text = manifest.read_text()
+                self.assertIn(f"tag: v0.6.1\n        commit: '{commit}'", text)
+                self.assertNotIn("type: dir", text)
+                self.assertIn("cargo-sources.json", text)
+            for version, bundled in (("0.5.7", False), ("0.6.1", True)):
+                update_aur_packages(root, version, *["c" * 64] * 3)
+                build = (root / linux / "arch/PKGBUILD").read_text()
+                self.assertEqual("--features bundled" in build, bundled)
 
 
 class SessionBudget(unittest.TestCase):

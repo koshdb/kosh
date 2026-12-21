@@ -53,15 +53,18 @@ impl Chunk {
     }
 
     fn allocate(&mut self, layout: alloc::Layout) -> Option<NonNull<u8>> {
-        let aligned = unsafe { self.offset.add(self.offset.align_offset(layout.align())) };
-        let next = unsafe { aligned.add(layout.size()) };
-
-        if next <= self.end {
-            self.offset = next;
-            NonNull::new(aligned)
-        } else {
-            None
+        // Pointer addition must stay within this allocation, even on the
+        // failed attempt that causes the arena to grow by one chunk.
+        let padding = self.offset.align_offset(layout.align());
+        let needed = padding.checked_add(layout.size())?;
+        // SAFETY: Both pointers are in this chunk and the offset never exceeds end.
+        if needed > unsafe { self.end.offset_from_unsigned(self.offset) } {
+            return None;
         }
+        // SAFETY: The checked span includes both alignment padding and payload.
+        let aligned = unsafe { self.offset.add(padding) };
+        self.offset = unsafe { self.offset.add(needed) };
+        NonNull::new(aligned)
     }
 
     fn reset(&mut self) {
@@ -264,6 +267,20 @@ mod tests {
         arena.alloc(|| 4u32);
 
         assert_eq!(arena.capacity(), 24);
+    }
+
+    #[test]
+    fn failed_fit_keeps_the_remaining_space_usable() {
+        let mut chunk = Chunk::new(NonZeroUsize::new(16).unwrap());
+        assert!(chunk.allocate(alloc::Layout::new::<[u8; 15]>()).is_some());
+        let last_byte = chunk.offset;
+        assert!(chunk.allocate(alloc::Layout::new::<u64>()).is_none());
+        assert_eq!(chunk.offset, last_byte);
+        assert_eq!(chunk.allocate(alloc::Layout::new::<u8>()).unwrap().as_ptr(), last_byte);
+        assert_eq!(chunk.offset, chunk.end);
+        assert!(chunk.allocate(alloc::Layout::new::<u8>()).is_none());
+        chunk.reset();
+        assert!(chunk.allocate(alloc::Layout::new::<[u8; 16]>()).is_some());
     }
 
     #[test]

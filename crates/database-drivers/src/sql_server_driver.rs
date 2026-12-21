@@ -104,11 +104,9 @@ impl MssqlSession {
         }
         match profile.tls_mode {
             TlsMode::Disable => config.encryption(EncryptionLevel::NotSupported),
-            TlsMode::Prefer | TlsMode::Require => {
-                config.encryption(EncryptionLevel::Required);
-                config.trust_cert();
+            TlsMode::Prefer | TlsMode::Require | TlsMode::VerifyFull => {
+                config.encryption(EncryptionLevel::Required)
             }
-            TlsMode::VerifyFull => config.encryption(EncryptionLevel::Required),
         }
 
         let tcp = tokio::time::timeout(conn_timeout, TcpStream::connect(config.get_addr()))
@@ -191,9 +189,14 @@ impl DatabaseSession for MssqlSession {
         if trimmed.is_empty() {
             return Ok(());
         }
-        *self.active_db.write() = Some(trimmed.to_string());
         let mut guard = self.conn.lock().await;
-        self.ensure_ready_client(&mut guard).await?;
+        let client = self.ensure_ready_client(&mut guard).await?;
+        let sql = format!("USE {}", quote_mssql_ident(trimmed));
+        tokio::time::timeout(self.query_timeout, async {
+            client.simple_query(&sql).await?.into_results().await
+        }).await.context("SQL Server database change timed out")??;
+        guard.applied_database = Some(trimmed.to_string());
+        *self.active_db.write() = Some(trimmed.to_string());
         Ok(())
     }
 

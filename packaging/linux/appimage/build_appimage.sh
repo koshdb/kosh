@@ -16,16 +16,15 @@ fi
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/metainfo" "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
-cp "$BIN_PATH" "$APPDIR/usr/bin/kosh"
-chmod +x "$APPDIR/usr/bin/kosh"
-cp "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.desktop" "$APPDIR/cd.cc.kosh.Kosh.desktop"
-cp "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.desktop" "$APPDIR/usr/share/applications/cd.cc.kosh.Kosh.desktop"
-cp "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.metainfo.xml" "$APPDIR/usr/share/metainfo/cd.cc.kosh.Kosh.appdata.xml"
-cp "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.metainfo.xml" "$APPDIR/usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml"
-cp "$ROOT_DIR/packaging/assets/kosh.svg" "$APPDIR/cd.cc.kosh.Kosh.svg"
-cp "$ROOT_DIR/packaging/assets/kosh.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg"
-cp "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/cd.cc.kosh.Kosh.png"
-cp "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png"
+install -m 0755 "$BIN_PATH" "$APPDIR/usr/bin/kosh"
+install -m 0644 "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.desktop" "$APPDIR/cd.cc.kosh.Kosh.desktop"
+install -m 0644 "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.desktop" "$APPDIR/usr/share/applications/cd.cc.kosh.Kosh.desktop"
+install -m 0644 "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.metainfo.xml" "$APPDIR/usr/share/metainfo/cd.cc.kosh.Kosh.appdata.xml"
+install -m 0644 "$ROOT_DIR/packaging/linux/cd.cc.kosh.Kosh.metainfo.xml" "$APPDIR/usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml"
+install -m 0644 "$ROOT_DIR/packaging/assets/kosh.svg" "$APPDIR/cd.cc.kosh.Kosh.svg"
+install -m 0644 "$ROOT_DIR/packaging/assets/kosh.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg"
+install -m 0644 "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/cd.cc.kosh.Kosh.png"
+install -m 0644 "$ROOT_DIR/packaging/assets/kosh-256.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png"
 ln -sf cd.cc.kosh.Kosh.png "$APPDIR/.DirIcon"
 
 # Minimal X11 installations may lack the XKB extension libraries.
@@ -57,7 +56,9 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/kosh" "$@"
 EOF
-chmod +x "$APPDIR/AppRun"
+chmod 0755 "$APPDIR/AppRun"
+# Directory permissions are embedded in the image, even with a private build umask.
+find "$APPDIR" -type d -exec chmod 0755 {} +
 
 if command -v appimagetool >/dev/null 2>&1; then
     args=()

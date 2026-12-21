@@ -44,8 +44,8 @@ impl InputState {
         let is_enable = !self.disabled;
         let has_goto_definition = is_enable && self.lsp.definition_provider.is_some();
         let has_code_action = is_enable && !self.lsp.code_action_providers.is_empty();
-        let is_selected = !self.selected_range.is_empty();
-        let has_paste = is_enable && cx.read_from_clipboard().is_some();
+        // Only the explicit Paste command should read the system clipboard.
+        let is_selected = !self.masked && !self.selected_range.is_empty();
 
         let action_context = self.focus_handle.clone();
         self.mouse_context_menu.update(cx, |this, cx| {
@@ -71,7 +71,7 @@ impl InputState {
                         is_enable && is_selected,
                     )
                     .menu_with_enable(t!("Input.Copy"), Box::new(input::Copy), is_selected)
-                    .menu_with_enable(t!("Input.Paste"), Box::new(input::Paste), has_paste)
+                    .menu_with_enable(t!("Input.Paste"), Box::new(input::Paste), is_enable)
                     .separator()
                     .menu(t!("Input.Select All"), Box::new(input::SelectAll));
 

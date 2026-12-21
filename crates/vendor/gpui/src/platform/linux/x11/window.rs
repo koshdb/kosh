@@ -753,11 +753,13 @@ impl Drop for X11Window {
         }
 
         let destroy_x_window = maybe!({
-            check_reply(
-                || "X11 DestroyWindow failure.",
-                self.0.xcb.destroy_window(self.0.x_window),
-            )?;
-            xcb_flush(&self.0.xcb);
+            if self.0.xcb.has_error().is_none() {
+                check_reply(
+                    || "X11 DestroyWindow failure.",
+                    self.0.xcb.destroy_window(self.0.x_window),
+                )?;
+                xcb_flush(&self.0.xcb);
+            }
 
             anyhow::Ok(())
         })

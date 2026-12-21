@@ -810,10 +810,15 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let interval = self.prefs.update_interval_hours.max(1);
+                let update_hint = format!(
+                    "Check on launch, at most once every {interval} {}",
+                    if interval == 1 { "hour" } else { "hours" }
+                );
                 let auto_upd_toggle = self.toggle_setting_row(
                     "sw-auto-updates",
                     "Check for Updates Automatically",
-                    "Notify when a newer signed build is published on GitHub",
+                    &update_hint,
                     self.prefs.auto_check_updates,
                     theme,
                     cx.listener(|this, checked, _, cx| {

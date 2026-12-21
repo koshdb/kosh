@@ -280,11 +280,22 @@ where
     None
 }
 
+pub(crate) fn read_plain_clipboard_text() -> Option<String> {
+    with_clipboard(|| read_wide_text(CF_UNICODETEXT.0 as u32)).flatten()
+}
+
+fn read_wide_text(format: u32) -> Option<String> {
+    with_clipboard_data(format, |data, size| {
+        // The clipboard is shared with other processes. Stay inside the
+        // locked allocation even when a terminating NUL is missing.
+        let units = unsafe { std::slice::from_raw_parts(data.cast::<u16>(), size / 2) };
+        let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    })
+}
+
 fn read_string_from_clipboard() -> Option<ClipboardEntry> {
-    let text = with_clipboard_data(CF_UNICODETEXT.0 as u32, |data_ptr, _| {
-        let pcwstr = PCWSTR(data_ptr as *const u16);
-        String::from_utf16_lossy(unsafe { pcwstr.as_wide() })
-    })?;
+    let text = read_wide_text(CF_UNICODETEXT.0 as u32)?;
     let Some(hash) = read_hash_from_clipboard() else {
         return Some(ClipboardEntry::String(ClipboardString::new(text)));
     };
@@ -320,10 +331,7 @@ fn read_hash_from_clipboard() -> Option<u64> {
 
 fn read_metadata_from_clipboard() -> Option<String> {
     unsafe { IsClipboardFormatAvailable(*CLIPBOARD_METADATA_FORMAT).ok()? };
-    with_clipboard_data(*CLIPBOARD_METADATA_FORMAT, |data_ptr, _size| {
-        let pcwstr = PCWSTR(data_ptr as *const u16);
-        String::from_utf16_lossy(unsafe { pcwstr.as_wide() })
-    })
+    read_wide_text(*CLIPBOARD_METADATA_FORMAT)
 }
 
 fn read_image_from_clipboard(format: u32) -> Option<ClipboardEntry> {
@@ -367,6 +375,9 @@ where
     let global = HGLOBAL(unsafe { GetClipboardData(format).ok() }?.0);
     let size = unsafe { GlobalSize(global) };
     let data_ptr = unsafe { GlobalLock(global) };
+    if data_ptr.is_null() {
+        return None;
+    }
     let result = f(data_ptr, size);
     unsafe { GlobalUnlock(global).ok() };
     Some(result)

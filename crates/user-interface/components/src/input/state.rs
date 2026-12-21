@@ -1460,7 +1460,7 @@ impl InputState {
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        if self.masked || self.selected_range.is_empty() {
             return;
         }
 
@@ -1469,7 +1469,7 @@ impl InputState {
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        if self.masked || self.selected_range.is_empty() {
             return;
         }
 
@@ -1480,10 +1480,15 @@ impl InputState {
     }
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(clipboard) = cx.read_from_clipboard() {
-            let mut new_text = clipboard.text().unwrap_or_default();
+        if self.disabled {
+            return;
+        }
+        if let Some(mut new_text) = cx.read_clipboard_text() {
             if !self.mode.is_multi_line() {
-                new_text = new_text.replace('\n', "");
+                new_text.retain(|ch| !matches!(ch, '\n' | '\r'));
+            }
+            if new_text.is_empty() {
+                return;
             }
 
             self.replace_text_in_range_silent(None, &new_text, window, cx);

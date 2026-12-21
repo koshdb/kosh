@@ -12,6 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tar::Archive;
 
+#[derive(Clone, Copy)]
+pub enum UpdateCheck {
+    Manual,
+    OnLaunch { interval_hours: u32 },
+}
 const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
 const RELEASES: &str = "https://github.com/koshdb/kosh/releases";
@@ -120,6 +125,8 @@ pub struct UpdaterPersistedState {
     pub last_seen_version: Option<String>,
     pub pending_release_notes: Option<(String, String, String)>, // (version, html_url, markdown)
     pub last_checked_at: Option<String>,
+    last_attempt_at: Option<i64>,
+    retry_after: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +177,69 @@ struct FallbackManifest {
     sha256: HashMap<String, String>,
     #[serde(default)]
     artifacts: HashMap<String, Vec<String>>,
+}
+
+fn retry_deadline(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    now: i64,
+) -> Option<i64> {
+    if status.is_success() {
+        return None;
+    }
+    let value = |key: &str| {
+        headers
+            .get(key)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
+    let retry = value("retry-after").and_then(|raw| {
+        raw.parse::<u32>()
+            .ok()
+            .map(|seconds| now + i64::from(seconds))
+            .or_else(|| {
+                chrono::DateTime::parse_from_rfc2822(raw)
+                    .ok()
+                    .map(|time| time.timestamp())
+            })
+    });
+    let exhausted = value("x-ratelimit-remaining") == Some("0");
+    let reset = if exhausted {
+        value("x-ratelimit-reset").and_then(|s| s.parse::<i64>().ok())
+    } else {
+        None
+    };
+    let limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status == reqwest::StatusCode::FORBIDDEN
+        || exhausted;
+    retry
+        .max(reset)
+        .filter(|&deadline| deadline > now)
+        .or_else(|| limited.then_some(now + 60))
+}
+
+impl UpdaterPersistedState {
+    fn check_allowed(&self, check: UpdateCheck, now: i64) -> Result<bool> {
+        if let Some(deadline) = self.retry_after.filter(|&deadline| deadline > now) {
+            if matches!(check, UpdateCheck::OnLaunch { .. }) {
+                return Ok(false);
+            }
+            bail!(
+                "Update service paused requests. Try again in {} seconds.",
+                deadline - now
+            );
+        }
+        let UpdateCheck::OnLaunch { interval_hours } = check else {
+            return Ok(true);
+        };
+        let interval = i64::from(interval_hours.max(1)) * 3600;
+        let last = self.last_attempt_at.or_else(|| {
+            chrono::DateTime::parse_from_rfc3339(self.last_checked_at.as_deref()?)
+                .ok()
+                .map(|time| time.timestamp())
+        });
+        Ok(!last.is_some_and(|time| (0..interval).contains(&now.saturating_sub(time))))
+    }
 }
 
 pub struct AutoUpdater {
@@ -280,8 +350,57 @@ impl AutoUpdater {
             .context("Failed building updater HTTP client")
     }
 
+    // Reserve the check synchronously so a keyboard repeat, another window,
+    // or the delayed startup task cannot race a manual request.
+    pub fn begin_check(&self, check: UpdateCheck) -> Result<bool> {
+        let mut status = self.status.lock();
+        if !matches!(
+            *status,
+            UpdateStatus::Idle
+                | UpdateStatus::UpToDate { .. }
+                | UpdateStatus::UpdateAvailable(_)
+                | UpdateStatus::Errored { .. }
+        ) {
+            return Ok(false);
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut state = self.persisted.lock();
+        if !state.check_allowed(check, now)? {
+            return Ok(false);
+        }
+        state.last_attempt_at = Some(now);
+        state.retry_after = None;
+        Self::save_state(&self.state_path, &state);
+        *status = UpdateStatus::Checking;
+        Ok(true)
+    }
+
+    fn respect_retry_after(&self, response: &reqwest::Response) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        if let Some(deadline) = retry_deadline(response.status(), response.headers(), now) {
+            let mut state = self.persisted.lock();
+            state.retry_after = state.retry_after.max(Some(deadline));
+            Self::save_state(&self.state_path, &state);
+            bail!(
+                "Update service returned HTTP {}. Try again in {} seconds.",
+                response.status(),
+                deadline - now
+            );
+        }
+        Ok(())
+    }
+
     pub async fn check_for_updates(&self, include_beta: bool) -> Result<Option<ReleaseInfo>> {
-        self.set_status(UpdateStatus::Checking);
+        let result = self.fetch_release(include_beta).await;
+        if let Err(error) = &result {
+            self.set_status(UpdateStatus::Errored {
+                message: error.to_string(),
+            });
+        }
+        result
+    }
+
+    async fn fetch_release(&self, include_beta: bool) -> Result<Option<ReleaseInfo>> {
         let client = self.build_http_client()?;
         let api_url = std::env::var("KOSH_RELEASE_API_URL")
             .ok()
@@ -296,6 +415,9 @@ impl AutoUpdater {
             .send()
             .await;
 
+        if let Ok(response) = &releases_res {
+            self.respect_retry_after(response)?;
+        }
         let candidate: Option<ReleaseInfo> = match releases_res {
             Ok(resp) if resp.status().is_success() => {
                 let releases: Vec<GhRelease> = serde_json::from_slice(&read_metadata(resp).await?)
@@ -353,6 +475,7 @@ impl AutoUpdater {
                     .send()
                     .await
                     .context("Failed reaching update feed")?;
+                self.respect_retry_after(&resp)?;
                 if !resp.status().is_success() {
                     bail!("Update server returned HTTP {}", resp.status());
                 }
@@ -395,32 +518,35 @@ impl AutoUpdater {
             }
         };
 
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        {
-            let mut p = self.persisted.lock();
-            p.last_checked_at = Some(now.clone());
-            Self::save_state(&self.state_path, &p);
-        }
-
         if let Some(mut info) = candidate {
             validate_target(&info, &current_ver)?;
             if info.expected_sha256.is_none() {
                 let url = format!("{RELEASES}/download/{}/SHA256SUMS.txt", info.tag_name);
-                let resp = client.get(url).send().await?.error_for_status()?;
-                let sums = read_metadata(resp).await?;
+                let resp = client.get(url).send().await?;
+                self.respect_retry_after(&resp)?;
+                let sums = read_metadata(resp.error_for_status()?).await?;
                 info.expected_sha256 =
                     lookup_sha256_in_sums(std::str::from_utf8(&sums)?, &info.asset_name);
             }
             required_digest(&info)?;
+            self.record_successful_check();
             self.set_status(UpdateStatus::UpdateAvailable(info.clone()));
             Ok(Some(info))
         } else {
             self.set_status(UpdateStatus::UpToDate {
-                checked_at: now,
+                checked_at: self.record_successful_check(),
                 latest_version: self.current_version.clone(),
             });
             Ok(None)
         }
+    }
+
+    fn record_successful_check(&self) -> String {
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let mut state = self.persisted.lock();
+        state.last_checked_at = Some(now.clone());
+        Self::save_state(&self.state_path, &state);
+        now
     }
 
     pub async fn download_and_install(
@@ -430,6 +556,9 @@ impl AutoUpdater {
     ) -> Result<UpdateStatus> {
         validate_target(info, &parse_semver_relaxed(&self.current_version)?)?;
         let expected = required_digest(info)?;
+        self.persisted
+            .lock()
+            .check_allowed(UpdateCheck::Manual, chrono::Utc::now().timestamp())?;
         let initial = UpdateStatus::Downloading {
             version: info.version.clone(),
             downloaded_bytes: 0,
@@ -445,6 +574,7 @@ impl AutoUpdater {
             .send()
             .await
             .with_context(|| format!("Failed downloading {}", info.download_url))?;
+        self.respect_retry_after(&resp)?;
         if !resp.status().is_success() {
             bail!("Download failed with HTTP {}", resp.status());
         }
@@ -752,13 +882,13 @@ fn find_extracted_binary(dir: &Path, bin_name: &str) -> Option<PathBuf> {
 const SWAP_BINARY: &str = r#"
 set -eu
 while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-work=$(mktemp -d "$3.update.XXXXXXXX")
-trap 'rm -f "$work/kosh"; rmdir "$work" 2>/dev/null || true' EXIT
-cp "$2" "$work/kosh"
-chmod 755 "$work/kosh"
-mv -f "$work/kosh" "$3"
-rmdir "$work"
-trap - EXIT
+if work=$(mktemp -d "$3.update.XXXXXXXX"); then
+    if ! (cp "$2" "$work/kosh" && chmod 755 "$work/kosh" && mv -f "$work/kosh" "$3"); then
+        echo "Update failed. Restarting the installed version." >&2
+        rm -f "$work/kosh" || true
+    fi
+    rmdir "$work" 2>/dev/null || true
+fi
 exec "$3"
 "#;
 
@@ -1001,6 +1131,124 @@ pub fn default_release_notes(version: &str) -> String {
 mod tests {
     use super::*;
 
+    const ON_LAUNCH: UpdateCheck = UpdateCheck::OnLaunch { interval_hours: 6 };
+
+    #[test]
+    fn automatic_checks_respect_previous_launches_manual_requests_and_active_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let updater = AutoUpdater::new(dir.path(), "0.6.1");
+        assert!(updater.begin_check(ON_LAUNCH).unwrap());
+        assert!(!updater.begin_check(UpdateCheck::Manual).unwrap());
+        assert!(!updater.begin_check(ON_LAUNCH).unwrap());
+        let restarted = AutoUpdater::new(dir.path(), "0.6.1");
+        assert!(!restarted.begin_check(ON_LAUNCH).unwrap());
+        assert_eq!(restarted.status(), UpdateStatus::Idle);
+        assert!(restarted.begin_check(UpdateCheck::Manual).unwrap());
+        restarted.set_status(UpdateStatus::Installing {
+            version: "0.7.0".into(),
+        });
+        assert!(!restarted.begin_check(UpdateCheck::Manual).unwrap());
+        assert!(matches!(
+            restarted.status(),
+            UpdateStatus::Installing { .. }
+        ));
+    }
+
+    #[test]
+    fn previous_state_format_and_clock_changes_do_not_block_updates_forever() {
+        let state: UpdaterPersistedState =
+            serde_json::from_str(r#"{"last_checked_at":"2026-01-01T00:00:00Z"}"#).unwrap();
+        let start = 1_767_225_600;
+        assert!(!state.check_allowed(ON_LAUNCH, start + 21600 - 1).unwrap());
+        assert!(state.check_allowed(ON_LAUNCH, start + 21600).unwrap());
+        assert!(state.check_allowed(UpdateCheck::Manual, start + 1).unwrap());
+        assert!(state.check_allowed(ON_LAUNCH, start - 1).unwrap());
+        let hourly = UpdateCheck::OnLaunch { interval_hours: 0 };
+        assert!(!state.check_allowed(hourly, start + 3599).unwrap());
+        assert!(state.check_allowed(hourly, start + 3600).unwrap());
+        let daily = UpdateCheck::OnLaunch { interval_hours: 24 };
+        assert!(!state.check_allowed(daily, start + 21600).unwrap());
+        assert!(state.check_allowed(daily, start + 86400).unwrap());
+    }
+
+    #[test]
+    fn service_wait_times_use_the_latest_applicable_deadline() {
+        use reqwest::{StatusCode, header::HeaderMap};
+        let now = 1_767_225_600;
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            retry_deadline(StatusCode::FORBIDDEN, &headers, now),
+            Some(now + 60)
+        );
+        assert_eq!(retry_deadline(StatusCode::BAD_GATEWAY, &headers, now), None);
+        headers.insert(
+            "retry-after",
+            "Thu, 01 Jan 2026 00:02:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(
+            retry_deadline(StatusCode::SERVICE_UNAVAILABLE, &headers, now),
+            Some(now + 120)
+        );
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "1767225800".parse().unwrap());
+        assert_eq!(
+            retry_deadline(StatusCode::FORBIDDEN, &headers, now),
+            Some(now + 200)
+        );
+        headers.insert("retry-after", "600".parse().unwrap());
+        assert_eq!(
+            retry_deadline(StatusCode::TOO_MANY_REQUESTS, &headers, now),
+            Some(now + 600)
+        );
+        assert_eq!(retry_deadline(StatusCode::OK, &headers, now), None);
+        headers.insert("retry-after", "invalid".parse().unwrap());
+        headers.remove("x-ratelimit-remaining");
+        assert_eq!(
+            retry_deadline(StatusCode::TOO_MANY_REQUESTS, &headers, now),
+            Some(now + 60)
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limited_response_blocks_checks_even_after_restart() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let dir = tempfile::tempdir().unwrap();
+        let updater = AutoUpdater::new(dir.path(), "0.6.1");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 512];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 120\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let get = client.get(format!("http://{address}/releases")).send();
+        let ((), response) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, get)
+        })
+        .await
+        .unwrap();
+        assert!(updater.respect_retry_after(&response.unwrap()).is_err());
+        let restored = AutoUpdater::new(dir.path(), "0.6.1");
+        assert!(!restored.begin_check(ON_LAUNCH).unwrap());
+        assert!(
+            restored
+                .begin_check(UpdateCheck::Manual)
+                .unwrap_err()
+                .to_string()
+                .contains("paused")
+        );
+        let state = restored.persisted.lock();
+        assert!(state.last_checked_at.is_none());
+        assert!(
+            state
+                .check_allowed(UpdateCheck::Manual, state.retry_after.unwrap())
+                .unwrap()
+        );
+    }
+
     #[test]
     fn semver_beta_ordering_handles_tags_cleanly() {
         let v1 = parse_semver_relaxed("v0.1.0-beta.2").unwrap();
@@ -1143,14 +1391,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let current = dir.path().join("Kosh $HOME 'test'");
         let new = dir.path().join("staged $USER");
-        fs::write(&current, "previous").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let original = "#!/bin/sh\nprintf previous\n";
+        fs::write(&current, original).unwrap();
+        fs::set_permissions(&current, fs::Permissions::from_mode(0o700)).unwrap();
         let mut missing = swap_command(SWAP_BINARY, i32::MAX as u32, &new, &current);
         assert!(missing.is_err());
         fs::write(&new, "#!/bin/sh\nexit 0\n").unwrap();
         missing = swap_command(SWAP_BINARY, i32::MAX as u32, &new, &current);
         fs::remove_file(&new).unwrap();
-        assert!(!missing.unwrap().output().unwrap().status.success());
-        assert_eq!(fs::read_to_string(&current).unwrap(), "previous");
+        let restarted = missing.unwrap().output().unwrap();
+        assert!(restarted.status.success());
+        assert_eq!(restarted.stdout, b"previous");
+        assert_eq!(fs::read_to_string(&current).unwrap(), original);
         fs::write(&new, "#!/bin/sh\nexit 0\n").unwrap();
         assert!(
             swap_command(SWAP_BINARY, i32::MAX as u32, &new, &current)

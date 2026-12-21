@@ -1,3 +1,4 @@
+use super::tab_text::TabText;
 use gpui::{
     Entity, EntityId, IntoElement, Pixels, Point, Styled as _, Subscription, img, px,
 };
@@ -48,6 +49,50 @@ pub(crate) struct HistoryEntry {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone)]
+pub(crate) struct GridCommit {
+    pub(crate) tab: Uuid,
+    pub(crate) generation: u64,
+    pub(crate) statements: std::sync::Arc<[String]>,
+}
+
+impl GridCommit {
+    pub(super) fn new(tab: &QueryTab, statements: Vec<String>) -> Self {
+        Self { tab: tab.id, generation: tab.result_generation, statements: statements.into() }
+    }
+
+    pub(super) fn matches(&self, tab: &QueryTab) -> bool {
+        tab.id == self.tab && tab.result_generation == self.generation && !self.statements.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResultOrigin {
+    pub(crate) profile: Uuid,
+    pub(crate) session: std::sync::Weak<dyn database_drivers::DatabaseSession>,
+    pub(crate) database: Option<String>,
+    pub(crate) unfiltered_page: bool,
+}
+
+impl ResultOrigin {
+    pub(super) fn new(
+        profile: Uuid,
+        session: &std::sync::Arc<dyn database_drivers::DatabaseSession>,
+        unfiltered_page: bool,
+    ) -> Self {
+        Self {
+            profile,
+            session: std::sync::Arc::downgrade(session),
+            database: session.active_database(),
+            unfiltered_page,
+        }
+    }
+
+    pub(super) fn matches(&self, session: &std::sync::Arc<dyn database_drivers::DatabaseSession>) -> bool {
+        self.session.ptr_eq(&std::sync::Arc::downgrade(session)) && self.database == session.active_database()
+    }
+}
+
 pub(crate) struct QueryTab {
     pub(crate) id: Uuid,
     pub(crate) title: String,
@@ -56,11 +101,12 @@ pub(crate) struct QueryTab {
     pub(crate) table_context: Option<(Uuid, Option<String>, String)>,
     pub(crate) active_table_where: Option<String>,
     pub(crate) result_generation: u64,
+    pub(crate) origin: Option<ResultOrigin>,
     pub(crate) minimized: bool,
     pub(crate) file_path: Option<PathBuf>,
     pub(crate) saved_query_id: Option<Uuid>,
-    pub(crate) saved_snapshot: String,
-    pub(crate) lazy_sql: Option<String>,
+    pub(super) saved_snapshot: TabText,
+    pub(super) lazy_sql: Option<TabText>,
     pub(crate) last_used_seq: u64,
     pub(crate) dirty: bool,
     pub(crate) engine: EngineKind,
@@ -86,10 +132,11 @@ impl QueryTab {
             table_context: None,
             active_table_where: None,
             result_generation: 0,
+            origin: None,
             minimized: false,
             file_path: None,
             saved_query_id: None,
-            saved_snapshot,
+            saved_snapshot: saved_snapshot.into(),
             lazy_sql: None,
             last_used_seq: 0,
             dirty: false,
@@ -116,19 +163,23 @@ impl QueryTab {
         tab.minimized = saved.minimized;
         // A clean background tab needs just its saved text. An unsaved draft
         // can be empty and still has to override a nonempty saved snapshot.
-        tab.dirty = saved.sql != tab.saved_snapshot;
-        tab.lazy_sql = tab.dirty.then_some(saved.sql);
+        tab.dirty = saved.sql != tab.saved_snapshot.text();
+        tab.saved_snapshot.compact();
+        if tab.dirty {
+            let mut draft = TabText::from(saved.sql);
+            draft.compact();
+            tab.lazy_sql = Some(draft);
+        }
         tab
     }
 
+    pub(super) fn draft_sql(&self, cx: &gpui::App) -> Option<String> {
+        self.lazy_sql.as_ref().map(|text| text.text().into_owned())
+            .or_else(|| self.editor.as_ref().map(|ed| ed.read(cx).value().to_string()))
+    }
+
     pub(crate) fn current_sql(&self, cx: &gpui::App) -> String {
-        if let Some(sql) = &self.lazy_sql {
-            sql.clone()
-        } else if let Some(ed) = &self.editor {
-            ed.read(cx).value().to_string()
-        } else {
-            self.saved_snapshot.clone()
-        }
+        self.draft_sql(cx).unwrap_or_else(|| self.saved_snapshot.text().into_owned())
     }
 }
 
@@ -158,6 +209,7 @@ pub(crate) struct CellInspectorState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CachedTablePage {
+    pub(crate) origin: ResultOrigin,
     pub(crate) result: QueryResult,
     pub(crate) fks: Vec<ForeignKeyInfo>,
     pub(crate) bytes: usize,
@@ -178,7 +230,7 @@ pub(crate) enum SearchAction {
     ActivatePanelTab(EntityId, usize, String),
     OpenFile(PathBuf),
     OpenTable(Uuid, String, String),
-    OpenRoutine(Uuid, String, String),
+    OpenRoutine(Uuid, String, String, database_domain::RoutineKind),
     ConnectProfile(Uuid),
     SwitchTheme(String),
     ApplyLayout(String),

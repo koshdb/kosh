@@ -210,7 +210,7 @@ impl KoshWorkspace {
                         let diag = validate_query_syntax(&tab.engine, text.as_str());
                         tab.diagnostic = diag.summary;
                         tab.diagnostic_ok = diag.valid;
-                        tab.dirty = text.as_str() != tab.saved_snapshot;
+                        tab.dirty = text.as_str() != tab.saved_snapshot.text();
                         should_save = true;
                     }
                     if should_save {
@@ -254,7 +254,9 @@ impl KoshWorkspace {
                     cx.notify();
                 }
                 DataGridEvent::CommitSql(stmts) => {
-                    this.commit_diff_modal = Some(stmts.clone());
+                    this.commit_diff_modal = this.tabs.get(this.active_tab_idx)
+                        .filter(|tab| tab.id == tab_id)
+                        .map(|tab| GridCommit::new(tab, stmts.clone()));
                     cx.notify();
                 }
                 DataGridEvent::StatusNotice(msg) => {
@@ -392,7 +394,10 @@ impl KoshWorkspace {
         if tab.editor.is_some() && tab.grid.is_some() {
             return;
         }
-        let sql = tab.lazy_sql.as_deref().unwrap_or(&tab.saved_snapshot);
+        tab.saved_snapshot.expand();
+        let saved = tab.saved_snapshot.text();
+        let draft = tab.lazy_sql.as_ref().map(|text| text.text());
+        let sql = draft.as_deref().unwrap_or(&saved);
         let (editor, grid, subs) = Self::create_tab_entities(
             tab.id, &tab.engine, sql, theme, prefs, completion_provider, window, cx,
         );
@@ -402,7 +407,7 @@ impl KoshWorkspace {
         let diag = validate_query_syntax(&tab.engine, sql);
         tab.diagnostic = diag.summary;
         tab.diagnostic_ok = diag.valid;
-        tab.dirty = sql != tab.saved_snapshot;
+        tab.dirty = sql != saved;
         tab.editor = Some(editor);
         tab.grid = Some(grid);
         tab._subs = subs;
@@ -450,12 +455,13 @@ impl KoshWorkspace {
             if let Some(tab) = self.tabs.get_mut(ix) {
                 // Keep a changed editor alive even if its change event is still queued.
                 if let Some(editor) = &tab.editor
-                    && editor.read(cx).value().as_str() != tab.saved_snapshot
+                    && editor.read(cx).value().as_str() != tab.saved_snapshot.text()
                 {
                     tab.dirty = true;
                     continue;
                 }
                 tab.editor = None;
+                tab.saved_snapshot.compact();
                 tab.grid = None;
                 tab._subs.clear();
                 tab.diagnostic = "Open the tab to resume".to_string();
@@ -659,6 +665,9 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_applying_changes(tab_id, cx) {
+            return;
+        }
         let Some(session) = self.manager.get_session(conn_id) else {
             self.close_all_modals(window, cx);
             self.pending_operations.insert(conn_id, super::PendingOperation::Query(tab_id, sql, run_entire_script));
@@ -801,25 +810,14 @@ impl KoshWorkspace {
                         if let Some(msg) = query_result.warnings.first() {
                             push_simple_toast("preview", ToastLevel::Warning, "Partial result", msg.clone(), window, cx);
                         }
-                        if query_result.source_table.is_none()
-                            && engine.query_language() == database_domain::QueryLanguage::Sql
-                        {
-                            query_result.source_table = infer_single_source_table(&sql);
+                        if engine.query_language() == database_domain::QueryLanguage::Sql {
+                            let source = infer_single_source_table(&engine, &sql);
+                            query_result.source_table = source.filter(|table| {
+                                this.catalogs.get(&conn_id).is_some_and(|catalog| {
+                                    bind_grid_keys(catalog, table, &mut query_result.columns)
+                                })
+                            });
                         }
-                        if let Some(tbl) = query_result.source_table.clone()
-                            && !query_result.columns.iter().any(|c| c.is_primary_key)
-                            && let Some(cat) = this.catalogs.get(&conn_id)
-                            && let Some(tinfo) = cat.find_table(tbl.schema.as_deref(), &tbl.name)
-                        {
-                            for col in &mut query_result.columns {
-                                if tinfo.columns.iter().any(|c| {
-                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
-                                }) {
-                                    col.is_primary_key = true;
-                                }
-                            }
-                        }
-
                         let elapsed = query_result.execution_time_ms;
                         let rows = query_result.grid.row_count;
                         let fks = this.fks_for_result(conn_id, &query_result);
@@ -840,9 +838,8 @@ impl KoshWorkspace {
                             this.ensure_tab_hydrated(tab_ix, window, cx);
                             if let Some(tab) = this.tabs.get_mut(tab_ix) {
                                 tab.last_error = None;
-                                if let Some(ref st) = src_tbl {
-                                    tab.table_context = Some((conn_id, st.schema.clone(), st.name.clone()));
-                                }
+                                tab.table_context = src_tbl.map(|st| (conn_id, st.schema, st.name));
+                                tab.origin = Some(ResultOrigin::new(conn_id, &session, false));
                                 if let Some(grid) = &tab.grid {
                                     grid.update(cx, |g, cx| {
                                         g.set_loading(None, cx);
@@ -990,7 +987,7 @@ impl KoshWorkspace {
             }
             if let Some(tab) = self.tabs.get_mut(tab_idx) {
                 tab.title = name.clone();
-                tab.saved_snapshot = sql;
+                tab.saved_snapshot = sql.into();
                 tab.dirty = false;
             }
             self.status_notice = format!("Saved query \"{name}\".");
@@ -1075,7 +1072,7 @@ impl KoshWorkspace {
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.saved_query_id = Some(saved_id);
             tab.title = name.clone();
-            tab.saved_snapshot = sql;
+            tab.saved_snapshot = sql.into();
             tab.dirty = false;
         }
         self.expanded_nodes.insert("exp:saved-queries".to_string());
@@ -1111,7 +1108,7 @@ impl KoshWorkspace {
             cx,
         );
         tab.saved_query_id = Some(q.id);
-        tab.saved_snapshot = q.sql.clone();
+        tab.saved_snapshot = q.sql.clone().into();
         tab.dirty = false;
         self.tabs.push(tab);
         let ix = self.tabs.len() - 1;
@@ -1480,10 +1477,12 @@ impl KoshWorkspace {
             });
         }
 
+        let cached = cached.filter(|page| page.origin.matches(&session));
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
         if let Some(entry) = cached {
+            self.tabs[target_ix].origin = Some(entry.origin);
             if let Some(grid) = &self.tabs[target_ix].grid {
                 grid.update(cx, |g, cx| {
                     g.set_result_with_fks(engine.clone(), entry.result, entry.fks, cx);
@@ -1535,6 +1534,9 @@ impl KoshWorkspace {
             return;
         };
         self.ensure_tab_hydrated(tab_ix, window, cx);
+        if self.is_applying_changes(tab_id, cx) {
+            return;
+        }
         let trimmed = clause.trim().to_string();
         let grid_source = self.tabs[tab_ix]
             .grid
@@ -1706,15 +1708,10 @@ impl KoshWorkspace {
                             });
                         }
                         if let Some(cat) = this.catalogs.get(&conn_id)
-                            && let Some(tinfo) = cat.find_table(schema.as_deref(), &tname)
+                            && let Some(table) = &res.source_table
+                            && !res.columns.iter().any(|c| c.is_primary_key)
                         {
-                            for col in &mut res.columns {
-                                if tinfo.columns.iter().any(|c| {
-                                    c.is_primary_key && c.name.eq_ignore_ascii_case(&col.name)
-                                }) {
-                                    col.is_primary_key = true;
-                                }
-                            }
+                            bind_grid_keys(cat, table, &mut res.columns);
                         }
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
@@ -1749,6 +1746,7 @@ impl KoshWorkspace {
                                 this.table_cache.insert(
                                     cache_key.clone(),
                                     CachedTablePage {
+                                        origin: ResultOrigin::new(conn_id, &session, true),
                                         bytes: entry_bytes,
                                         result: res.clone(),
                                         fks: fks.clone(),
@@ -1761,6 +1759,7 @@ impl KoshWorkspace {
                             && tab.result_generation == expected_gen
                         {
                             tab.last_error = None;
+                            tab.origin = Some(ResultOrigin::new(conn_id, &session, where_clause.is_none()));
                             if let Some(grid) = &tab.grid {
                                 grid.update(cx, |g, cx| {
                                     g.set_loading(None, cx);
@@ -1882,6 +1881,16 @@ impl KoshWorkspace {
 
             let _ = this.update_in(cx, |this, _, cx| {
                 this.paging_tabs.remove(&tab_id);
+                // Only one page per tab can run. A replacement filter can fail
+                // and leave the previous grid visible after this request ends.
+                if let Some(tab) = this.tabs.iter().find(|tab| tab.id == tab_id)
+                    && tab.result_generation != expected_gen
+                {
+                    if let Some(grid) = &tab.grid {
+                        grid.update(cx, |g, cx| g.set_loading_more(false, cx));
+                    }
+                    return;
+                }
                 trim_allocator_caches();
                 this.sample_memory();
                 match next_res {
@@ -1962,64 +1971,86 @@ impl KoshWorkspace {
         .detach();
     }
 
-    pub(super) fn execute_commit_statements(&mut self, stmts: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
-            return;
-        };
-        let tab_id = tab.id;
-        let conn_id = tab.connection_id.or(self.active_connection_id);
-        let Some(session) = conn_id.and_then(|id| self.manager.get_session(id)) else {
-            return;
-        };
+    fn is_applying_changes(&self, tab_id: Uuid, cx: &App) -> bool {
+        self.tabs.iter().find(|t| t.id == tab_id)
+            .and_then(|t| t.grid.as_ref())
+            .is_some_and(|grid| grid.read(cx).applying_changes())
+    }
 
+    pub(super) fn execute_commit_statements(
+        &mut self, commit: GridCommit, window: &mut Window, cx: &mut Context<Self>,
+    ) {
         self.close_all_modals(window, cx);
-        self.status_notice = format!("Committing {} statement(s)...", stmts.len());
+        let target = self.tabs.get(self.active_tab_idx)
+            .filter(|t| commit.matches(t))
+            .filter(|t| !self.loading_tabs.contains(&t.id) && !self.paging_tabs.contains(&t.id))
+            .and_then(|tab| {
+                let origin = tab.origin.as_ref()?;
+                let session = self.manager.get_session(origin.profile)?;
+                if !origin.matches(&session)
+                    || tab.connection_id.is_some_and(|id| id != origin.profile)
+                {
+                    return None;
+                }
+                Some((origin.clone(), session, tab.grid.clone()?))
+            });
+        let Some((origin, session, grid)) = target else {
+            self.status_notice = "The grid or connection changed. Review the source before applying edits.".into();
+            cx.notify();
+            return;
+        };
+        if !grid.update(cx, |g, cx| g.begin_commit(&commit.statements, cx)) {
+            self.status_notice = "Finish the current edit or save, then review the changes again.".into();
+            cx.notify();
+            return;
+        }
+        self.status_notice = "Applying grid changes…".into();
         cx.notify();
 
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             let sess = session.clone();
+            let statements = commit.statements.clone();
             let res = run_on_tokio(manager.runtime(), async move {
-                sess.execute_batch_statements(&stmts).await
-            })
-            .await;
-
+                sess.execute_batch_statements(&statements).await
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                grid.update(cx, |g, cx| g.finish_commit(res.is_ok(), cx));
+                this.table_cache.retain(|(id, _, _), _| *id != origin.profile);
                 match res {
                     Ok(count) => {
-                        if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
-                            && let Some(grid) = &tab.grid
-                        {
-                            grid.update(cx, |g, cx| g.discard_staged(cx));
-                        }
-                        this.status_notice = format!("Committed {count} change(s) cleanly.");
+                        // Never rerun arbitrary editor text or a user filter after a write.
+                        let refresh = origin.unfiltered_page
+                            && this.tabs.get(this.active_tab_idx).is_some_and(|tab| {
+                                commit.matches(tab) && tab.table_context.as_ref()
+                                    .is_some_and(|(id, _, _)| *id == origin.profile)
+                            })
+                            && this.manager.get_session(origin.profile).is_some_and(|s| origin.matches(&s));
+                        let detail = if refresh {
+                            "Refreshing the table."
+                        } else {
+                            "Refresh the result to see current values."
+                        };
+                        this.status_notice = format!("Applied {count} SQL statements. {detail}");
                         push_simple_toast(
-                            "commit-ok",
-                            ToastLevel::Success,
-                            "Changes Committed",
-                            format!("Applied {count} SQL statement(s) inside transaction."),
-                            window,
-                            cx,
+                            "commit-ok", ToastLevel::Success, "Changes applied", detail, window, cx,
                         );
-                        this.run_active_query(window, cx);
+                        if refresh {
+                            this.apply_table_where_filter(commit.tab, String::new(), window, cx);
+                        }
                     }
                     Err(err) => {
-                        let msg = format!("{err:#}");
-                        this.status_notice = format!("Commit failed (rolled back): {msg}");
+                        // A transport error can arrive after the server has committed.
+                        let msg = format!("{err:#}. Verify the rows before retrying. Edits are still staged.");
+                        this.status_notice = msg.clone();
                         push_simple_toast(
-                            "commit-err",
-                            ToastLevel::Error,
-                            "Commit Rolled Back",
-                            msg,
-                            window,
-                            cx,
+                            "commit-err", ToastLevel::Error, "Could not confirm changes", msg, window, cx,
                         );
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }).detach();
     }
 
     pub(super) fn new_console_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

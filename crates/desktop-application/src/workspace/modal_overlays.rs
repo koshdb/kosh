@@ -8,7 +8,7 @@ use gpui::{
 use std::rc::Rc;
 use database_domain::{
     EngineKind, EnvironmentTag,
-    TlsMode, synthesize_table_ddl,
+    synthesize_table_ddl,
 };
 use ui_components::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
@@ -1063,6 +1063,7 @@ impl KoshWorkspace {
         let env_focused = modal.env_focus.is_focused(window);
         let tls_focused = modal.tls_focus.is_focused(window);
         let ro_focused = modal.ro_focus.is_focused(window);
+        let resource_focused = modal.resource_focus.is_focused(window);
         let save_focused = modal.save_focus.is_focused(window);
 
         let field_label = |txt: &'static str| {
@@ -1210,7 +1211,7 @@ impl KoshWorkspace {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(field_label("Quick Connection URI"))
+                        .child(field_label("Connection URI · overrides host and port"))
                         .child(
                             h_flex()
                                 .gap_1p5()
@@ -1291,7 +1292,7 @@ impl KoshWorkspace {
                     col.child(
                         v_flex()
                             .gap_1()
-                            .child(field_label("Database File Path (or :memory:)"))
+                            .child(field_label(if modal.engine == EngineKind::LibSql { "Database URL or local path" } else { "Database file or :memory:" }))
                             .child(Input::new(&modal.file_input).with_size(Size::Small)),
                     )
                 })
@@ -1388,7 +1389,7 @@ impl KoshWorkspace {
                                         .child(Icon::new(IconName::DbShield).size(px(13.0))),
                                 )
                                 .children(
-                                    [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require]
+                                    crate::dialog_states::ConnectionModalState::TLS_MODES
                                         .into_iter()
                                         .map(|tls| {
                                             let active = modal.tls_mode == tls;
@@ -1464,7 +1465,70 @@ impl KoshWorkspace {
                                         })),
                                 ),
                         ),
-                        ),
+                )
+                .when(modal.has_process_control(cx), |body| {
+                    body.child(
+                        h_flex()
+                            .id("conn-process")
+                            .track_focus(&modal.resource_focus)
+                            .focus_ring(resource_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("SQLite process"))
+                            .children([
+                                (false, "Shared", "Use less memory. Connections stay separate, but a crash affects the group."),
+                                (true, "Dedicated", "Separate process for this connection. Allows ATTACH and global SQLite settings."),
+                            ].into_iter().map(|(isolated, label, hint)| {
+                                let button = Button::new(label)
+                                    .compact().with_size(Size::XSmall).label(label).tooltip(hint);
+                                (if isolated == modal.sqlite_isolated() { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_sqlite_isolated(isolated);
+                                            m.resource_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                })
+                .when(modal.has_idle_control(), |body| {
+                    let current = modal.idle_seconds();
+                    let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
+                    let custom = !presets.iter().any(|(secs, _)| *secs == current);
+                    body.child(
+                        h_flex()
+                            .id("conn-idle")
+                            .track_focus(&modal.resource_focus)
+                            .focus_ring(resource_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("Release idle browsing connections after"))
+                            .when(custom, |row| row.child(
+                                div().text_size(rems(0.86)).text_color(theme.accent)
+                                    .child(format!("{current} sec"))
+                            ))
+                            .children(presets.into_iter().map(|(secs, label)| {
+                                let button = Button::new(SharedString::from(format!("idle-{secs}")))
+                                    .compact()
+                                    .with_size(Size::XSmall)
+                                    .label(label)
+                                    .tooltip("Browsing reconnects on demand. SQL and console commands keep the session open.");
+                                (if secs == current { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_idle_seconds(secs);
+                                            m.resource_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                }),
                 )
                 .when_some(modal.status.as_ref(), |col, (is_err, msg)| {
                     let tone = if *is_err { theme.danger } else { theme.success };
@@ -2275,12 +2339,11 @@ impl KoshWorkspace {
     pub(super) fn render_commit_diff_modal(
         &self,
         theme: &ResolvedKoshTheme,
-        stmts: Vec<String>,
+        stmts_exec: GridCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let preview = stmts.join("\n");
-        let stmts_exec = stmts;
+        let preview = stmts_exec.statements.join("\n");
         modal_backdrop(
             cx.listener(|this, _, window, cx| {
                 this.close_all_modals(window, cx);
@@ -2295,7 +2358,7 @@ impl KoshWorkspace {
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("Review & Commit {} SQL Statement(s)", stmts_exec.len())),
+                        .child(format!("Review changes · {} statements", stmts_exec.statements.len())),
                 )
                 .child(
                     div()
@@ -2336,7 +2399,7 @@ impl KoshWorkspace {
                                 .primary()
                                 .with_size(Size::Small)
                                 .icon(IconName::Check)
-                                .label("Execute Transaction")
+                                .label("Apply changes")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.execute_commit_statements(stmts_exec.clone(), window, cx);
                                 })),

@@ -27,7 +27,7 @@ use crate::toast_notifications::{
 };
 use crate::saved_query_library::AutoFormatMode;
 use crate::theme_and_preferences_bridge::{ResolvedKoshTheme, adaptive_control_size, adaptive_input_size, r_xs};
-use crate::release_auto_updater::{PostUpdateNotes, ReleaseInfo, UpdateStatus};
+use crate::release_auto_updater::{PostUpdateNotes, ReleaseInfo, UpdateCheck, UpdateStatus};
 
 
 use super::persistence_helpers::*;
@@ -620,13 +620,23 @@ impl KoshWorkspace {
     }
 
     pub(super) fn schedule_background_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let include_beta = self.prefs.include_beta_updates;
         let updater = self.updater.clone();
         let manager = self.manager.clone();
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(2))
                 .await;
+            let Ok(Some((include_beta, interval_hours))) = this.update_in(cx, |this, _, _| {
+                this.prefs.auto_check_updates.then_some((
+                    this.prefs.include_beta_updates,
+                    this.prefs.update_interval_hours,
+                ))
+            }) else {
+                return;
+            };
+            if !matches!(updater.begin_check(UpdateCheck::OnLaunch { interval_hours }), Ok(true)) {
+                return;
+            }
             // Release startup font-discovery, shader-compile, and initial schema-load allocator pages.
             super::persistence_helpers::trim_allocator_caches();
             let upd = updater.clone();
@@ -675,6 +685,21 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let check = if silent {
+            UpdateCheck::OnLaunch { interval_hours: self.prefs.update_interval_hours }
+        } else {
+            UpdateCheck::Manual
+        };
+        match self.updater.begin_check(check) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                self.status_notice = error.to_string();
+                self.updater.set_status(UpdateStatus::Errored { message: error.to_string() });
+                cx.notify();
+                return;
+            }
+        }
         let include_beta = self.prefs.include_beta_updates;
         let updater = self.updater.clone();
         let manager = self.manager.clone();

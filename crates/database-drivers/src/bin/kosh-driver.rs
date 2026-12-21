@@ -1,4 +1,4 @@
-//! One short-lived process per connected profile. No listeners, pool or disk protocol.
+//! Only the packaged SQLite worker supports multiple local sessions on one pipe.
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use database_domain::{CatalogSnapshot, ConnectionProfile, QueryResult};
@@ -7,22 +7,46 @@ use driver_plugin_sdk::{ExternalDriver, serve_stdio};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
-struct Driver(OnceLock<Arc<dyn DatabaseSession>>);
+struct Driver {
+    session: OnceLock<Arc<dyn DatabaseSession>>,
+    #[cfg(feature = "driver-sqlite")]
+    local_sqlite: bool,
+}
 
 impl Driver {
     fn session(&self) -> Result<&dyn DatabaseSession> {
-        self.0.get().map(Arc::as_ref).context("Connect first")
+        self.session.get().map(Arc::as_ref).context("Connect first")
     }
 }
 
 #[async_trait]
 impl ExternalDriver for Driver {
+    fn active_database(&self) -> Option<String> {
+        self.session.get()?.active_database()
+    }
+    fn capabilities(&self) -> &'static [&'static str] {
+        &["set_active_database", "filtered_page"]
+    }
+
     async fn connect(&self, profile: ConnectionProfile) -> Result<()> {
-        anyhow::ensure!(self.0.get().is_none(), "Already connected");
+        anyhow::ensure!(self.session.get().is_none(), "Already connected");
+        #[cfg(feature = "driver-sqlite")]
+        let session: Arc<dyn DatabaseSession> = if self.local_sqlite {
+            Arc::new(database_drivers::sqlite_driver::SqliteSession::connect_local(&profile).await?)
+        } else {
+            open_native_session(&profile).await?
+        };
+        #[cfg(not(feature = "driver-sqlite"))]
         let session = open_native_session(&profile).await?;
-        self.0
+        self.session
             .set(session)
             .map_err(|_| anyhow::anyhow!("Already connected"))
+    }
+    async fn activity(&self) -> database_domain::SessionActivity {
+        match self.session() {
+            Ok(session) => session.activity().await,
+            Err(_) => database_domain::SessionActivity::Unavailable,
+        }
     }
     async fn ping(&self) -> Result<()> {
         self.session()?.ping().await
@@ -81,7 +105,15 @@ impl ExternalDriver for Driver {
     }
 }
 
+#[cfg(feature = "driver-sqlite")]
+#[path = "kosh-driver/local.rs"]
+mod local;
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    #[cfg(feature = "driver-sqlite")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--local-sqlite")) {
+        return local::serve().await;
+    }
     serve_stdio(Driver::default()).await
 }

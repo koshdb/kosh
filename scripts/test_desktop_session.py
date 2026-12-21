@@ -10,7 +10,7 @@ import tempfile
 LIMIT = 100_000_000
 
 
-def verify(output, require_budget):
+def verify(output, require_budget, mode="shared"):
     matches = re.findall(r"^KOSH_SESSION offline=(\d+) combined=(\d+) samples=(\d+)$",
                          output, re.MULTILINE)
     if len(matches) != 1:
@@ -18,7 +18,7 @@ def verify(output, require_budget):
     offline, combined, samples = map(int, matches[0])
     if not 0 < offline <= combined or samples < 50:
         raise ValueError("Invalid native session measurements")
-    print(f"12 tabs, 4 queries, 3 stable SQLite drivers. {samples} samples. "
+    print(f"12 tabs, 5 console queries, grid edits, 3 independent SQLite sessions ({mode}). {samples} samples. "
           f"Offline peak {offline} bytes, combined peak {combined} bytes.")
     if combined >= LIMIT:
         if require_budget:
@@ -31,12 +31,16 @@ def main():
     parser.add_argument("example", type=Path)
     parser.add_argument("--require-budget", action="store_true")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="kosh-check-") as home:
-        env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
-                   TMP=home, TEMP=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
-        result = subprocess.run([str(args.example.resolve())], env=env, check=True,
-                                stdout=subprocess.PIPE, text=True, timeout=100)
-        verify(result.stdout, args.require_budget)
+    for mode in ("shared", "dedicated"):
+        with tempfile.TemporaryDirectory(prefix="kosh-check-") as home:
+            env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
+                       TMP=home, TEMP=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
+            command = [str(args.example.resolve())]
+            if mode == "dedicated":
+                command.append("--isolated")
+            result = subprocess.run(command, env=env, check=True,
+                                    stdout=subprocess.PIPE, text=True, timeout=100)
+            verify(result.stdout, args.require_budget, mode)
 
 
 if __name__ == "__main__":

@@ -195,6 +195,7 @@ pub struct UiPreferences {
     pub ui_scale: f32,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    pub update_interval_hours: u32,
     #[serde(default = "default_true")]
     pub include_beta_updates: bool,
     #[serde(default = "default_shelf_position")]
@@ -392,6 +393,7 @@ impl Default for UiPreferences {
             explorer_detailed: false,
             ui_scale: 1.0,
             auto_check_updates: true,
+            update_interval_hours: 6,
             include_beta_updates: true,
             tab_shelf_position: default_shelf_position(),
             shelf_include_console_tabs: false,

@@ -286,12 +286,12 @@ impl KoshWorkspace {
                     for (schema, r) in cat.all_routines() {
                         all.push(SearchCandidate {
                             entry: PaletteEntry::new(
-                                format!("rtn-{}-{schema}-{}", prof.id, r.name),
+                                format!("rtn-{}-{schema}-{}-{}", prof.id, r.kind.label(), r.name),
                                 "Routine",
                                 r.name.clone(),
                                 format!("{} · {schema} · {}", prof.name, r.kind.label()),
                             ),
-                            action: SearchAction::OpenRoutine(prof.id, schema.into(), r.name.clone()),
+                            action: SearchAction::OpenRoutine(prof.id, schema.into(), r.name.clone(), r.kind),
                         });
                     }
                 }
@@ -520,9 +520,9 @@ impl KoshWorkspace {
                     self.open_table_data(cid, t.1, window, cx);
                 }
             }
-            SearchAction::OpenRoutine(cid, schema, name) => {
+            SearchAction::OpenRoutine(cid, schema, name, kind) => {
                 if let Some(cat) = self.catalogs.get(&cid).cloned()
-                    && let Some(r) = cat.all_routines().into_iter().find(|(s,r)| *s == schema && r.name == name) {
+                    && let Some(r) = cat.all_routines().into_iter().find(|(s,r)| *s == schema && r.name == name && r.kind == kind) {
                     self.open_routine_ddl(cid, r.1, window, cx);
                 }
             }
@@ -859,20 +859,6 @@ impl KoshWorkspace {
         let mods = ev.keystroke.modifiers;
         let cmd_or_ctrl = primary_mod_held(mods);
 
-        if self.sheet.is_some() {
-            self.sheet_key(if key == "tab" && mods.shift { "backtab" } else { key }, window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if !self.has_modal_open() {
-            for (id, page) in [("marketplace", Page::Drivers), ("schema_diagram", Page::Diagram), ("keyboard_layout", Page::Keys)] {
-                if shortcut_matches(cx, id, &ev.keystroke) {
-                    self.open_sheet(page, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-            }
-        }
         // Live shortcut recorder when user clicked a shortcut binding button
         if let Some(target_id) = self.recording_shortcut_id.clone() {
             if key == "escape" {
@@ -891,6 +877,20 @@ impl KoshWorkspace {
             return;
         }
 
+        if self.sheet.is_some() {
+            self.sheet_key(if key == "tab" && mods.shift { "backtab" } else { key }, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !self.has_modal_open() {
+            for (id, page) in [("marketplace", Page::Drivers), ("schema_diagram", Page::Diagram), ("keyboard_layout", Page::Keys)] {
+                if shortcut_matches(cx, id, &ev.keystroke) {
+                    self.open_sheet(page, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         // Strict modal focus trap & overlay keyboard containment
         if self.has_modal_open() {
             if key == "tab" {
@@ -954,6 +954,20 @@ impl KoshWorkspace {
                         }
                     } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
+                        handled_conn = true;
+                    } else if m.has_process_control(cx) && m.resource_focus.is_focused(window)
+                        && matches!(key, "space" | " " | "enter" | "left" | "right")
+                    {
+                        m.set_sqlite_isolated(match key {
+                            "left" => false,
+                            "right" => true,
+                            _ => !m.sqlite_isolated(),
+                        });
+                        handled_conn = true;
+                    } else if m.has_idle_control() && m.resource_focus.is_focused(window)
+                        && matches!(key, "left" | "up" | "right" | "down" | "space" | " ")
+                    {
+                        m.cycle_idle(if matches!(key, "left" | "up") { -1 } else { 1 });
                         handled_conn = true;
                     } else if key == "enter" {
                         if m.uri_input.read(cx).focus_handle(cx).is_focused(window) {
