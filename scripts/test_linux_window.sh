@@ -45,8 +45,10 @@ exercise_keyboard() {
             edit) key=Return ;;
             limit)
                 # Start at Name. Move past Database, Host, Port, Username,
-                # Password, Environment, TLS and Read only to Profiles per server.
-                xdotool key --clearmodifiers --delay 160 Tab Tab Tab Tab Tab Tab Tab Tab Tab
+                # Password, Environment and TLS to the read-only switch.
+                xdotool key --clearmodifiers --delay 160 Tab Tab Tab Tab Tab Tab Tab Tab
+                # Toggle once in this offline fixture and check the saved value.
+                xdotool key --clearmodifiers --delay 160 space Tab
                 key=Left
                 ;;
             saved) key=shift+Return ;;
@@ -76,6 +78,7 @@ exercise_keyboard() {
         previous="$output/$name.png"
     done
     grep -Eq '"server_connection_limit"[[:space:]]*:[[:space:]]*"1"' "$XDG_CONFIG_HOME/kosh/connections.json"
+    grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
     test ! -e "$XDG_CONFIG_HOME/kosh/history.json" || ! grep -q 'Inventory' "$XDG_CONFIG_HOME/kosh/history.json"
 }
 

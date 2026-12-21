@@ -1325,7 +1325,7 @@ impl KoshWorkspace {
                                         h_flex()
                                             .id(SharedString::from(format!("env-{}", tag.label())))
                                             .h(px(22.0))
-                                            .px_2()
+                                            .px_1p5()
                                             .gap_1()
                                             .items_center()
                                             .rounded(r_xs(cx))
@@ -1394,7 +1394,7 @@ impl KoshWorkspace {
                                             div()
                                                 .id(SharedString::from(format!("tls-{}", tls.as_str())))
                                                 .h(px(22.0))
-                                                .px_2()
+                                                .px_1p5()
                                                 .flex()
                                                 .items_center()
                                                 .rounded(r_xs(cx))
@@ -1436,7 +1436,9 @@ impl KoshWorkspace {
                             h_flex()
                                 .id("conn-ro-group")
                                 .track_focus(&modal.ro_focus)
-                                .h(px(26.0))
+                                .flex_none()
+                                .min_w(rems(8.5))
+                                .min_h(px(26.0))
                                 .px_2()
                                 .rounded(seg_r)
                                 .bg(theme.bg_base)
@@ -1452,9 +1454,10 @@ impl KoshWorkspace {
                                 .items_center()
                                 .child(
                                     Switch::new("conn-ro-sw")
+                                        .w_full()
                                         .with_size(Size::Small)
                                         .checked(modal.read_only)
-                                        .label("Read-Only")
+                                        .label("Read only")
                                         .on_click(cx.listener(|this, val, _, cx| {
                                             if let Some(m) = &mut this.connection_modal {
                                                 m.read_only = *val;
@@ -1468,6 +1471,7 @@ impl KoshWorkspace {
                     body.child(
                         h_flex()
                             .id("conn-process")
+                            .min_h(px(26.0))
                             .track_focus(&modal.resource_focus)
                             .focus_ring(resource_focused, px(0.), window, cx)
                             .rounded(seg_r)
@@ -1499,6 +1503,7 @@ impl KoshWorkspace {
                     body.child(
                         h_flex()
                             .id("conn-server-limit")
+                            .min_h(px(26.0))
                             .track_focus(&modal.limit_focus)
                             .focus_ring(modal.limit_focus.is_focused(window), px(0.), window, cx)
                             .rounded(seg_r)
@@ -1531,6 +1536,7 @@ impl KoshWorkspace {
                     body.child(
                         h_flex()
                             .id("conn-idle")
+                            .min_h(px(26.0))
                             .track_focus(&modal.resource_focus)
                             .focus_ring(resource_focused, px(0.), window, cx)
                             .rounded(seg_r)

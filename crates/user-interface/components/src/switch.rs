@@ -1,11 +1,11 @@
 use crate::{
-    h_flex, text::Text, tooltip::Tooltip, ActiveTheme, Disableable, FocusableExt as _, Side,
-    Sizable, Size, StyledExt,
+    ActiveTheme, Disableable, FocusableExt as _, Side, Sizable, Size, StyledExt, h_flex,
+    text::Text, tooltip::Tooltip,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, Animation, AnimationExt as _, App, ElementId,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    Animation, AnimationExt as _, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::{rc::Rc, time::Duration};
 
@@ -174,50 +174,57 @@ impl RenderOnce for Switch {
                                 .when_some(self.tooltip.clone(), |this, tooltip| {
                                     this.tooltip(move |window, cx| {
                                         Tooltip::new(tooltip.clone()).build(window, cx)
-                            })
-                        })
-                        .child(
-                            // Switch Toggle
-                            div()
-                                .ml(inset - px(1.))
-                                .rounded(pill_radius)
-                                .bg(toggle_bg)
-                                .shadow_sm()
-                                .size(bar_width)
-                                .map(|this| {
-                                    let prev_checked = toggle_state.read(cx);
-                                    if !self.disabled && *prev_checked != checked {
-                                        let duration = Duration::from_secs_f64(0.15);
-                                        cx.spawn({
-                                            let toggle_state = toggle_state.clone();
-                                            async move |cx| {
-                                                cx.background_executor().timer(duration).await;
-                                                _ = toggle_state
-                                                    .update(cx, |this, _| *this = checked);
-                                            }
-                                        })
-                                        .detach();
+                                    })
+                                })
+                                .child(
+                                    // Switch Toggle
+                                    div()
+                                        .ml(inset - px(1.))
+                                        .rounded(pill_radius)
+                                        .bg(toggle_bg)
+                                        .shadow_sm()
+                                        .size(bar_width)
+                                        .map(|this| {
+                                            let prev_checked = toggle_state.read(cx);
+                                            if !self.disabled && *prev_checked != checked {
+                                                let duration = Duration::from_secs_f64(0.15);
+                                                cx.spawn({
+                                                    let toggle_state = toggle_state.clone();
+                                                    async move |cx| {
+                                                        cx.background_executor()
+                                                            .timer(duration)
+                                                            .await;
+                                                        _ = toggle_state
+                                                            .update(cx, |this, _| *this = checked);
+                                                    }
+                                                })
+                                                .detach();
 
-                                        this.with_animation(
-                                            ElementId::NamedInteger("move".into(), checked as u64),
-                                            Animation::new(duration),
-                                            move |this, delta| {
+                                                this.with_animation(
+                                                    ElementId::NamedInteger(
+                                                        "move".into(),
+                                                        checked as u64,
+                                                    ),
+                                                    Animation::new(duration),
+                                                    move |this, delta| {
+                                                        let max_x =
+                                                            bg_width - bar_width - inset * 2;
+                                                        let x = if checked {
+                                                            max_x * delta
+                                                        } else {
+                                                            max_x - max_x * delta
+                                                        };
+                                                        this.left(x)
+                                                    },
+                                                )
+                                                .into_any_element()
+                                            } else {
                                                 let max_x = bg_width - bar_width - inset * 2;
-                                                let x = if checked {
-                                                    max_x * delta
-                                                } else {
-                                                    max_x - max_x * delta
-                                                };
-                                                this.left(x)
-                                            },
-                                        )
-                                        .into_any_element()
-                                    } else {
-                                        let max_x = bg_width - bar_width - inset * 2;
-                                        let x = if checked { max_x } else { px(0.) };
-                                        this.left(x).into_any_element()
-                                    }
-                                }),
+                                                let x = if checked { max_x } else { px(0.) };
+                                                this.left(x).into_any_element()
+                                            }
+                                        }),
+                                ),
                         ),
                 )
                 .when_some(self.label, |this, label| {
@@ -249,22 +256,22 @@ impl RenderOnce for Switch {
                             toggle_state.update(cx, |this, _| *this = checked);
                             on_click(&!checked, window, cx);
                         })
-                        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                            let next = match ev.keystroke.key.as_str() {
-                                "space" | "enter" => Some(!checked),
-                                "left" if checked => Some(false),
-                                "right" if !checked => Some(true),
-                                _ => None,
-                            };
-                            if let Some(next_checked) = next {
-                                cx.stop_propagation();
-                                ts_key.update(cx, |this, _| *this = !next_checked);
-                                oc_key(&next_checked, window, cx);
-                            }
-                        })
+                        .on_key_down(
+                            move |ev: &KeyDownEvent, window, cx| {
+                                let next = match ev.keystroke.key.as_str() {
+                                    "space" | "enter" => Some(!checked),
+                                    "left" if checked => Some(false),
+                                    "right" if !checked => Some(true),
+                                    _ => None,
+                                };
+                                if let Some(next_checked) = next {
+                                    cx.stop_propagation();
+                                    ts_key.update(cx, |this, _| *this = !next_checked);
+                                    oc_key(&next_checked, window, cx);
+                                }
+                            },
+                        )
                     },
-                )
-                        .into_any_element(),
                 ),
         )
     }
