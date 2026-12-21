@@ -88,7 +88,12 @@ impl DatabaseSession for LibSqlSession {
         );
         let mut tables: Vec<TableInfo> = Vec::new();
         let mut views: Vec<TableInfo> = Vec::new();
-        for row in result.grid.cells.chunks_exact(7) {
+        let (rows, remainder) = result.grid.cells.as_chunks::<7>();
+        anyhow::ensure!(
+            result.grid.col_count == 7 && remainder.is_empty(),
+            "Invalid libSQL catalog response"
+        );
+        for row in rows {
             let is_view = row[1].display_full() == "view";
             let items = if is_view { &mut views } else { &mut tables };
             let name = row[0].display_full();
