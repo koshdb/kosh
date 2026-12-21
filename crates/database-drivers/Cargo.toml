@@ -21,7 +21,7 @@ pure-rust = [
     "driver-mssql",
 ]
 driver-sqlite = ["dep:rusqlite"]
-driver-libsql = ["dep:libsql"]
+driver-libsql = ["dep:libsql-hrana", "dep:driver-http", "tokio-util/codec", "tokio-util/io"]
 driver-duckdb = ["dep:duckdb"]
 driver-postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls"]
 driver-mysql = ["dep:mysql_async"]
@@ -53,7 +53,8 @@ driver-plugin-sdk = { path = "../driver-plugin-sdk" }
 webpki-roots.workspace = true
 
 rusqlite = { workspace = true, optional = true, features = ["hooks"] }
-libsql = { workspace = true, optional = true }
+libsql-hrana = { workspace = true, optional = true }
+driver-http = { workspace = true, optional = true }
 duckdb = { workspace = true, optional = true }
 tokio-postgres = { workspace = true, optional = true }
 tokio-postgres-rustls = { workspace = true, optional = true }
