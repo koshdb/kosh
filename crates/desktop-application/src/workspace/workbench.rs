@@ -175,7 +175,7 @@ impl KoshWorkspace {
                 let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
                     return;
                 };
-                let engine = &profile.engine;
+                let engine = database_drivers::external_driver_process::package_engine(profile);
                 let Some(pkg) = package(engine) else {
                     return;
                 };

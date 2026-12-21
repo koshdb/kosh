@@ -48,12 +48,6 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+Shift+/",
     },
     ShortcutDescriptor {
-        id: "connection_sessions",
-        label: "Manage connection sessions",
-        category: ShortcutCategory::General,
-        default_binding: "Mod+Alt+c",
-    },
-    ShortcutDescriptor {
         id: "schema_diagram",
         label: "Schema diagram",
         category: ShortcutCategory::General,

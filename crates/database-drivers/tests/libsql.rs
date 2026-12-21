@@ -174,3 +174,66 @@ async fn expiry_inside_a_transaction_requires_reconnect() -> Result<()> {
     .await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn oversized_rows_preserve_preview_and_finish_the_stream() -> Result<()> {
+    let (listener, session) = fixture().await?;
+    let server = async {
+        let mut io = BufReader::new(listener.accept().await?.0);
+        request(&mut io, "cursor").await?;
+        let response = [
+            json!({"baton":"next"}),
+            json!({"type":"step_begin","step":0,"cols":[{"name":"n"}]}),
+            json!({"type":"row","row":[{"type":"integer","value":"1"}]}),
+            json!({"type":"row","row":[{"type":"text","value":"x".repeat(2 * database_domain::PREVIEW_BYTES)}]}),
+            json!({"type":"row","row":[{"type":"integer","value":"3"}]}),
+            json!({"type":"step_end","affected_row_count":0}),
+        ].map(|entry| entry.to_string() + "\n").concat();
+        reply(&mut io, "200 OK", &response).await?;
+        assert_eq!(request(&mut io, "pipeline").await?["baton"], "next");
+        reply(
+            &mut io,
+            "200 OK",
+            r#"{"baton":null,"results":[{"type":"ok","response":{"type":"close"}}]}"#,
+        )
+        .await
+    };
+    let client = async {
+        let preview = session.execute("SELECT * FROM big", 10).await?;
+        assert_eq!(preview.grid.row_count, 1);
+        assert_eq!(preview.warnings, vec![database_domain::PREVIEW_NOTICE]);
+        session.close().await
+    };
+    tokio::try_join!(server, client)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn truncated_cursor_never_reuses_the_header_baton() -> Result<()> {
+    let (listener, session) = fixture().await?;
+    let server = async {
+        let mut io = BufReader::new(listener.accept().await?.0);
+        request(&mut io, "cursor").await?;
+        reply(&mut io, "200 OK", "{\"baton\":\"early\"}\n").await?;
+        assert_eq!(io.read(&mut [0; 1]).await?, 0);
+        Ok::<_, anyhow::Error>(())
+    };
+    let client = async {
+        for _ in 0..2 {
+            assert!(
+                session
+                    .ping()
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("reconnect")
+            );
+        }
+        session.close().await
+    };
+    timeout(Duration::from_secs(6), async {
+        tokio::try_join!(server, client)
+    })
+    .await??;
+    Ok(())
+}

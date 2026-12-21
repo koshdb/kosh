@@ -113,6 +113,7 @@ impl Worker {
             permit: Some(self.slots.clone().try_acquire_owned().ok()?),
             worker: self.clone(),
             channel: self.next(),
+            opened: false,
         })
     }
 }
@@ -152,6 +153,7 @@ async fn transfer(mut io: RpcIo, mut calls: mpsc::UnboundedReceiver<Call>) -> Re
 pub(super) struct Lease {
     worker: Arc<Worker>,
     channel: u64,
+    opened: bool,
     permit: Option<OwnedSemaphorePermit>,
 }
 
@@ -169,6 +171,7 @@ impl Lease {
         request: DriverRpcRequest,
         reply: Option<oneshot::Sender<RpcResponse>>,
     ) -> Result<()> {
+        let opening = matches!(request, DriverRpcRequest::Connect { .. });
         let closing = matches!(request, DriverRpcRequest::Disconnect);
         let id = self.worker.next();
         let line = encode_frame(&(self.channel, RpcEnvelope { id, request }))?;
@@ -180,13 +183,16 @@ impl Lease {
             self.worker.queue.send(Call { id, line, pending }).is_ok(),
             "SQLite worker exited. Reconnect and verify any writes."
         );
+        // Even a cancelled login needs a disconnect once queued. If encoding
+        // failed, the worker has never seen this channel.
+        self.opened |= opening;
         Ok(())
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.permit.is_some() {
+        if self.opened && self.permit.is_some() {
             let _ = self.send(DriverRpcRequest::Disconnect, None);
         }
     }

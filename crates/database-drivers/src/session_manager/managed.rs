@@ -21,6 +21,58 @@ struct Handle {
     engine: EngineKind,
     cancelled: CancellationToken,
     lease: Weak<DriverSlot>,
+    // Serialize context changes and dispatch without holding the lease while
+    // queued. A disconnect must still be able to revoke a waiting operation.
+    context: tokio::sync::Mutex<SessionContext>,
+}
+
+#[derive(Default)]
+struct SessionContext {
+    user_transaction: bool,
+}
+
+impl SessionContext {
+    // Observe only successful explicit transaction commands. The client also
+    // uses this path for packaged drivers and needs no extra server query.
+    fn observe_postgres(&mut self, query: &str) {
+        for statement in split_sql_statements(query) {
+            let mut words = statement.split_whitespace().map(str::to_ascii_uppercase);
+            let Some(command) = words.next() else {
+                continue;
+            };
+            match command.as_str() {
+                "BEGIN" => self.user_transaction = true,
+                "START" if words.next().as_deref() == Some("TRANSACTION") => {
+                    self.user_transaction = true
+                }
+                "PREPARE" if words.next().as_deref() == Some("TRANSACTION") => {
+                    self.user_transaction = false
+                }
+                "END" | "COMMIT" | "ABORT" | "ROLLBACK" => {
+                    let mut next = words.next();
+                    if matches!(next.as_deref(), Some("WORK" | "TRANSACTION")) {
+                        next = words.next();
+                    }
+                    if !matches!(next.as_deref(), Some("TO" | "PREPARED")) {
+                        self.user_transaction = next.as_deref() == Some("AND")
+                            && words.next().as_deref() == Some("CHAIN");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn verify_database(expected: Option<&str>, actual: Option<&str>) -> Result<()> {
+    if let Some(target) = expected.filter(|db| !db.is_empty())
+        && actual != Some(target)
+    {
+        bail!(
+            "This tab targets {target}, but the session database changed. Select {target} and run again. No SQL was sent."
+        );
+    }
+    Ok(())
 }
 
 impl ManagedSession {
@@ -38,6 +90,7 @@ impl ManagedSession {
             engine,
             cancelled,
             lease: Arc::downgrade(&owner),
+            context: Default::default(),
         });
         Self {
             handle,
@@ -99,6 +152,7 @@ impl DatabaseSession for Handle {
     }
 
     async fn set_active_database(&self, database: &str) -> Result<()> {
+        let _context = self.context.lock().await;
         self.driver()?.set_active_database(database).await
     }
 
@@ -111,7 +165,49 @@ impl DatabaseSession for Handle {
     }
 
     async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult> {
-        self.driver()?.execute(query, max_rows).await
+        if !matches!(self.engine, EngineKind::SqlServer | EngineKind::PostgreSql) {
+            return self.driver()?.execute(query, max_rows).await;
+        }
+        let mut context = self.context.lock().await;
+        let result = self.driver()?.execute(query, max_rows).await?;
+        if self.engine == EngineKind::PostgreSql {
+            context.observe_postgres(query);
+        }
+        Ok(result)
+    }
+
+    async fn execute_in_database(
+        &self,
+        expected: Option<&str>,
+        query: &str,
+        max_rows: usize,
+    ) -> Result<(QueryResult, Option<String>)> {
+        anyhow::ensure!(
+            self.engine == EngineKind::SqlServer,
+            "Expected a SQL Server session"
+        );
+        let _context = self.context.lock().await;
+        let driver = self.driver()?;
+        verify_database(expected, driver.active_database().as_deref())?;
+        let result = driver.execute(query, max_rows).await?;
+        Ok((result, driver.active_database()))
+    }
+
+    async fn apply_grid_changes(
+        &self,
+        expected: Option<&str>,
+        statements: &[String],
+    ) -> Result<AppliedChanges> {
+        let context = self.context.lock().await;
+        let driver = self.driver()?;
+        if self.engine == EngineKind::SqlServer {
+            verify_database(expected, driver.active_database().as_deref())?;
+        }
+        let count = driver.execute_batch_statements(statements).await?;
+        Ok(AppliedChanges {
+            statements: count,
+            in_user_transaction: context.user_transaction,
+        })
     }
 
     async fn fetch_table_page(
@@ -153,6 +249,7 @@ impl DatabaseSession for Handle {
     }
 
     async fn execute_batch_statements(&self, statements: &[String]) -> Result<u64> {
+        let _context = self.context.lock().await;
         self.driver()?.execute_batch_statements(statements).await
     }
 
@@ -169,5 +266,33 @@ impl DatabaseSession for Handle {
             lease.driver.close().await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaced_sql_server_must_match_the_tabs_database() {
+        assert!(verify_database(Some("sales"), Some("master")).is_err());
+        assert!(verify_database(Some("sales"), None).is_err());
+        assert!(verify_database(Some("sales"), Some("sales")).is_ok());
+        assert!(verify_database(None, Some("master")).is_ok());
+    }
+
+    #[test]
+    fn grid_status_follows_explicit_transactions_and_savepoints() {
+        let mut context = SessionContext::default();
+        context.observe_postgres("/* first */ START TRANSACTION; SAVEPOINT s; ROLLBACK WORK TO s");
+        assert!(context.user_transaction);
+        context.observe_postgres("COMMIT AND CHAIN");
+        assert!(context.user_transaction);
+        context.observe_postgres("ROLLBACK AND NO CHAIN");
+        assert!(!context.user_transaction);
+        context.observe_postgres("BEGIN; SELECT 'COMMIT';");
+        assert!(context.user_transaction);
+        context.observe_postgres("END");
+        assert!(!context.user_transaction);
     }
 }
