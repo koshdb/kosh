@@ -17,6 +17,19 @@ use std::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// Redirects can include signed URLs. Keep them out of status notices and logs.
+fn download_error(error: reqwest::Error) -> anyhow::Error {
+    if error.is_timeout() {
+        anyhow::anyhow!("Driver download timed out. Check your connection and try again.")
+    } else if let Some(status) = error.status() {
+        anyhow::anyhow!("Driver download failed (HTTP {status}). Try again later.")
+    } else if error.is_connect() {
+        anyhow::anyhow!("Could not connect to the driver host. Check your network settings.")
+    } else {
+        anyhow::anyhow!("Driver download interrupted. Try again from Marketplace.")
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Package {
     asset: String,
@@ -76,16 +89,21 @@ impl Package {
         let response = client
             .user_agent(concat!("Kosh/", env!("CARGO_PKG_VERSION")))
             .https_only(true)
+            .connect_timeout(Duration::from_secs(12))
+            .read_timeout(Duration::from_secs(30))
             .timeout(Duration::from_secs(120))
             .build()?
             .get(url)
             .send()
-            .await?
-            .error_for_status()?;
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(download_error)?;
         self.install_stream(
             path,
             repair,
-            response.bytes_stream().map(|item| item.map_err(Into::into)),
+            response
+                .bytes_stream()
+                .map(|item| item.map_err(download_error)),
         )
         .await
     }
@@ -247,6 +265,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_download_hides_the_redirect_url() -> Result<()> {
+        database_drivers::ensure_tls_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/driver?signature=private", listener.local_addr()?);
+        let error = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(150))
+            .build()?
+            .get(url)
+            .send()
+            .await
+            .unwrap_err();
+        let message = format!("{:#}", download_error(error));
+        assert!(message.contains("timed out"));
+        assert!(!message.contains("private"));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn interrupted_and_conflicting_installs_leave_no_partial_files() -> Result<()> {
         use futures::{FutureExt, stream};
         let dir = tempfile::tempdir()?;
@@ -327,8 +364,16 @@ mod tests {
             if std::env::var_os("KOSH_TEST_HTTPS_PORT").is_some() {
                 if engine == EngineKind::Sqlite {
                     // HTTP error, truncation, and incorrect hash, in that order.
-                    for _ in 0..3 {
-                        assert!(pkg.prepare(root, &engine, true).await.is_err());
+                    for attempt in 0..3 {
+                        let error = pkg
+                            .prepare(root, &engine, true)
+                            .await
+                            .err()
+                            .context("Accepted invalid driver response")?;
+                        if attempt == 0 {
+                            assert!(error.to_string().contains("HTTP 503"));
+                            assert!(!error.to_string().contains("https://"));
+                        }
                         assert!(!pkg.path(root).try_exists()?);
                     }
                     let (first, second) = tokio::join!(

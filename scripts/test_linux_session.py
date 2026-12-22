@@ -155,14 +155,19 @@ def main():
     parser.add_argument("version")
     parser.add_argument("--require-budget", action="store_true")
     args = parser.parse_args()
-    for isolated in (False, True):
-        run_session(args, isolated)
+    # Exercise both a fresh dock and a real restored layout. The very first
+    # shortcut must work without a click or a focus-changing command.
+    layout = run_session(args, False)
+    run_session(args, True, layout)
 
 
-def run_session(args, isolated):
+def run_session(args, isolated, layout=None):
     with tempfile.TemporaryDirectory(prefix="kosh-session-") as directory:
         home = Path(directory)
         config, package = fixture(home, args.driver, args.version, isolated)
+        dock = config / "workspace_layout.json"
+        if layout is not None:
+            dock.write_bytes(layout)
         runtime = home / "run"
         runtime.mkdir(mode=0o700)
         env = dict(os.environ, HOME=directory, XDG_CONFIG_HOME=str(config.parent),
@@ -186,6 +191,7 @@ def run_session(args, isolated):
             if args.require_budget:
                 raise SystemExit("Desktop and drivers exceeded the 150 MB memory budget")
             print("::warning::Desktop and drivers exceeded the 150 MB memory budget")
+        return dock.read_bytes()
 
 
 if __name__ == "__main__":
