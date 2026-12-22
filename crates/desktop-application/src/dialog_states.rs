@@ -341,12 +341,17 @@ impl ConnectionModalState {
     }
 
     pub fn single_session(&self) -> bool {
-        self.preserved_options.get("server_connection_limit").is_some_and(|v| v.trim() == "1")
+        database_drivers::session_manager::profile_limit(
+            &self.engine,
+            self.preserved_options.get("server_connection_limit").map(String::as_str),
+        ) == 1
     }
 
     pub fn set_single_session(&mut self, single: bool) {
         if single {
             self.preserved_options.insert("server_connection_limit".into(), "1".into());
+        } else if matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            self.preserved_options.insert("server_connection_limit".into(), "2".into());
         } else {
             self.preserved_options.remove("server_connection_limit");
         }

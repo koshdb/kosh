@@ -28,16 +28,28 @@ pub fn server_connection_limit(profile: &ConnectionProfile) -> Option<usize> {
         EngineKind::LibSql if remote_uri(profile).is_none() => None,
         // Keep room for the driver's separate monitoring connection.
         EngineKind::MongoDb => Some(1),
-        _ => Some(match profile.options.get("server_connection_limit") {
-            Some(value) if value.trim() == "1" => 1,
-            _ => 2,
-        }),
+        _ => Some(profile_limit(
+            &profile.engine,
+            profile
+                .options
+                .get("server_connection_limit")
+                .map(String::as_str),
+        )),
+    }
+}
+
+pub fn profile_limit(engine: &EngineKind, setting: Option<&str>) -> usize {
+    match setting.map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ if matches!(engine, EngineKind::MySql | EngineKind::MariaDb) => 1,
+        _ => 2,
     }
 }
 
 type Endpoint = (String, u16);
 
-fn endpoint(host: &str, port: u16) -> Endpoint {
+pub(crate) fn endpoint(host: &str, port: u16) -> Endpoint {
     let host = host.trim().trim_end_matches('.').trim_matches(['[', ']']);
     let name = if host.is_empty() || host.starts_with('/') {
         "localhost".into()
@@ -255,6 +267,17 @@ mod tests {
     }
 
     #[test]
+    fn mysql_two_sessions_require_an_explicit_choice() {
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            for setting in [None, Some("1"), Some("0"), Some("99"), Some("")] {
+                assert_eq!(profile_limit(&engine, setting), 1);
+            }
+            assert_eq!(profile_limit(&engine, Some(" 2 ")), 2);
+        }
+        assert_eq!(profile_limit(&EngineKind::PostgreSql, None), 2);
+    }
+
+    #[test]
     fn endpoints_ignore_credentials_and_normalize_default_ports_and_loopbacks() {
         let mut p = ConnectionProfile::new("test", EngineKind::MySql);
         let local = endpoints(&p);
@@ -343,13 +366,16 @@ mod tests {
         let mut p = ConnectionProfile::new("test", EngineKind::MariaDb);
         let mut single = ConnectionProfile::new("test", EngineKind::MySql);
         strict(&mut single);
+        assert_eq!(limits.usage(&p), Some((0, 1)));
+        p.options
+            .insert("server_connection_limit".into(), "2".into());
         let pending = (0..32).map(|i| {
             let limits = limits.clone();
             tokio::spawn(async move {
                 let mut p = ConnectionProfile::new("test", EngineKind::MySql);
                 p.username = i.to_string();
                 p.options
-                    .insert("server_connection_limit".into(), "99".into());
+                    .insert("server_connection_limit".into(), "2".into());
                 limits.reserve(&p).await
             })
         });

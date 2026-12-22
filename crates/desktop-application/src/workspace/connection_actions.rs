@@ -174,8 +174,9 @@ impl KoshWorkspace {
                         let summary = format!("Connection failed ({}): {err:#}", profile.name);
                         record_diag_error("connect", &summary, Some(&format!("{err:?}")));
                         this.status_notice = summary.clone();
-                        let at_limit = !this.manager.is_connected(profile_id)
-                            && this.manager.server_usage(&profile).is_some_and(|(used, cap)| used >= cap);
+                        let at_limit = format!("{err:#}").contains("New logins paused")
+                            || (!this.manager.is_connected(profile_id)
+                                && this.manager.server_usage(&profile).is_some_and(|(used, cap)| used >= cap));
                         let ws_weak = cx.weak_entity();
                         push_action_toast(
                             ActionToast {

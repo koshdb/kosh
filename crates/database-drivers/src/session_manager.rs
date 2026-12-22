@@ -16,7 +16,9 @@ use tokio_util::sync::CancellationToken;
 mod managed;
 use managed::ManagedSession;
 mod server_limits;
-pub use server_limits::server_connection_limit;
+pub use server_limits::{profile_limit, server_connection_limit};
+#[cfg(feature = "driver-mysql")]
+pub(crate) use server_limits::endpoint;
 use server_limits::{Permit, ServerLimits};
 
 static INIT_RUSTLS_PROVIDER: Once = Once::new();

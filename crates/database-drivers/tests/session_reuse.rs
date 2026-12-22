@@ -29,6 +29,9 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
         profile.username = username.into();
         profile.database = database.into();
         profile.tls_mode = TlsMode::Disable;
+        profile
+            .options
+            .insert("server_connection_limit".into(), "2".into());
         let sessions =
             futures::future::try_join_all((0..32).map(|_| manager.connect(&profile))).await?;
         let session = &sessions[0];
@@ -37,9 +40,19 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
         if profile.engine == EngineKind::PostgreSql {
             session.execute("CREATE TEMP TABLE draft(n int)", 1).await?;
             let edit = ["INSERT INTO draft VALUES (1)".to_string()];
-            assert!(!session.apply_grid_changes(None, &edit).await?.in_user_transaction);
+            assert!(
+                !session
+                    .apply_grid_changes(None, &edit)
+                    .await?
+                    .in_user_transaction
+            );
             session.execute("BEGIN", 1).await?;
-            assert!(sessions[1].apply_grid_changes(None, &edit).await?.in_user_transaction);
+            assert!(
+                sessions[1]
+                    .apply_grid_changes(None, &edit)
+                    .await?
+                    .in_user_transaction
+            );
             session.execute("ROLLBACK", 1).await?;
             let result = session.execute("SELECT * FROM draft", 5).await?;
             assert_eq!(result.grid.row_count, 1);
@@ -179,19 +192,19 @@ async fn pending_mysql_logins_count_before_handshake_and_release_on_cancel() -> 
 
     timeout(deadline, manager.disconnect(profile.id)).await??;
     assert!(pending.await?.is_err());
-    assert_eq!(manager.server_usage(&other), Some((0, 2)));
+    assert_eq!(manager.server_usage(&other), Some((0, 1)));
 
     let aborted = tokio::spawn(manager.load_catalog(other.clone(), None));
     let (_socket, _) = timeout(deadline, listener.accept()).await??;
     aborted.abort();
     assert!(aborted.await.unwrap_err().is_cancelled());
-    assert_eq!(manager.server_usage(&other), Some((0, 2)));
+    assert_eq!(manager.server_usage(&other), Some((0, 1)));
 
     let rejected = tokio::spawn(manager.load_catalog(other.clone(), None));
     let (socket, _) = timeout(deadline, listener.accept()).await??;
     drop(socket);
     assert!(timeout(deadline, rejected).await??.is_err());
-    assert_eq!(manager.server_usage(&other), Some((0, 2)));
+    assert_eq!(manager.server_usage(&other), Some((0, 1)));
     Ok(())
 }
 
@@ -244,5 +257,56 @@ async fn abandoned_close_and_manager_drop_revoke_handles() -> anyhow::Result<()>
     last.ping().await?;
     drop(manager);
     assert!(last.ping().await.is_err());
+    Ok(())
+}
+
+#[cfg(feature = "driver-mysql")]
+#[tokio::test]
+async fn mysql_capacity_refusals_pause_only_the_affected_logins() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
+
+    // Protocol error before authentication. No credentials or live server required.
+    async fn refuse(listener: &TcpListener, code: u16) -> anyhow::Result<()> {
+        let (mut socket, _) = listener.accept().await?;
+        let text = b"#08004Too many connections";
+        let [low, high] = code.to_le_bytes();
+        socket
+            .write_all(&[(text.len() + 3) as u8, 0, 0, 0, 0xff, low, high])
+            .await?;
+        socket.write_all(text).await?;
+        Ok(())
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut p = ConnectionProfile::new("test", EngineKind::MySql);
+    p.host = "127.0.0.1".into();
+    p.port = Some(listener.local_addr()?.port());
+    p.username = "first".into();
+    let manager = ConnectionManager::new()?;
+    let deadline = Duration::from_secs(4);
+    for (user, code) in [("first", 1203u16), ("second", 1040)] {
+        p.username = user.into();
+        let (login, reply) = timeout(deadline, async {
+            tokio::join!(manager.connect(&p), refuse(&listener, code))
+        })
+        .await?;
+        reply?;
+        assert!(login.err().unwrap().to_string().contains(&code.to_string()));
+        if code == 1040 {
+            p.username = "third".into();
+        }
+        p.id = uuid::Uuid::new_v4();
+        for _ in 0..10 {
+            let err = timeout(deadline, manager.connect(&p)).await?.err().unwrap();
+            assert!(err.to_string().contains("New logins paused"));
+        }
+        assert_eq!(manager.server_usage(&p), Some((0, 1)));
+        assert!(
+            timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
     Ok(())
 }

@@ -1,3 +1,5 @@
+mod login;
+
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
@@ -201,9 +203,7 @@ impl MysqlSession {
         }
 
         // Respect server capacity errors. Retrying 1040 adds load at saturation.
-        let mut conn = tokio::time::timeout(self.conn_timeout, Conn::new(opts))
-            .await
-            .context("MySQL/MariaDB connection timed out")??;
+        let mut conn = login::connect(opts, self.conn_timeout).await?;
 
         let exec_ms = (self.query_timeout.as_millis() as u64).min(600_000);
         let _ = tokio::time::timeout(
@@ -293,6 +293,7 @@ impl DatabaseSession for MysqlSession {
         };
         match res {
             Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) if !is_mysql_reconnectable_error(&err) => Err(err.into()),
             _ => {
                 let conn = self.open_fresh_conn(&mut guard).await?;
                 tokio::time::timeout(self.conn_timeout, conn.query_drop("SELECT 1"))
@@ -760,7 +761,9 @@ impl DatabaseSession for MysqlSession {
             ObjectKind::Routine => format!("SHOW CREATE PROCEDURE {target}"),
             _ => format!("SHOW CREATE TABLE {target}"),
         };
-        let res = self.execute(&q, 1).await?;
+        // A generated SHOW CREATE needs no persistent session state.
+        let mut guard = self.conn_state.lock().await;
+        let res = self.execute_single_with_retry(&mut guard, &q, 1).await?;
         Ok(res
             .grid
             .get(0, 1)
