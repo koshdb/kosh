@@ -1,6 +1,6 @@
 pkgbase = kosh
 	pkgdesc = Native GPU-accelerated multi-database IDE built with Rust and GPUI
-	pkgver = 0.5.7
+	pkgver = 0.6.1
 	pkgrel = 1
 	url = https://kosh.cc.cd
 	arch = x86_64
@@ -20,7 +20,7 @@ pkgbase = kosh
 	depends = vulkan-icd-loader
 	depends = wayland
 	depends = openssl
-	source = Kosh-0.5.7-source.tar.gz::https://github.com/koshdb/kosh/releases/download/v0.5.7/Kosh-0.5.7-source.tar.gz
-	sha256sums = ec893199adb4b238021ddfabbc900960dc17e75add205ffd58a7fa3eec90c01f
+	source = Kosh-0.6.1-source.tar.gz::https://github.com/koshdb/kosh/releases/download/v0.6.1/Kosh-0.6.1-source.tar.gz
+	sha256sums = 2e91b28cfb94ca36895fcacacd91e7bc5b4a527c587cc19cfb33065ec0610f02
 
 pkgname = kosh

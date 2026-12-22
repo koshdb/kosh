@@ -1,6 +1,6 @@
 # Arch Linux / Manjaro / EndeavourOS prebuilt binary PKGBUILD (AUR: kosh-bin)
 pkgname=kosh-bin
-pkgver=0.5.7
+pkgver=0.6.1
 pkgrel=1
 pkgdesc="Native GPU-accelerated multi-database IDE built with Rust and GPUI"
 arch=('x86_64' 'aarch64')
@@ -20,8 +20,8 @@ depends=(
 )
 source_x86_64=("https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-amd64.deb")
 source_aarch64=("https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-arm64.deb")
-sha256sums_x86_64=('1ec46d272dff3f879502fe20b86c890abcdce46440a32f37c5a6bb236bfa7e80')
-sha256sums_aarch64=('0ec1a58305ccd34cbb9038f763d6297a704a0af8ef5d1f726a0b38c547f9af34')
+sha256sums_x86_64=('9d97fed2236758a0323f72ce213ce8b02a2f4cd2b1d2f4980c0d6fc1e1ce365a')
+sha256sums_aarch64=('d34c5f28f1e7651b3961dc942bd6b276911f0502912fc975f3ed1843542487ff')
 
 package() {
   bsdtar -xf data.tar.* -C "$pkgdir/"

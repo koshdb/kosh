@@ -1,6 +1,6 @@
-# Workbench 0.6
+# Workbench 0.6.1
 
-This branch is in development. The download links in the repository point to the last published build.
+[Download Kosh](https://kosh.cc.cd/download) · [Driver catalog](https://kosh.cc.cd/drivers/) · [Extensions and themes](https://kosh.cc.cd/extensions/)
 
 ## Start with a connection
 
