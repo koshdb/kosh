@@ -1,6 +1,10 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
+use database_domain::{
+    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind, GridData,
+    IndexInfo, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, Value,
+};
 use futures::{StreamExt as _, TryStreamExt};
 use mongodb::{
     Client,
@@ -12,14 +16,9 @@ use parking_lot::RwLock;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use database_domain::{
-    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    GridData, IndexInfo, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, Value,
-};
 
 use crate::session_manager::{
-    DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider,
-    query_timeout_for,
+    DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider, query_timeout_for,
 };
 
 pub struct MongoSession {
@@ -75,15 +74,24 @@ async fn mongo_options(profile: &ConnectionProfile, timeout: Duration) -> Result
 }
 
 fn mongo_pipeline(raw: Option<&serde_json::Value>, read_only: bool) -> Result<Vec<Document>> {
-    let Some(raw) = raw else { return Ok(Vec::new()) };
-    let stages = raw.as_array().context("MongoDB pipeline must be an array")?;
-    stages.iter().map(|stage| {
-        let stage = mongodb::bson::to_document(stage)?;
-        if read_only && (stage.contains_key("$out") || stage.contains_key("$merge")) {
-            anyhow::bail!("Read-Only mode blocks $out and $merge because they write to a collection.");
-        }
-        Ok(stage)
-    }).collect()
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let stages = raw
+        .as_array()
+        .context("MongoDB pipeline must be an array")?;
+    stages
+        .iter()
+        .map(|stage| {
+            let stage = mongodb::bson::to_document(stage)?;
+            if read_only && (stage.contains_key("$out") || stage.contains_key("$merge")) {
+                anyhow::bail!(
+                    "Read-Only mode blocks $out and $merge because they write to a collection."
+                );
+            }
+            Ok(stage)
+        })
+        .collect()
 }
 
 impl MongoSession {
@@ -173,39 +181,36 @@ impl DatabaseSession for MongoSession {
         db_names.truncate(12);
 
         // Phase 1: list collections sequentially across capped databases to avoid connection bursts
-        let mut coll_lists: Vec<(String, Vec<(String, TableKind)>)> = Vec::with_capacity(db_names.len());
+        let mut coll_lists: Vec<(String, Vec<(String, TableKind)>)> =
+            Vec::with_capacity(db_names.len());
         for db_name in db_names {
             let db = self.client.database(&db_name);
-            let specs: Vec<(String, TableKind)> = match tokio::time::timeout(
-                Duration::from_secs(5),
-                db.list_collections(),
-            )
-            .await
-            {
-                Ok(Ok(cursor)) => {
-                    let items: Vec<mongodb::results::CollectionSpecification> =
-                        cursor.try_collect().await.unwrap_or_default();
-                    items
+            let specs: Vec<(String, TableKind)> =
+                match tokio::time::timeout(Duration::from_secs(5), db.list_collections()).await {
+                    Ok(Ok(cursor)) => {
+                        let items: Vec<mongodb::results::CollectionSpecification> =
+                            cursor.try_collect().await.unwrap_or_default();
+                        items
+                            .into_iter()
+                            .filter(|s| !s.name.starts_with("system."))
+                            .map(|s| {
+                                let kind = match s.collection_type {
+                                    CollectionType::View => TableKind::View,
+                                    _ => TableKind::Collection,
+                                };
+                                (s.name, kind)
+                            })
+                            .collect()
+                    }
+                    _ => db
+                        .list_collection_names()
+                        .await
+                        .unwrap_or_default()
                         .into_iter()
-                        .filter(|s| !s.name.starts_with("system."))
-                        .map(|s| {
-                            let kind = match s.collection_type {
-                                CollectionType::View => TableKind::View,
-                                _ => TableKind::Collection,
-                            };
-                            (s.name, kind)
-                        })
-                        .collect()
-                }
-                _ => db
-                    .list_collection_names()
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|n| !n.starts_with("system."))
-                    .map(|n| (n, TableKind::Collection))
-                    .collect(),
-            };
+                        .filter(|n| !n.starts_with("system."))
+                        .map(|n| (n, TableKind::Collection))
+                        .collect(),
+                };
             coll_lists.push((db_name, specs));
         }
 
@@ -216,7 +221,13 @@ impl DatabaseSession for MongoSession {
             for (coll_name, kind) in specs {
                 let sample_schema = total_colls < 24 && *kind == TableKind::Collection;
                 total_colls += 1;
-                jobs.push((db_ix, db_name.clone(), coll_name.clone(), *kind, sample_schema));
+                jobs.push((
+                    db_ix,
+                    db_name.clone(),
+                    coll_name.clone(),
+                    *kind,
+                    sample_schema,
+                ));
             }
         }
 
@@ -248,7 +259,9 @@ impl DatabaseSession for MongoSession {
                             None
                         };
                         let indexes = if do_sample {
-                            match tokio::time::timeout(Duration::from_secs(2), coll.list_indexes()).await {
+                            match tokio::time::timeout(Duration::from_secs(2), coll.list_indexes())
+                                .await
+                            {
                                 Ok(Ok(cursor)) => cursor
                                     .try_collect::<Vec<_>>()
                                     .await
@@ -266,16 +279,14 @@ impl DatabaseSession for MongoSession {
                                             .unwrap_or_else(|| cols.join(", "));
                                         let unique = opts.and_then(|o| o.unique).unwrap_or(false)
                                             || name == "_id_";
-                                        let index_type = if opts
-                                            .and_then(|o| o.expire_after)
-                                            .is_some()
-                                        {
-                                            Some("TTL".to_string())
-                                        } else if unique {
-                                            Some("UNIQUE".to_string())
-                                        } else {
-                                            Some("BTREE".to_string())
-                                        };
+                                        let index_type =
+                                            if opts.and_then(|o| o.expire_after).is_some() {
+                                                Some("TTL".to_string())
+                                            } else if unique {
+                                                Some("UNIQUE".to_string())
+                                            } else {
+                                                Some("BTREE".to_string())
+                                            };
                                         IndexInfo {
                                             name,
                                             columns: cols,
@@ -390,7 +401,11 @@ impl DatabaseSession for MongoSession {
         }
         if lower == "show collections" || lower == "show tables" {
             let db_name = self.active_db.read().clone();
-            let names = self.client.database(&db_name).list_collection_names().await?;
+            let names = self
+                .client
+                .database(&db_name)
+                .list_collection_names()
+                .await?;
             let docs: Vec<Document> = names
                 .into_iter()
                 .map(|c| doc! { "collection": c, "database": &db_name })
@@ -427,7 +442,10 @@ impl DatabaseSession for MongoSession {
         let db = self.client.database(&db_name);
 
         if let Some(coll_name) = obj.get("find").and_then(|v| v.as_str()) {
-            let filter_json = obj.get("filter").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let filter_json = obj
+                .get("filter")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
             let filter: Document = mongodb::bson::to_document(&filter_json)?;
             let limit = obj
                 .get("limit")
@@ -780,7 +798,10 @@ pub fn translate_mongosh_or_relaxed_json(input: &str) -> Result<String> {
             .trim()
             .trim_matches(['"', '\'', '`'])
             .to_string();
-        let rem = inner[close_paren + 1..].trim().strip_prefix('.').unwrap_or("");
+        let rem = inner[close_paren + 1..]
+            .trim()
+            .strip_prefix('.')
+            .unwrap_or("");
         (raw_coll, rem)
     } else if let Some((c, rem)) = after_db.split_once('.') {
         (c.trim().to_string(), rem.trim())
@@ -788,7 +809,9 @@ pub fn translate_mongosh_or_relaxed_json(input: &str) -> Result<String> {
         anyhow::bail!("Expected method call after db.<collection>, e.g. db.users.find({{}})");
     };
 
-    let open_paren = rest.find('(').context("Expected '(' after MongoDB method")?;
+    let open_paren = rest
+        .find('(')
+        .context("Expected '(' after MongoDB method")?;
     let method = rest[..open_paren].trim();
     let args_and_chain = &rest[open_paren + 1..];
     let (first_call_args, tail_chain) = split_balanced_call(args_and_chain)?;
@@ -946,7 +969,12 @@ fn normalize_extended_json_helpers(src: &str) -> String {
     // Strip comments/trailing commas, convert single-quoted strings & bare JS keys to strict JSON,
     // and expand ObjectId("...") / ISODate("...") / UUID("...") / NumberInt/Long helpers.
     let mut out = src.to_string();
-    for (helper, ext_key) in [("ObjectId(", "$oid"), ("ISODate(", "$date"), ("UUID(", "$uuid"), ("new Date(", "$date")] {
+    for (helper, ext_key) in [
+        ("ObjectId(", "$oid"),
+        ("ISODate(", "$date"),
+        ("UUID(", "$uuid"),
+        ("new Date(", "$date"),
+    ] {
         while let Some(pos) = out.find(helper) {
             let after = &out[pos + helper.len()..];
             if let Some(close) = after.find(')') {
@@ -1136,7 +1164,10 @@ mod tests {
         for uri in [None, Some(direct), Some(replica)] {
             profile.uri = uri.map(str::to_owned);
             let options = mongo_options(&profile, timeout).await.unwrap();
-            assert_eq!(options.server_monitoring_mode, Some(ServerMonitoringMode::Poll));
+            assert_eq!(
+                options.server_monitoring_mode,
+                Some(ServerMonitoringMode::Poll)
+            );
             assert_eq!(options.max_pool_size, Some(1));
             assert_eq!(options.max_connecting, Some(1));
             assert_eq!(options.min_pool_size, Some(0));

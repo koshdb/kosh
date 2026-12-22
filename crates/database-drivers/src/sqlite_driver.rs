@@ -1,17 +1,20 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use parking_lot::Mutex;
-use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
-use std::sync::Arc;
-use std::time::Instant;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    ForeignKeyInfo, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
-    TableKind, TableRef, TriggerInfo,
+    ForeignKeyInfo, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo, TableKind,
+    TableRef, TriggerInfo,
 };
+use parking_lot::Mutex;
+use rusqlite::{
+    Connection,
+    hooks::{AuthAction, AuthContext, Authorization},
+};
+use std::sync::Arc;
+use std::time::Instant;
 
-use crate::session_manager::{DatabaseSession, ObjectKind};
 use crate::sample_playground_datasets::SAMPLE_SQLITE_SEED_SQL;
+use crate::session_manager::{DatabaseSession, ObjectKind};
 
 mod preview;
 
@@ -84,7 +87,10 @@ impl SqliteSession {
                 }))?;
             }
             // Stop long-running VM programs as well as queued calls.
-            conn.progress_handler(4096, Some(move || stopped.load(std::sync::atomic::Ordering::Relaxed)))?;
+            conn.progress_handler(
+                4096,
+                Some(move || stopped.load(std::sync::atomic::Ordering::Relaxed)),
+            )?;
             Ok(conn)
         })
         .await??;
@@ -106,7 +112,8 @@ impl DatabaseSession for SqliteSession {
     }
 
     fn interrupt(&self) {
-        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
         self.interrupt.interrupt();
     }
 
@@ -150,8 +157,10 @@ impl DatabaseSession for SqliteSession {
             // or run ANALYZE just to populate the explorer.
             let mut estimates = std::collections::HashMap::new();
             if let Ok(mut stats) = guard.prepare(
-                "SELECT tbl, MAX(CAST(stat AS INTEGER)) FROM main.sqlite_stat1 GROUP BY tbl"
-            ) && let Ok(entries) = stats.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))) {
+                "SELECT tbl, MAX(CAST(stat AS INTEGER)) FROM main.sqlite_stat1 GROUP BY tbl",
+            ) && let Ok(entries) = stats.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+            }) {
                 estimates.extend(entries.flatten());
             }
             for (name, kind_str, ddl) in objects {
@@ -176,9 +185,9 @@ impl DatabaseSession for SqliteSession {
                             is_primary_key: pk > 0,
                             is_unique: pk > 0,
                             auto_increment: pk > 0
-                                && ddl
-                                    .as_deref()
-                                    .is_some_and(|s| s.to_ascii_uppercase().contains("AUTOINCREMENT")),
+                                && ddl.as_deref().is_some_and(|s| {
+                                    s.to_ascii_uppercase().contains("AUTOINCREMENT")
+                                }),
                             comment: None,
                         })
                     });
@@ -284,7 +293,8 @@ impl DatabaseSession for SqliteSession {
 
             // SQLite resolves table identifiers case-insensitively (ASCII),
             // but foreign_key_list returns the spelling used by REFERENCES.
-            let names: std::collections::HashMap<_, _> = tables.iter()
+            let names: std::collections::HashMap<_, _> = tables
+                .iter()
                 .map(|table| (table.name.to_ascii_lowercase(), table.name.clone()))
                 .collect();
             for table in tables.iter_mut().chain(&mut views) {
@@ -296,7 +306,8 @@ impl DatabaseSession for SqliteSession {
             }
 
             let mut sequences = Vec::new();
-            if let Ok(mut seq_stmt) = guard.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name")
+            if let Ok(mut seq_stmt) =
+                guard.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name")
                 && let Ok(seq_iter) = seq_stmt.query_map([], |r| {
                     Ok(SequenceInfo {
                         name: r.get::<_, String>(0)?,
@@ -356,12 +367,7 @@ impl DatabaseSession for SqliteSession {
 
             let columns: Vec<ColumnMeta> = stmt
                 .columns()
-                .map(|c| {
-                    ColumnMeta::simple(
-                        c.name(),
-                        c.decl_type().unwrap_or("TEXT"),
-                    )
-                })
+                .map(|c| ColumnMeta::simple(c.name(), c.decl_type().unwrap_or("TEXT")))
                 .collect();
 
             let (grid, budget, has_more) = preview::read(stmt, max_rows)?;
@@ -581,7 +587,10 @@ impl DatabaseSession for SqliteSession {
 }
 
 fn check_open(cancelled: &std::sync::atomic::AtomicBool) -> Result<()> {
-    anyhow::ensure!(!cancelled.load(std::sync::atomic::Ordering::Acquire), "SQLite session disconnected");
+    anyhow::ensure!(
+        !cancelled.load(std::sync::atomic::Ordering::Acquire),
+        "SQLite session disconnected"
+    );
     Ok(())
 }
 
@@ -590,20 +599,55 @@ fn check_open(cancelled: &std::sync::atomic::AtomicBool) -> Result<()> {
 fn authorize(action: AuthAction<'_>, read_only: bool, shared: bool) -> Authorization {
     use Authorization::{Allow, Deny};
     match action {
-        AuthAction::Pragma { pragma_name, pragma_value } => {
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } => {
             let name = pragma_name.to_ascii_lowercase();
-            if shared && pragma_value.is_some() && matches!(name.as_str(),
-                "hard_heap_limit" | "soft_heap_limit" | "temp_store_directory" | "data_store_directory")
+            if shared
+                && pragma_value.is_some()
+                && matches!(
+                    name.as_str(),
+                    "hard_heap_limit"
+                        | "soft_heap_limit"
+                        | "temp_store_directory"
+                        | "data_store_directory"
+                )
             {
                 return Deny;
             }
-            if !read_only || matches!(name.as_str(), "table_info" | "table_xinfo" |
-                "index_list" | "index_info" | "index_xinfo" | "foreign_key_list" |
-                "foreign_key_check" | "table_list" | "integrity_check" | "quick_check")
-                || (pragma_value.is_none() && matches!(name.as_str(), "database_list" |
-                    "user_version" | "schema_version" | "journal_mode" | "query_only" |
-                    "foreign_keys" | "encoding" | "compile_options" | "page_count" | "page_size" |
-                    "collation_list" | "function_list" | "module_list" | "pragma_list"))
+            if !read_only
+                || matches!(
+                    name.as_str(),
+                    "table_info"
+                        | "table_xinfo"
+                        | "index_list"
+                        | "index_info"
+                        | "index_xinfo"
+                        | "foreign_key_list"
+                        | "foreign_key_check"
+                        | "table_list"
+                        | "integrity_check"
+                        | "quick_check"
+                )
+                || (pragma_value.is_none()
+                    && matches!(
+                        name.as_str(),
+                        "database_list"
+                            | "user_version"
+                            | "schema_version"
+                            | "journal_mode"
+                            | "query_only"
+                            | "foreign_keys"
+                            | "encoding"
+                            | "compile_options"
+                            | "page_count"
+                            | "page_size"
+                            | "collation_list"
+                            | "function_list"
+                            | "module_list"
+                            | "pragma_list"
+                    ))
             {
                 Allow
             } else {
@@ -612,16 +656,15 @@ fn authorize(action: AuthAction<'_>, read_only: bool, shared: bool) -> Authoriza
         }
         // URI attachments can opt in to a named cross-connection page cache.
         AuthAction::Attach { .. } if shared => Deny,
-        AuthAction::Read { .. } | AuthAction::Select | AuthAction::Function { .. }
-            | AuthAction::Recursive => Allow,
+        AuthAction::Read { .. }
+        | AuthAction::Select
+        | AuthAction::Function { .. }
+        | AuthAction::Recursive => Allow,
         _ if read_only => Deny,
         _ => Allow,
     }
 }
 
 fn statements_count_estimate(batch: &str) -> u64 {
-    batch
-        .split(';')
-        .filter(|s| !s.trim().is_empty())
-        .count() as u64
+    batch.split(';').filter(|s| !s.trim().is_empty()).count() as u64
 }

@@ -3,6 +3,11 @@ mod login;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
+use database_domain::{
+    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, DbEventInfo,
+    EngineKind, ForeignKeyInfo, GridData, IndexInfo, QueryResult, RoleInfo, RoutineInfo,
+    RoutineKind, SchemaInfo, TableInfo, TableKind, TableRef, TriggerInfo, Value,
+};
 use mysql_async::{
     Conn, Opts, OptsBuilder, SslOpts, Value as MyValue, consts::ColumnType, prelude::Queryable,
 };
@@ -11,11 +16,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use database_domain::{
-    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, DbEventInfo,
-    EngineKind, ForeignKeyInfo, GridData, IndexInfo, QueryResult, RoleInfo, RoutineInfo,
-    RoutineKind, SchemaInfo, TableInfo, TableKind, TableRef, TriggerInfo, Value,
-};
 
 use crate::session_manager::{
     DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider,
@@ -100,14 +100,17 @@ impl MysqlSession {
         ensure_tls_crypto_provider();
         let conn_timeout = connect_timeout_for(profile);
         let query_timeout = query_timeout_for(profile);
-        let explicit_db = (!profile.database.trim().is_empty())
-            .then(|| profile.database.trim().to_string());
+        let explicit_db =
+            (!profile.database.trim().is_empty()).then(|| profile.database.trim().to_string());
 
         let (mut opts_builder, uri_db) = if let Some(uri) = &profile.uri
             && !uri.is_empty()
         {
             let parsed = Opts::from_url(uri).context("Invalid MySQL/MariaDB URI")?;
-            let db_from_uri = parsed.db_name().map(ToString::to_string).filter(|s| !s.is_empty());
+            let db_from_uri = parsed
+                .db_name()
+                .map(ToString::to_string)
+                .filter(|s| !s.is_empty());
             (OptsBuilder::from_opts(parsed), db_from_uri)
         } else {
             let mut b = OptsBuilder::default()
@@ -177,7 +180,8 @@ impl MysqlSession {
                 if delay.is_zero() {
                     if let Some(conn) = guard.conn.take() {
                         guard.applied_database = None;
-                        let _ = tokio::time::timeout(Duration::from_secs(2), conn.disconnect()).await;
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(2), conn.disconnect()).await;
                     }
                     guard.idle_timer_running = false;
                     return;
@@ -188,7 +192,10 @@ impl MysqlSession {
 
     async fn open_fresh_conn<'a>(&self, state: &'a mut MysqlConnState) -> Result<&'a mut Conn> {
         anyhow::ensure!(!state.closed, "MySQL session disconnected");
-        anyhow::ensure!(!state.pinned, "MySQL connection lost. Reconnect to start a new session.");
+        anyhow::ensure!(
+            !state.pinned,
+            "MySQL connection lost. Reconnect to start a new session."
+        );
         if let Some(old) = state.conn.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), old.disconnect()).await;
         }
@@ -252,7 +259,9 @@ impl MysqlSession {
 impl DatabaseSession for MysqlSession {
     async fn activity(&self) -> database_domain::SessionActivity {
         use database_domain::SessionActivity::*;
-        let Ok(state) = self.conn_state.try_lock() else { return Busy };
+        let Ok(state) = self.conn_state.try_lock() else {
+            return Busy;
+        };
         if state.closed || (state.pinned && state.conn.is_none()) {
             Unavailable
         } else if state.conn.is_none() {
@@ -310,10 +319,7 @@ impl DatabaseSession for MysqlSession {
             "TABLE_SCHEMA NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')"
                 .to_string()
         } else {
-            format!(
-                "TABLE_SCHEMA = '{}'",
-                active_db.replace('\'', "''")
-            )
+            format!("TABLE_SCHEMA = '{}'", active_db.replace('\'', "''"))
         };
 
         // Reuse our ONE single persistent connection sequentially so constrained MySQL servers
@@ -358,16 +364,21 @@ impl DatabaseSession for MysqlSession {
              LIMIT 15000"
         );
 
-        let table_rows: Vec<(String, String, String, Option<u64>)> = tokio::time::timeout(
-            Duration::from_secs(12),
-            conn.query(tables_sql),
-        )
-        .await
-        .context("MySQL table list query timed out")??;
-        let col_rows: Vec<(String, String, String, String, String, Option<String>, String)> =
-            tokio::time::timeout(Duration::from_secs(12), conn.query(cols_sql))
+        let table_rows: Vec<(String, String, String, Option<u64>)> =
+            tokio::time::timeout(Duration::from_secs(12), conn.query(tables_sql))
                 .await
-                .context("MySQL column list query timed out")??;
+                .context("MySQL table list query timed out")??;
+        let col_rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+        )> = tokio::time::timeout(Duration::from_secs(12), conn.query(cols_sql))
+            .await
+            .context("MySQL column list query timed out")??;
 
         let mut cols_map: BTreeMap<(String, String), Vec<ColumnInfo>> = BTreeMap::new();
         for (db, tbl, cname, ctype, nullable, dflt, key) in col_rows {
@@ -458,12 +469,19 @@ impl DatabaseSession for MysqlSession {
                 .ok()
                 .and_then(|r| r.ok())
                 .unwrap_or_default();
-        let fk_rows: Vec<(String, String, String, String, Option<String>, String, String)> =
-            tokio::time::timeout(Duration::from_secs(6), conn.query(fk_sql))
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_default();
+        let fk_rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+        )> = tokio::time::timeout(Duration::from_secs(6), conn.query(fk_sql))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
         let routine_rows: Vec<(String, String, String, Option<String>)> = tokio::time::timeout(
             Duration::from_secs(5),
             conn.query(format!(
@@ -681,7 +699,9 @@ impl DatabaseSession for MysqlSession {
             }
 
             let sql = database_domain::table_preview_sql(&self.engine, stmt, max_rows);
-            let res = self.execute_single_with_retry(&mut guard, &sql, max_rows).await?;
+            let res = self
+                .execute_single_with_retry(&mut guard, &sql, max_rows)
+                .await?;
             last_result = Some(res);
         }
 
@@ -725,7 +745,8 @@ impl DatabaseSession for MysqlSession {
             self.execute(&sql, limit.max(1)).await?
         } else {
             let mut guard = self.conn_state.lock().await;
-            self.execute_single_with_retry(&mut guard, &sql, limit.max(1)).await?
+            self.execute_single_with_retry(&mut guard, &sql, limit.max(1))
+                .await?
         };
         res.page_offset = offset;
         res.source_table = Some(TableRef::new(schema.map(ToString::to_string), table));
@@ -813,7 +834,10 @@ impl MysqlSession {
             } else {
                 self.open_fresh_conn(guard).await?;
             }
-            match self.run_single_stmt_on_state(guard, stmt, max_rows, started).await {
+            match self
+                .run_single_stmt_on_state(guard, stmt, max_rows, started)
+                .await
+            {
                 Ok(res) => return Ok(res),
                 Err(err)
                     if attempt == 0
@@ -876,7 +900,9 @@ impl MysqlSession {
         tokio::time::timeout(
             self.query_timeout,
             res.for_each(|row| {
-                if budget.full() { return; }
+                if budget.full() {
+                    return;
+                }
                 if grid.row_count >= max_rows {
                     has_more = true;
                     return;
@@ -1051,7 +1077,9 @@ mod tests {
         profile.port = Some(33789);
         profile.username = "root".into();
         profile.database = "kosh".into();
-        profile.options.insert("browser_idle_secs".into(), "1".into());
+        profile
+            .options
+            .insert("browser_idle_secs".into(), "1".into());
         let session = MysqlSession::connect(&profile).await?;
         assert!(!session.opts.prefer_socket());
         session.fetch_table_page(None, "sample", 0, 1).await?;

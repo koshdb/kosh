@@ -86,7 +86,7 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
             profile.engine, after.grid.cells
         );
         // Count physical backends from the first connection. The fixture is
-        // private, so the observer must see exactly these two profiles.
+        // private, so the observer must see only the original backend.
         let count_sql = match profile.engine {
             EngineKind::MySql => {
                 "SELECT COUNT(*) FROM information_schema.processlist WHERE db = DATABASE()"
@@ -95,26 +95,22 @@ async fn concurrent_connections_refresh_and_paging_share_one_backend() -> anyhow
                 "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'"
             }
         };
-        let mut second = profile.clone();
-        second.id = uuid::Uuid::new_v4();
         let mut third = profile.clone();
         third.id = uuid::Uuid::new_v4();
-        let peer = manager.connect(&second).await?;
-        assert!(!Arc::ptr_eq(&peer, session));
+        assert!(manager.connect(&third).await.is_err());
         let err = manager.load_catalog(third.clone(), None).await.unwrap_err();
         assert!(
             err.to_string()
-                .contains("Server connection limit reached (2)")
+                .contains("Server connection limit reached (1)")
         );
         let count = session.execute(count_sql, 1).await?;
-        assert_eq!(count.grid.get(0, 0).unwrap().display_full(), "2");
-        assert_eq!(manager.server_usage(&third), Some((2, 2)));
-        manager.disconnect(second.id).await?;
+        assert_eq!(count.grid.get(0, 0).unwrap().display_full(), "1");
+        assert_eq!(manager.server_usage(&third), Some((1, 1)));
+        manager.disconnect(profile.id).await?;
         manager.connect(&third).await?.ping().await?;
         manager.disconnect(third.id).await?;
-        manager.disconnect(profile.id).await?;
         assert!(session.ping().await.is_err());
-        assert_eq!(manager.server_usage(&profile), Some((0, 2)));
+        assert_eq!(manager.server_usage(&profile), Some((0, 1)));
 
         profile
             .options

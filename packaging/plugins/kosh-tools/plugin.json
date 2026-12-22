@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "kosh-tools",
+  "version": "0.6.2",
+  "description": "Check SQL syntax and browse Kosh drivers and package listings offline.",
+  "homepage": "https://kosh.cc.cd/",
+  "repository": "https://github.com/koshdb/plugin-kosh-tools",
+  "license": "Apache-2.0",
+  "keywords": ["database", "sql", "schema"]
+}

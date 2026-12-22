@@ -1,6 +1,12 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
+use database_domain::{
+    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DataTypeInfo, DatabaseInfo,
+    EngineKind, EventTriggerInfo, ExtensionInfo, ForeignKeyInfo, GridData, IndexInfo, QueryResult,
+    RoleInfo, RoutineInfo, RoutineKind, RoutineParam, SchemaInfo, SequenceInfo, TableInfo,
+    TableKind, TableRef, TlsMode, TriggerInfo, Value,
+};
 use futures::StreamExt as _;
 use parking_lot::RwLock;
 use rustls::ClientConfig;
@@ -9,16 +15,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio_postgres::{
-    Client, NoTls, Row, config::SslMode,
+    Client, NoTls, Row,
+    config::SslMode,
     types::{FromSql, Kind, Type},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
-use database_domain::{
-    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DataTypeInfo, DatabaseInfo,
-    EngineKind, EventTriggerInfo, ExtensionInfo, ForeignKeyInfo, GridData, IndexInfo, QueryResult,
-    RoleInfo, RoutineInfo, RoutineKind, RoutineParam, SchemaInfo, SequenceInfo, TableInfo,
-    TableKind, TableRef, TlsMode, TriggerInfo, Value,
-};
 
 use crate::session_manager::{
     DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider,
@@ -26,7 +27,10 @@ use crate::session_manager::{
 };
 
 enum PgState {
-    Browsing { client: Arc<Client>, last_used: Instant },
+    Browsing {
+        client: Arc<Client>,
+        last_used: Instant,
+    },
     Idle,
     Pinned(Arc<Client>),
     Closed,
@@ -109,7 +113,9 @@ impl PostgresSession {
                 tokio::time::sleep(delay).await;
                 let Some(slot) = weak.upgrade() else { return };
                 let mut state = slot.lock().await;
-                let PgState::Browsing { client, last_used } = &*state else { return };
+                let PgState::Browsing { client, last_used } = &*state else {
+                    return;
+                };
                 // All borrowers take a strong reference under this lock.
                 // Dropping the last handle ends the connection task.
                 delay = idle.saturating_sub(last_used.elapsed());
@@ -191,7 +197,12 @@ impl PostgresSession {
         let stmt_ms = (query_timeout.as_millis() as u64).min(600_000);
         let search_stmt = active_schema
             .filter(|s| !s.trim().is_empty())
-            .map(|s| format!(" SET search_path TO \"{}\", public;", s.replace('"', "\"\"")))
+            .map(|s| {
+                format!(
+                    " SET search_path TO \"{}\", public;",
+                    s.replace('"', "\"\"")
+                )
+            })
             .unwrap_or_default();
         tokio::time::timeout(
             Duration::from_secs(3),
@@ -220,15 +231,18 @@ impl PostgresSession {
             PgState::Closed => anyhow::bail!("PostgreSQL session disconnected"),
             PgState::Pinned(client) => {
                 // A reconnect here could run the next statement outside its transaction.
-                anyhow::ensure!(!client.is_closed(), "PostgreSQL connection lost. Reconnect to start a new session.");
+                anyhow::ensure!(
+                    !client.is_closed(),
+                    "PostgreSQL connection lost. Reconnect to start a new session."
+                );
                 return Ok(client.clone());
             }
             PgState::Browsing { client, .. } if !client.is_closed() => client.clone(),
             PgState::Idle | PgState::Browsing { .. } => {
                 let schema = self.active_schema.read().clone();
-                let (client, _) = Self::open_raw_client(
-                    &self.profile, self.query_timeout, schema.as_deref(),
-                ).await?;
+                let (client, _) =
+                    Self::open_raw_client(&self.profile, self.query_timeout, schema.as_deref())
+                        .await?;
                 if matches!(*state, PgState::Idle) && matches!(usage, Usage::Browser) {
                     self.release_idle_browser();
                 }
@@ -236,7 +250,10 @@ impl PostgresSession {
             }
         };
         *state = match usage {
-            Usage::Browser => PgState::Browsing { client: client.clone(), last_used: Instant::now() },
+            Usage::Browser => PgState::Browsing {
+                client: client.clone(),
+                last_used: Instant::now(),
+            },
             Usage::UserSql => PgState::Pinned(client.clone()),
         };
         Ok(client)
@@ -255,10 +272,13 @@ fn search_path_target(sql: &str) -> Option<String> {
         return None;
     }
     let tail = tail.trim_start();
-    let value = tail.strip_prefix('=').or_else(|| {
-        let (to, rhs) = tail.split_once(char::is_whitespace)?;
-        to.eq_ignore_ascii_case("TO").then_some(rhs)
-    })?.trim_start();
+    let value = tail
+        .strip_prefix('=')
+        .or_else(|| {
+            let (to, rhs) = tail.split_once(char::is_whitespace)?;
+            to.eq_ignore_ascii_case("TO").then_some(rhs)
+        })?
+        .trim_start();
     let first = value.split(',').next()?.trim().trim_end_matches(';').trim();
     if first.is_empty() || first.eq_ignore_ascii_case("DEFAULT") {
         return None;
@@ -283,13 +303,21 @@ fn pg_fk_action_label(code: &str) -> Option<String> {
 impl DatabaseSession for PostgresSession {
     async fn activity(&self) -> database_domain::SessionActivity {
         use database_domain::SessionActivity::*;
-        let Ok(state) = self.client_slot.try_lock() else { return Busy };
+        let Ok(state) = self.client_slot.try_lock() else {
+            return Busy;
+        };
         match &*state {
             PgState::Idle => Released,
             PgState::Closed => Unavailable,
-            PgState::Pinned(client) | PgState::Browsing { client, .. } if client.is_closed() => Unavailable,
+            PgState::Pinned(client) | PgState::Browsing { client, .. } if client.is_closed() => {
+                Unavailable
+            }
             PgState::Pinned(_) => Pinned,
-            PgState::Browsing { .. } if crate::session_manager::browser_idle_timeout_for(&self.profile).is_zero() => Ready,
+            PgState::Browsing { .. }
+                if crate::session_manager::browser_idle_timeout_for(&self.profile).is_zero() =>
+            {
+                Ready
+            }
             PgState::Browsing { .. } => Browsing,
         }
     }
@@ -341,13 +369,11 @@ impl DatabaseSession for PostgresSession {
         let client = self.ensure_client().await?;
         let meta_timeout = Duration::from_secs(12);
         // Step 1: Lightweight core tables/views + version (2 small indexed pg_catalog queries, never heavy information_schema views).
-        let (version_res, table_rows_res) = tokio::time::timeout(
-            meta_timeout,
-            async {
-                tokio::join!(
-                    client.query_one("SELECT version()", &[]),
-                    client.query(
-                        "SELECT n.nspname::text, c.relname::text, c.relkind::text, c.reltuples::bigint
+        let (version_res, table_rows_res) = tokio::time::timeout(meta_timeout, async {
+            tokio::join!(
+                client.query_one("SELECT version()", &[]),
+                client.query(
+                    "SELECT n.nspname::text, c.relname::text, c.relkind::text, c.reltuples::bigint
                          FROM pg_class c
                          JOIN pg_namespace n ON n.oid = c.relnamespace
                          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
@@ -356,11 +382,10 @@ impl DatabaseSession for PostgresSession {
                            AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
                          ORDER BY n.nspname, c.relname
                          LIMIT 2500",
-                        &[],
-                    ),
-                )
-            },
-        )
+                    &[],
+                ),
+            )
+        })
         .await
         .context("PostgreSQL table catalog introspection timed out")?;
 
@@ -446,9 +471,14 @@ impl DatabaseSession for PostgresSession {
             let dtype: String = r.try_get(3).unwrap_or_else(|_| "text".to_string());
             let nullable: bool = r.try_get::<_, bool>(4).unwrap_or(true);
             let default_value: Option<String> = r.try_get::<_, Option<String>>(5).ok().flatten();
-            let identity_kind: String = r.try_get::<_, Option<String>>(6).ok().flatten().unwrap_or_default();
+            let identity_kind: String = r
+                .try_get::<_, Option<String>>(6)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let is_pk = pk_set.contains(&(sname.clone(), tname.clone(), cname.clone()));
-            let is_unique = is_pk || uniq_set.contains(&(sname.clone(), tname.clone(), cname.clone()));
+            let is_unique =
+                is_pk || uniq_set.contains(&(sname.clone(), tname.clone(), cname.clone()));
             let auto_inc = matches!(identity_kind.as_str(), "a" | "d")
                 || default_value
                     .as_deref()
@@ -486,12 +516,10 @@ impl DatabaseSession for PostgresSession {
                 .remove(&(sname.clone(), tname.clone()))
                 .unwrap_or_default();
 
-            let schema_entry = schemas
-                .entry(sname.clone())
-                .or_insert_with(|| SchemaInfo {
-                    name: sname.clone(),
-                    ..Default::default()
-                });
+            let schema_entry = schemas.entry(sname.clone()).or_insert_with(|| SchemaInfo {
+                name: sname.clone(),
+                ..Default::default()
+            });
             let info = TableInfo {
                 schema: Some(sname),
                 name: tname,
@@ -559,7 +587,11 @@ impl DatabaseSession for PostgresSession {
                 let sname: String = r.try_get(0).unwrap_or_default();
                 let tname: String = r.try_get(1).unwrap_or_default();
                 let iname: String = r.try_get(2).unwrap_or_default();
-                let idef: String = r.try_get::<_, Option<String>>(3).ok().flatten().unwrap_or_default();
+                let idef: String = r
+                    .try_get::<_, Option<String>>(3)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 if sname.is_empty() || tname.is_empty() || iname.is_empty() {
                     continue;
                 }
@@ -583,8 +615,16 @@ impl DatabaseSession for PostgresSession {
                 if sname.is_empty() || tname.is_empty() {
                     continue;
                 }
-                let on_upd = r.try_get::<_, Option<String>>(7).ok().flatten().and_then(|c| pg_fk_action_label(&c));
-                let on_del = r.try_get::<_, Option<String>>(8).ok().flatten().and_then(|c| pg_fk_action_label(&c));
+                let on_upd = r
+                    .try_get::<_, Option<String>>(7)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| pg_fk_action_label(&c));
+                let on_del = r
+                    .try_get::<_, Option<String>>(8)
+                    .ok()
+                    .flatten()
+                    .and_then(|c| pg_fk_action_label(&c));
                 if let Some(schema) = schemas.get_mut(&sname)
                     && let Some(tbl) = schema.tables.iter_mut().find(|t| t.name == tname)
                 {
@@ -644,7 +684,11 @@ impl DatabaseSession for PostgresSession {
                 let prokind: String = r.try_get(2).unwrap_or_else(|_| "f".to_string());
                 let lang: Option<String> = r.try_get::<_, Option<String>>(3).ok().flatten();
                 let ret: Option<String> = r.try_get::<_, Option<String>>(4).ok().flatten();
-                let args: String = r.try_get::<_, Option<String>>(5).ok().flatten().unwrap_or_default();
+                let args: String = r
+                    .try_get::<_, Option<String>>(5)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 let params = args
                     .split(',')
                     .filter(|s| !s.trim().is_empty())
@@ -655,12 +699,10 @@ impl DatabaseSession for PostgresSession {
                     })
                     .collect();
 
-                let schema_entry = schemas
-                    .entry(sname.clone())
-                    .or_insert_with(|| SchemaInfo {
-                        name: sname.clone(),
-                        ..Default::default()
-                    });
+                let schema_entry = schemas.entry(sname.clone()).or_insert_with(|| SchemaInfo {
+                    name: sname.clone(),
+                    ..Default::default()
+                });
                 schema_entry.routines.push(RoutineInfo {
                     schema: Some(sname),
                     name: pname,
@@ -753,36 +795,33 @@ impl DatabaseSession for PostgresSession {
         .await
         .unwrap_or((Ok(Vec::new()), Ok(Vec::new())));
 
-        let (ext_res, evtrg_res, roles_res) = tokio::time::timeout(
-            Duration::from_secs(5),
-            async {
-                tokio::join!(
-                    client.query(
-                        "SELECT e.extname::text, e.extversion::text, n.nspname::text
+        let (ext_res, evtrg_res, roles_res) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                client.query(
+                    "SELECT e.extname::text, e.extversion::text, n.nspname::text
                          FROM pg_extension e
                          LEFT JOIN pg_namespace n ON n.oid = e.extnamespace
                          ORDER BY e.extname
                          LIMIT 200",
-                        &[],
-                    ),
-                    client.query(
-                        "SELECT evtname::text, evtevent::text, evtenabled::text
+                    &[],
+                ),
+                client.query(
+                    "SELECT evtname::text, evtevent::text, evtenabled::text
                          FROM pg_event_trigger
                          ORDER BY evtname
                          LIMIT 100",
-                        &[],
-                    ),
-                    client.query(
-                        "SELECT rolname::text, rolcanlogin, rolsuper
+                    &[],
+                ),
+                client.query(
+                    "SELECT rolname::text, rolcanlogin, rolsuper
                          FROM pg_roles
                          WHERE rolname NOT LIKE 'pg_%'
                          ORDER BY rolname
                          LIMIT 200",
-                        &[],
-                    ),
-                )
-            },
-        )
+                    &[],
+                ),
+            )
+        })
         .await
         .unwrap_or((Ok(Vec::new()), Ok(Vec::new()), Ok(Vec::new())));
 
@@ -852,10 +891,18 @@ impl DatabaseSession for PostgresSession {
             .into_iter()
             .filter_map(|r| {
                 let name = r.try_get::<_, String>(0).ok()?;
-                let enabled_flag: String = r.try_get::<_, Option<String>>(2).ok().flatten().unwrap_or_default();
+                let enabled_flag: String = r
+                    .try_get::<_, Option<String>>(2)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 Some(EventTriggerInfo {
                     name,
-                    event: r.try_get::<_, Option<String>>(1).ok().flatten().unwrap_or_default(),
+                    event: r
+                        .try_get::<_, Option<String>>(1)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
                     enabled: enabled_flag != "D",
                 })
             })
@@ -868,8 +915,16 @@ impl DatabaseSession for PostgresSession {
                 let name = r.try_get::<_, String>(0).ok()?;
                 Some(RoleInfo {
                     name,
-                    can_login: r.try_get::<_, Option<bool>>(1).ok().flatten().unwrap_or(false),
-                    is_superuser: r.try_get::<_, Option<bool>>(2).ok().flatten().unwrap_or(false),
+                    can_login: r
+                        .try_get::<_, Option<bool>>(1)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false),
+                    is_superuser: r
+                        .try_get::<_, Option<bool>>(2)
+                        .ok()
+                        .flatten()
+                        .unwrap_or(false),
                 })
             })
             .collect();
@@ -905,7 +960,10 @@ impl DatabaseSession for PostgresSession {
                     .next()
                     .unwrap_or("")
                     .to_ascii_uppercase();
-                if !matches!(head.as_str(), "SELECT" | "WITH" | "EXPLAIN" | "SHOW" | "SET") {
+                if !matches!(
+                    head.as_str(),
+                    "SELECT" | "WITH" | "EXPLAIN" | "SHOW" | "SET"
+                ) {
                     anyhow::bail!("Connection is in Read-Only mode.");
                 }
             }
@@ -913,8 +971,11 @@ impl DatabaseSession for PostgresSession {
 
         let mut last_result: Option<QueryResult> = None;
         for stmt_sql in &statements {
-            let sql = database_domain::table_preview_sql(&EngineKind::PostgreSql, stmt_sql, max_rows);
-            let res = self.execute_single_with_retry(&sql, max_rows, Usage::UserSql).await?;
+            let sql =
+                database_domain::table_preview_sql(&EngineKind::PostgreSql, stmt_sql, max_rows);
+            let res = self
+                .execute_single_with_retry(&sql, max_rows, Usage::UserSql)
+                .await?;
             if let Some(schema) = search_path_target(stmt_sql) {
                 *self.active_schema.write() = Some(schema);
             }
@@ -954,7 +1015,8 @@ impl DatabaseSession for PostgresSession {
         let mut res = if where_clause.is_some() {
             self.execute(&sql, limit.max(1)).await?
         } else {
-            self.execute_single_with_retry(&sql, limit.max(1), Usage::Browser).await?
+            self.execute_single_with_retry(&sql, limit.max(1), Usage::Browser)
+                .await?
         };
         res.page_offset = offset;
         res.source_table = Some(TableRef::new(schema.map(ToString::to_string), table));
@@ -1008,7 +1070,11 @@ impl DatabaseSession for PostgresSession {
                         &[&s, &name],
                     )
                     .await?;
-                let def: String = row.try_get::<_, Option<String>>(0).ok().flatten().unwrap_or_default();
+                let def: String = row
+                    .try_get::<_, Option<String>>(0)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 Ok(format!(
                     "CREATE OR REPLACE VIEW {}.{}\nAS\n{def}",
                     self.engine.quote_identifier(s),
@@ -1032,7 +1098,9 @@ impl DatabaseSession for PostgresSession {
                     .flatten()
                     .unwrap_or_else(|| format!("-- Routine definition unavailable for {s}.{name}")))
             }
-            _ => Ok(format!("-- Use Table Inspector DDL synthesis for {s}.{name}")),
+            _ => Ok(format!(
+                "-- Use Table Inspector DDL synthesis for {s}.{name}"
+            )),
         }
     }
 
@@ -1252,7 +1320,15 @@ fn decode_pg_value(row: &Row, idx: usize) -> Value {
             .try_get::<_, Option<chrono::NaiveDateTime>>(idx)
             .ok()
             .flatten()
-            .map(|dt| Value::DateTime(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string().trim_end_matches('0').trim_end_matches('.').to_compact_string()))
+            .map(|dt| {
+                Value::DateTime(
+                    dt.format("%Y-%m-%d %H:%M:%S%.f")
+                        .to_string()
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_compact_string(),
+                )
+            })
             .unwrap_or(Value::Null),
         Type::TIMESTAMPTZ => row
             .try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(idx)
@@ -1320,9 +1396,7 @@ fn decode_pg_binary_by_type(ty: &Type, raw: &[u8]) -> Value {
     match name {
         "bool" if raw.len() == 1 => Value::Bool(raw[0] != 0),
         "char" if raw.len() == 1 => Value::I64((raw[0] as i8) as i64),
-        "int2" if raw.len() == 2 => {
-            Value::I64(i16::from_be_bytes([raw[0], raw[1]]) as i64)
-        }
+        "int2" if raw.len() == 2 => Value::I64(i16::from_be_bytes([raw[0], raw[1]]) as i64),
         "int4" if raw.len() == 4 => {
             Value::I64(i32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as i64)
         }
@@ -1509,7 +1583,10 @@ fn decode_pg_binary_array(elem_ty: &Type, raw: &[u8]) -> Option<serde_json::Valu
             flat.push(value_to_json(decode_pg_binary_by_type(elem_ty, bytes)));
         }
     }
-    fn reshape(dims: &[usize], items: &mut std::vec::IntoIter<serde_json::Value>) -> serde_json::Value {
+    fn reshape(
+        dims: &[usize],
+        items: &mut std::vec::IntoIter<serde_json::Value>,
+    ) -> serde_json::Value {
         if dims.len() <= 1 {
             let count = dims.first().copied().unwrap_or(0);
             return serde_json::Value::Array(items.take(count).collect());
@@ -1566,8 +1643,16 @@ fn decode_pg_binary_range(elem_ty: &Type, raw: &[u8]) -> Option<String> {
             decode_pg_binary_by_type(elem_ty, bytes).display_full()
         }
     };
-    let lb_ch = if (flags & RANGE_LB_INC) != 0 { '[' } else { '(' };
-    let ub_ch = if (flags & RANGE_UB_INC) != 0 { ']' } else { ')' };
+    let lb_ch = if (flags & RANGE_LB_INC) != 0 {
+        '['
+    } else {
+        '('
+    };
+    let ub_ch = if (flags & RANGE_UB_INC) != 0 {
+        ']'
+    } else {
+        ')'
+    };
     Some(format!("{lb_ch}{lower},{upper}{ub_ch}"))
 }
 
@@ -1703,7 +1788,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable loopback PostgreSQL"]
-    async fn postgres_grid_batch_recovers_on_failure_and_respects_user_transactions() -> Result<()> {
+    async fn postgres_grid_batch_recovers_on_failure_and_respects_user_transactions() -> Result<()>
+    {
         let mut profile = ConnectionProfile::new("local", EngineKind::PostgreSql);
         profile.host = "127.0.0.1".into();
         profile.port = Some(54789);
@@ -1711,27 +1797,39 @@ mod tests {
         profile.database = "postgres".into();
         profile.tls_mode = TlsMode::Disable;
         let session = PostgresSession::connect(&profile).await?;
-        session.execute("CREATE TEMP TABLE edits (id int PRIMARY KEY)", 1).await?;
-        let count = session.execute_batch_statements(&[
-            "INSERT INTO edits VALUES (1)".into(),
-            "INSERT INTO edits VALUES (2)".into(),
-        ]).await?;
+        session
+            .execute("CREATE TEMP TABLE edits (id int PRIMARY KEY)", 1)
+            .await?;
+        let count = session
+            .execute_batch_statements(&[
+                "INSERT INTO edits VALUES (1)".into(),
+                "INSERT INTO edits VALUES (2)".into(),
+            ])
+            .await?;
         assert_eq!(count, 2);
 
         // Both statements must parse. The second fails during execution.
-        let err = session.execute_batch_statements(&[
-            "UPDATE edits SET id = 3 WHERE id = 2;".into(),
-            "INSERT INTO edits VALUES (3);".into(),
-        ]).await.unwrap_err();
+        let err = session
+            .execute_batch_statements(&[
+                "UPDATE edits SET id = 3 WHERE id = 2;".into(),
+                "INSERT INTO edits VALUES (3);".into(),
+            ])
+            .await
+            .unwrap_err();
         let db_err = err.downcast_ref::<tokio_postgres::Error>().unwrap();
-        assert_eq!(db_err.code(), Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION));
+        assert_eq!(
+            db_err.code(),
+            Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+        );
         let ids = "SELECT id FROM edits ORDER BY id";
         let result = session.execute(ids, 2).await?;
         assert_eq!(result.grid.row_count, 2);
         assert_eq!(result.grid.get(1, 0).unwrap().display_full(), "2");
 
         session.execute("BEGIN", 1).await?;
-        session.execute_batch_statements(&["DELETE FROM edits WHERE id = 2;".into()]).await?;
+        session
+            .execute_batch_statements(&["DELETE FROM edits WHERE id = 2;".into()])
+            .await?;
         assert_eq!(session.execute(ids, 2).await?.grid.row_count, 1);
         session.execute("ROLLBACK", 1).await?;
         assert_eq!(session.execute(ids, 2).await?.grid.row_count, 2);
@@ -1747,41 +1845,75 @@ mod tests {
         profile.username = "kosh".into();
         profile.database = "postgres".into();
         profile.tls_mode = TlsMode::Disable;
-        profile.options.insert("browser_idle_secs".into(), "1".into());
+        profile
+            .options
+            .insert("browser_idle_secs".into(), "1".into());
 
-        let (observer, _) = PostgresSession::open_raw_client(&profile, Duration::from_secs(5), None).await?;
+        let (observer, _) =
+            PostgresSession::open_raw_client(&profile, Duration::from_secs(5), None).await?;
         let session = PostgresSession::connect(&profile).await?;
         session.set_active_database("public").await?;
         session.introspect_catalog().await?;
         session.fetch_table_page(None, "sample", 0, 1).await?;
-        assert_eq!(session.activity().await, database_domain::SessionActivity::Browsing);
+        assert_eq!(
+            session.activity().await,
+            database_domain::SessionActivity::Browsing
+        );
         let active = session.ensure_client().await?;
-        let old_pid: i32 = active.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        let old_pid: i32 = active
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await?
+            .get(0);
         active.simple_query("SELECT pg_sleep(1.2)").await?;
-        assert!(matches!(*session.client_slot.lock().await, PgState::Browsing { .. }));
+        assert!(matches!(
+            *session.client_slot.lock().await,
+            PgState::Browsing { .. }
+        ));
         drop(active);
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(matches!(*session.client_slot.lock().await, PgState::Idle));
-        assert_eq!(session.activity().await, database_domain::SessionActivity::Released);
-        let gone = observer.query_opt("SELECT 1 FROM pg_stat_activity WHERE pid = $1", &[&old_pid]).await?;
+        assert_eq!(
+            session.activity().await,
+            database_domain::SessionActivity::Released
+        );
+        let gone = observer
+            .query_opt("SELECT 1 FROM pg_stat_activity WHERE pid = $1", &[&old_pid])
+            .await?;
         assert!(gone.is_none());
 
-        let clients = futures::future::try_join_all((0..24).map(|_| session.ensure_client())).await?;
-        assert!(clients.iter().all(|client| Arc::ptr_eq(&clients[0], client)));
-        let row = clients[0].query_one("SELECT pg_backend_pid(), current_setting('search_path')", &[]).await?;
+        let clients =
+            futures::future::try_join_all((0..24).map(|_| session.ensure_client())).await?;
+        assert!(
+            clients
+                .iter()
+                .all(|client| Arc::ptr_eq(&clients[0], client))
+        );
+        let row = clients[0]
+            .query_one(
+                "SELECT pg_backend_pid(), current_setting('search_path')",
+                &[],
+            )
+            .await?;
         assert_ne!(row.get::<_, i32>(0), old_pid);
         assert_eq!(row.get::<_, String>(1), "public, public");
         drop(clients);
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert!(matches!(*session.client_slot.lock().await, PgState::Idle));
 
-        session.execute("SET search_path TO pg_catalog, public", 1).await?;
+        session
+            .execute("SET search_path TO pg_catalog, public", 1)
+            .await?;
         assert_eq!(session.active_database().as_deref(), Some("pg_catalog"));
         assert!(session.execute("SET search_path TO", 1).await.is_err());
         assert_eq!(session.active_database().as_deref(), Some("pg_catalog"));
-        session.execute("BEGIN; CREATE TEMP TABLE held AS SELECT 42 AS n", 1).await?;
+        session
+            .execute("BEGIN; CREATE TEMP TABLE held AS SELECT 42 AS n", 1)
+            .await?;
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(session.activity().await, database_domain::SessionActivity::Pinned);
+        assert_eq!(
+            session.activity().await,
+            database_domain::SessionActivity::Pinned
+        );
         let result = session.execute("SELECT n FROM held", 1).await?;
         assert_eq!(result.grid.get(0, 0).unwrap().display_full(), "42");
         session.execute("ROLLBACK", 1).await?;
@@ -1789,12 +1921,22 @@ mod tests {
         assert!(session.ping().await.is_err());
 
         let filtered = PostgresSession::connect(&profile).await?;
-        filtered.fetch_table_page_where(None, "sample", Some("id = 1"), 0, 1).await?;
-        assert!(matches!(*filtered.client_slot.lock().await, PgState::Pinned(_)));
+        filtered
+            .fetch_table_page_where(None, "sample", Some("id = 1"), 0, 1)
+            .await?;
+        assert!(matches!(
+            *filtered.client_slot.lock().await,
+            PgState::Pinned(_)
+        ));
         filtered.close().await?;
         let batch = PostgresSession::connect(&profile).await?;
-        batch.execute_batch_statements(&["SELECT 1;".to_string()]).await?;
-        assert!(matches!(*batch.client_slot.lock().await, PgState::Pinned(_)));
+        batch
+            .execute_batch_statements(&["SELECT 1;".to_string()])
+            .await?;
+        assert!(matches!(
+            *batch.client_slot.lock().await,
+            PgState::Pinned(_)
+        ));
         batch.close().await
     }
 
@@ -1867,11 +2009,20 @@ mod tests {
     fn postgres_tls_respects_the_stronger_requirement() {
         for mode in [TlsMode::Require, TlsMode::VerifyFull] {
             assert!(postgres_tls_mode(mode, SslMode::Disable).is_err());
-            assert_eq!(postgres_tls_mode(mode, SslMode::Prefer).unwrap(), SslMode::Require);
+            assert_eq!(
+                postgres_tls_mode(mode, SslMode::Prefer).unwrap(),
+                SslMode::Require
+            );
         }
         assert!(postgres_tls_mode(TlsMode::Disable, SslMode::Require).is_err());
-        assert_eq!(postgres_tls_mode(TlsMode::Prefer, SslMode::Require).unwrap(), SslMode::Require);
-        assert_eq!(postgres_tls_mode(TlsMode::Prefer, SslMode::Disable).unwrap(), SslMode::Disable);
+        assert_eq!(
+            postgres_tls_mode(TlsMode::Prefer, SslMode::Require).unwrap(),
+            SslMode::Require
+        );
+        assert_eq!(
+            postgres_tls_mode(TlsMode::Prefer, SslMode::Disable).unwrap(),
+            SslMode::Disable
+        );
     }
 
     #[tokio::test]
@@ -1879,7 +2030,11 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
-        for (mode, response) in [(TlsMode::Require, b'N'), (TlsMode::VerifyFull, b'N'), (TlsMode::Prefer, b'S')] {
+        for (mode, response) in [
+            (TlsMode::Require, b'N'),
+            (TlsMode::VerifyFull, b'N'),
+            (TlsMode::Prefer, b'S'),
+        ] {
             let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let mut p = ConnectionProfile::new("TLS fixture", EngineKind::PostgreSql);
             p.host = "127.0.0.1".into();
@@ -1897,13 +2052,19 @@ mod tests {
                     assert_eq!(socket.read(&mut buf).await.unwrap(), 0);
                 }
                 drop(socket);
-                assert!(tokio::time::timeout(Duration::from_millis(150), server.accept()).await.is_err());
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(150), server.accept())
+                        .await
+                        .is_err()
+                );
             };
             let run = async {
                 let (result, ()) = tokio::join!(PostgresSession::connect(&p), check);
                 assert!(result.is_err());
             };
-            tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), run)
+                .await
+                .unwrap();
         }
     }
 

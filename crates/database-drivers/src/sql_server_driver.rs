@@ -1,6 +1,11 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
+use database_domain::{
+    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind, GridData,
+    QueryResult, RoutineInfo, RoutineKind, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode,
+    Value,
+};
 use parking_lot::RwLock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -9,11 +14,6 @@ use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, Row};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
-use database_domain::{
-    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    GridData, QueryResult, RoutineInfo, RoutineKind, SchemaInfo, TableInfo, TableKind, TableRef,
-    TlsMode, Value,
-};
 
 use crate::session_manager::{
     DatabaseSession, ObjectKind, connect_timeout_for, ensure_tls_crypto_provider,
@@ -67,8 +67,8 @@ impl MssqlSession {
     pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
         ensure_tls_crypto_provider();
         let query_timeout = query_timeout_for(profile);
-        let initial_db = (!profile.database.trim().is_empty())
-            .then(|| profile.database.trim().to_string());
+        let initial_db =
+            (!profile.database.trim().is_empty()).then(|| profile.database.trim().to_string());
         let client = Self::open_raw_client(profile, initial_db.as_deref()).await?;
         Ok(Self {
             profile: profile.clone(),
@@ -91,10 +91,7 @@ impl MssqlSession {
         let mut config = Config::new();
         config.host(&profile.host);
         config.port(profile.effective_port());
-        config.authentication(AuthMethod::sql_server(
-            &profile.username,
-            &profile.password,
-        ));
+        config.authentication(AuthMethod::sql_server(&profile.username, &profile.password));
         if let Some(db) = target_db
             && !db.is_empty()
         {
@@ -112,13 +109,11 @@ impl MssqlSession {
             .context("SQL Server TCP connection timed out")?
             .context("Failed connecting TCP socket to SQL Server")?;
         tcp.set_nodelay(true)?;
-        let mut client = tokio::time::timeout(
-            conn_timeout,
-            Client::connect(config, tcp.compat_write()),
-        )
-        .await
-        .context("SQL Server TDS handshake timed out")?
-        .context("SQL Server TDS handshake failed")?;
+        let mut client =
+            tokio::time::timeout(conn_timeout, Client::connect(config, tcp.compat_write()))
+                .await
+                .context("SQL Server TDS handshake timed out")?
+                .context("SQL Server TDS handshake failed")?;
 
         if let Some(db) = target_db
             && !db.is_empty()
@@ -133,7 +128,10 @@ impl MssqlSession {
         &self,
         holder: &'a mut MssqlConnHolder,
     ) -> Result<&'a mut Client<Compat<TcpStream>>> {
-        anyhow::ensure!(!holder.closed, "SQL Server session disconnected. Reconnect before continuing.");
+        anyhow::ensure!(
+            !holder.closed,
+            "SQL Server session disconnected. Reconnect before continuing."
+        );
         if holder.client.is_none() {
             let desired_db = self.active_db.read().clone();
             let client = Self::open_raw_client(&self.profile, desired_db.as_deref()).await?;
@@ -147,11 +145,16 @@ impl MssqlSession {
         let sql = format!("USE {}", quote_mssql_ident(target));
         // A cancelled future must discard the socket too. Only a complete
         // response establishes whether it is safe to use this session again.
-        let mut client = holder.client.take().context("SQL Server session disconnected")?;
+        let mut client = holder
+            .client
+            .take()
+            .context("SQL Server session disconnected")?;
         holder.closed = true;
         let result = tokio::time::timeout(self.query_timeout, async {
             client.simple_query(&sql).await?.into_results().await
-        }).await.context("SQL Server database change timed out. Reconnect before continuing.")?;
+        })
+        .await
+        .context("SQL Server database change timed out. Reconnect before continuing.")?;
         match result {
             Ok(_) => *self.active_db.write() = Some(target.to_owned()),
             Err(err @ tiberius::error::Error::Server(_)) => {
@@ -159,7 +162,10 @@ impl MssqlSession {
                 holder.closed = false;
                 return Err(err.into());
             }
-            Err(err) => return Err(err).context("Database change interrupted. Reconnect before continuing."),
+            Err(err) => {
+                return Err(err)
+                    .context("Database change interrupted. Reconnect before continuing.");
+            }
         }
         holder.client = Some(client);
         holder.closed = false;
@@ -190,7 +196,11 @@ impl DatabaseSession for MssqlSession {
         let mut guard = self.conn.lock().await;
         let client = self.ensure_ready_client(&mut guard).await?;
         let _ = tokio::time::timeout(self.query_timeout, async {
-            client.simple_query("SELECT 1").await?.into_first_result().await
+            client
+                .simple_query("SELECT 1")
+                .await?
+                .into_first_result()
+                .await
         })
         .await
         .context("SQL Server ping timed out")??;
@@ -238,16 +248,19 @@ impl DatabaseSession for MssqlSession {
             let dtype = r.get::<&str, _>(3).unwrap_or("").to_string();
             let nullable = r.get::<&str, _>(4).unwrap_or("YES") == "YES";
             let dflt = r.get::<&str, _>(5).map(ToString::to_string);
-            cols_map.entry((sname, tname)).or_default().push(ColumnInfo {
-                name: cname,
-                data_type: dtype,
-                nullable,
-                default_value: dflt,
-                is_primary_key: false,
-                is_unique: false,
-                auto_increment: false,
-                comment: None,
-            });
+            cols_map
+                .entry((sname, tname))
+                .or_default()
+                .push(ColumnInfo {
+                    name: cname,
+                    data_type: dtype,
+                    nullable,
+                    default_value: dflt,
+                    is_primary_key: false,
+                    is_unique: false,
+                    auto_increment: false,
+                    comment: None,
+                });
         }
 
         let mut schemas: BTreeMap<String, SchemaInfo> = BTreeMap::new();
@@ -450,7 +463,10 @@ impl DatabaseSession for MssqlSession {
         }
         let mut guard = self.conn.lock().await;
         let client = self.ensure_ready_client(&mut guard).await?;
-        let batch = format!("BEGIN TRANSACTION;\n{}\nCOMMIT TRANSACTION;", statements.join("\n"));
+        let batch = format!(
+            "BEGIN TRANSACTION;\n{}\nCOMMIT TRANSACTION;",
+            statements.join("\n")
+        );
         tokio::time::timeout(self.query_timeout, async {
             client.simple_query(&batch).await?.into_results().await
         })
@@ -487,9 +503,16 @@ impl MssqlSession {
             while let Some(item) = stream.try_next().await? {
                 match item {
                     tiberius::QueryItem::Metadata(meta) if meta.result_index() == 0 => {
-                        columns = meta.columns().iter().map(|column| {
-                            ColumnMeta::simple(column.name(), format_mssql_column_type(column.column_type()))
-                        }).collect();
+                        columns = meta
+                            .columns()
+                            .iter()
+                            .map(|column| {
+                                ColumnMeta::simple(
+                                    column.name(),
+                                    format_mssql_column_type(column.column_type()),
+                                )
+                            })
+                            .collect();
                         grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
                     }
                     tiberius::QueryItem::Row(row) if row.result_index() == 0 && !budget.full() => {
@@ -497,7 +520,10 @@ impl MssqlSession {
                             has_more = true;
                             continue;
                         }
-                        let values = row.columns().iter().enumerate()
+                        let values = row
+                            .columns()
+                            .iter()
+                            .enumerate()
                             .map(|(i, c)| decode_tds_value(&row, i, c.column_type()))
                             .collect();
                         budget.push(&mut grid, values);
@@ -518,7 +544,8 @@ impl MssqlSession {
                     ..QueryResult::empty()
                 }
             })
-        }).await;
+        })
+        .await;
         // After dispatch even a transport error can mean a write committed.
         // Invalidate an interrupted stream and never replay the statement.
         match result {
@@ -603,12 +630,12 @@ fn decode_tds_value(row: &Row, idx: usize, col_ty: tiberius::ColumnType) -> Valu
             }
             ColumnData::Numeric(Some(n)) => Value::Decimal(n.to_string().to_compact_string()),
             ColumnData::Xml(Some(x)) => Value::Text(x.as_ref().to_compact_string()),
-            ColumnData::DateTime(Some(dt)) => {
-                Value::DateTime(format_mssql_datetime(dt.days(), dt.seconds_fragments()).to_compact_string())
-            }
-            ColumnData::SmallDateTime(Some(dt)) => {
-                Value::DateTime(format_mssql_smalldatetime(dt.days(), dt.seconds_fragments()).to_compact_string())
-            }
+            ColumnData::DateTime(Some(dt)) => Value::DateTime(
+                format_mssql_datetime(dt.days(), dt.seconds_fragments()).to_compact_string(),
+            ),
+            ColumnData::SmallDateTime(Some(dt)) => Value::DateTime(
+                format_mssql_smalldatetime(dt.days(), dt.seconds_fragments()).to_compact_string(),
+            ),
             ColumnData::Date(Some(d)) => {
                 Value::DateTime(format_mssql_date(d.days()).to_compact_string())
             }

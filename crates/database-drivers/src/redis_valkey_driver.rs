@@ -1,16 +1,19 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
-use redis::aio::MultiplexedConnection;
-use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo, Value as RedisValue};
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
 use database_domain::{
     CatalogSnapshot, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind, GridData,
     KeyNamespaceInfo, QueryResult, SchemaInfo, Value,
 };
+use redis::aio::MultiplexedConnection;
+use redis::{
+    Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo,
+    Value as RedisValue,
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 use crate::session_manager::{
     DatabaseSession, ObjectKind, browser_idle_timeout_for, connect_timeout_for,
@@ -56,9 +59,18 @@ pub struct RedisValkeySession {
 fn redis_connection_info(profile: &ConnectionProfile) -> Result<ConnectionInfo> {
     let strict = profile.tls_mode.requires_tls();
     if let Some(uri) = profile.uri.as_deref().filter(|uri| !uri.is_empty()) {
-        let info = uri.into_connection_info().context("Invalid Redis/Valkey connection URL")?;
+        let info = uri
+            .into_connection_info()
+            .context("Invalid Redis/Valkey connection URL")?;
         anyhow::ensure!(
-            !strict || matches!(info.addr(), ConnectionAddr::TcpTls { insecure: false, .. }),
+            !strict
+                || matches!(
+                    info.addr(),
+                    ConnectionAddr::TcpTls {
+                        insecure: false,
+                        ..
+                    }
+                ),
             "This profile requires a rediss:// URL with certificate verification"
         );
         return Ok(info);
@@ -66,13 +78,21 @@ fn redis_connection_info(profile: &ConnectionProfile) -> Result<ConnectionInfo> 
     let host = profile.host.clone();
     let port = profile.effective_port();
     let addr = if strict {
-        ConnectionAddr::TcpTls { host, port, insecure: false, tls_params: None }
+        ConnectionAddr::TcpTls {
+            host,
+            port,
+            insecure: false,
+            tls_params: None,
+        }
     } else {
         ConnectionAddr::Tcp(host, port)
     };
     let mut auth = RedisConnectionInfo::default();
     if !profile.database.is_empty() {
-        let db = profile.database.parse::<u32>().context("Expected a numeric Redis database")?;
+        let db = profile
+            .database
+            .parse::<u32>()
+            .context("Expected a numeric Redis database")?;
         auth = auth.set_db(i64::from(db));
     }
     if !profile.username.is_empty() {
@@ -124,7 +144,11 @@ impl RedisValkeySession {
                 self.release_idle_browser();
             }
         }
-        let RedisState::Open { socket, browser_last_used } = state else {
+        let RedisState::Open {
+            socket,
+            browser_last_used,
+        } = state
+        else {
             anyhow::bail!("Redis/Valkey session disconnected");
         };
         if matches!(usage, Usage::Command) {
@@ -143,7 +167,11 @@ impl RedisValkeySession {
                 tokio::time::sleep(delay).await;
                 let Some(slot) = weak.upgrade() else { return };
                 let mut state = slot.lock().await;
-                let RedisState::Open { browser_last_used: Some(last), .. } = &*state else {
+                let RedisState::Open {
+                    browser_last_used: Some(last),
+                    ..
+                } = &*state
+                else {
                     return;
                 };
                 delay = idle.saturating_sub(last.elapsed());
@@ -158,9 +186,10 @@ impl RedisValkeySession {
 
 fn read_only_command(name: &str, args: &[String]) -> bool {
     match name {
-        "GET" | "MGET" | "HGET" | "HGETALL" | "LRANGE" | "SMEMBERS" | "ZRANGE"
-        | "SCAN" | "KEYS" | "TYPE" | "TTL" | "PTTL" | "EXISTS" | "DBSIZE" | "INFO"
-        | "PING" | "XRANGE" => true,
+        "GET" | "MGET" | "HGET" | "HGETALL" | "LRANGE" | "SMEMBERS" | "ZRANGE" | "SCAN"
+        | "KEYS" | "TYPE" | "TTL" | "PTTL" | "EXISTS" | "DBSIZE" | "INFO" | "PING" | "XRANGE" => {
+            true
+        }
         "CLIENT" => args.first().is_some_and(|sub| {
             matches!(
                 sub.to_ascii_uppercase().as_str(),
@@ -175,11 +204,16 @@ fn read_only_command(name: &str, args: &[String]) -> bool {
 impl DatabaseSession for RedisValkeySession {
     async fn activity(&self) -> database_domain::SessionActivity {
         use database_domain::SessionActivity::*;
-        let Ok(state) = self.state.try_lock() else { return Busy };
+        let Ok(state) = self.state.try_lock() else {
+            return Busy;
+        };
         match &*state {
             RedisState::Closed => Unavailable,
             RedisState::Idle => Released,
-            RedisState::Open { browser_last_used: Some(_), .. } => Browsing,
+            RedisState::Open {
+                browser_last_used: Some(_),
+                ..
+            } => Browsing,
             RedisState::Open { .. } if self.browser_idle.is_zero() => Ready,
             RedisState::Open { .. } => Pinned,
         }
@@ -192,12 +226,10 @@ impl DatabaseSession for RedisValkeySession {
     async fn ping(&self) -> Result<()> {
         let mut guard = self.state.lock().await;
         let (conn, _activity) = self.connection(&mut guard, Usage::Browser).await?;
-        let _: String = tokio::time::timeout(
-            self.connect_timeout,
-            redis::cmd("PING").query_async(conn),
-        )
-        .await
-        .context("Redis/Valkey PING timed out")??;
+        let _: String =
+            tokio::time::timeout(self.connect_timeout, redis::cmd("PING").query_async(conn))
+                .await
+                .context("Redis/Valkey PING timed out")??;
         Ok(())
     }
 
@@ -412,9 +444,15 @@ impl DatabaseSession for RedisValkeySession {
             // Never download entire collections or large values to paint a preview.
             let preview = match ktype.as_str() {
                 "string" => {
-                    let bytes: Vec<u8> = redis::cmd("GETRANGE").arg(&key).arg(0).arg(4096)
-                        .query_async(conn).await.unwrap_or_default();
-                    let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
+                    let bytes: Vec<u8> = redis::cmd("GETRANGE")
+                        .arg(&key)
+                        .arg(0)
+                        .arg(4096)
+                        .query_async(conn)
+                        .await
+                        .unwrap_or_default();
+                    let mut text =
+                        String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
                     if bytes.len() > 4096 {
                         text.push('…');
                     }
@@ -470,7 +508,9 @@ impl DatabaseSession for RedisValkeySession {
         _schema: Option<&str>,
         name: &str,
     ) -> Result<String> {
-        Ok(format!("# Redis/Valkey Key Pattern: {name}\nSCAN 0 MATCH {name} COUNT 100"))
+        Ok(format!(
+            "# Redis/Valkey Key Pattern: {name}\nSCAN 0 MATCH {name} COUNT 100"
+        ))
     }
 
     async fn execute_batch_statements(&self, statements: &[String]) -> Result<u64> {
@@ -495,10 +535,7 @@ fn redis_value_to_result(val: RedisValue, max_rows: usize, elapsed_ms: f64) -> Q
     match val {
         RedisValue::Array(items) => {
             for (idx, item) in items.into_iter().take(max_rows).enumerate() {
-                grid.push_row(vec![
-                    Value::I64(idx as i64),
-                    format_redis_scalar(item),
-                ]);
+                grid.push_row(vec![Value::I64(idx as i64), format_redis_scalar(item)]);
             }
         }
         other => {
@@ -587,13 +624,24 @@ mod connection_tests {
 
     #[test]
     fn read_only_profiles_limit_client_to_inspection() {
-        for query in ["CLIENT id", "CLIENT INFO", "CLIENT list TYPE NORMAL", "GET key"] {
+        for query in [
+            "CLIENT id",
+            "CLIENT INFO",
+            "CLIENT list TYPE NORMAL",
+            "GET key",
+        ] {
             let args = split_shell_args(query).unwrap();
             assert!(read_only_command(&args[0], &args[1..]), "{query}");
         }
         for query in [
-            "CLIENT", "CLIENT pause 100", "CLIENT KILL TYPE NORMAL", "CLIENT SETNAME changed",
-            "CLIENT UNBLOCK 123", "CLIENT TRACKING ON", "CLIENT REPLY OFF", "CLIENT unknown",
+            "CLIENT",
+            "CLIENT pause 100",
+            "CLIENT KILL TYPE NORMAL",
+            "CLIENT SETNAME changed",
+            "CLIENT UNBLOCK 123",
+            "CLIENT TRACKING ON",
+            "CLIENT REPLY OFF",
+            "CLIENT unknown",
             "SET key value",
         ] {
             let args = split_shell_args(query).unwrap();
@@ -618,16 +666,26 @@ mod connection_tests {
         let mut profile = ConnectionProfile::new("local", EngineKind::Redis);
         profile.port = Some(63789);
         profile.tls_mode = TlsMode::Disable;
-        profile.options.insert("browser_idle_secs".into(), "1".into());
+        profile
+            .options
+            .insert("browser_idle_secs".into(), "1".into());
         let session = RedisValkeySession::connect(&profile).await?;
         let mut observer = session.client.get_multiplexed_async_connection().await?;
         let clients = async |observer: &mut MultiplexedConnection| -> Result<usize> {
-            let list: String = redis::cmd("CLIENT").arg("LIST").query_async(observer).await?;
+            let list: String = redis::cmd("CLIENT")
+                .arg("LIST")
+                .query_async(observer)
+                .await?;
             Ok(list.lines().count())
         };
         let connections = async |observer: &mut MultiplexedConnection| -> Result<u64> {
-            let stats: redis::InfoDict = redis::cmd("INFO").arg("stats").query_async(observer).await?;
-            stats.get("total_connections_received").context("Missing Redis connection counter")
+            let stats: redis::InfoDict = redis::cmd("INFO")
+                .arg("stats")
+                .query_async(observer)
+                .await?;
+            stats
+                .get("total_connections_received")
+                .context("Missing Redis connection counter")
         };
         let wait = Duration::from_millis(1500);
 
@@ -636,10 +694,15 @@ mod connection_tests {
         tokio::time::sleep(wait).await;
         assert_eq!(clients(&mut observer).await?, 1);
         let before = connections(&mut observer).await?;
-        assert_eq!(session.activity().await, database_domain::SessionActivity::Released);
+        assert_eq!(
+            session.activity().await,
+            database_domain::SessionActivity::Released
+        );
         assert_eq!(connections(&mut observer).await?, before);
         futures::future::try_join_all((0..16).map(|_| session.ping())).await?;
-        session.fetch_table_page_where(None, "", Some("preview:*"), 0, 2).await?;
+        session
+            .fetch_table_page_where(None, "", Some("preview:*"), 0, 2)
+            .await?;
         assert_eq!(connections(&mut observer).await?, before + 1);
         assert_eq!(clients(&mut observer).await?, 2);
 
@@ -659,7 +722,10 @@ mod connection_tests {
         let id = session.execute("CLIENT ID", 1).await?;
         session.introspect_catalog().await?;
         tokio::time::sleep(wait).await;
-        assert_eq!(id.grid.cells, session.execute("CLIENT ID", 1).await?.grid.cells);
+        assert_eq!(
+            id.grid.cells,
+            session.execute("CLIENT ID", 1).await?.grid.cells
+        );
         session.close().await?;
         assert!(session.ping().await.is_err());
         assert!(session.execute("PING", 1).await.is_err());
@@ -667,7 +733,9 @@ mod connection_tests {
         // Exercise the Valkey profile, URI-selected database and disabled timeout.
         profile.engine = EngineKind::Valkey;
         profile.uri = Some("redis://127.0.0.1:63789/2".into());
-        profile.options.insert("browser_idle_secs".into(), "0".into());
+        profile
+            .options
+            .insert("browser_idle_secs".into(), "0".into());
         profile.read_only = true;
         let session = RedisValkeySession::connect(&profile).await?;
         assert_eq!(session.introspect_catalog().await?.databases[0].name, "db2");
@@ -686,11 +754,20 @@ mod connection_tests {
         profile.password = "a:b/?#@%".into();
         profile.database = "5".into();
         let info = redis_connection_info(&profile).unwrap();
-        assert!(matches!(info.addr(), ConnectionAddr::TcpTls { insecure: false, .. }));
+        assert!(matches!(
+            info.addr(),
+            ConnectionAddr::TcpTls {
+                insecure: false,
+                ..
+            }
+        ));
         assert_eq!(info.redis_settings().username(), Some("hello@host"));
         assert_eq!(info.redis_settings().password(), Some("a:b/?#@%"));
         assert_eq!(info.redis_settings().db(), 5);
-        for url in ["redis://localhost:6379", "rediss://localhost:6379/#insecure"] {
+        for url in [
+            "redis://localhost:6379",
+            "rediss://localhost:6379/#insecure",
+        ] {
             profile.uri = Some(url.into());
             assert!(redis_connection_info(&profile).is_err());
         }
