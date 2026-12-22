@@ -1,0 +1,205 @@
+use super::*;
+use database_domain::{ConnectionProfile, SessionActivity};
+
+fn detail(state: &str, slots: Option<(usize, usize)>) -> String {
+    match slots {
+        Some((used, limit)) if used > limit => format!("{state} · Limit {limit} reached"),
+        Some((used, limit)) => format!("{state} · {used} of {limit} reserved"),
+        None => state.into(),
+    }
+}
+
+fn activity_label(activity: SessionActivity) -> &'static str {
+    match activity {
+        SessionActivity::Ready => "Session open",
+        SessionActivity::Browsing => "Browsing",
+        SessionActivity::Released => "Idle · Socket released",
+        SessionActivity::Pinned => "Kept open for commands",
+        SessionActivity::Busy => "Busy",
+        SessionActivity::Unavailable => "Unavailable",
+    }
+}
+
+impl KoshWorkspace {
+    fn session_profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub(super) fn session_name(&self, id: Uuid) -> &str {
+        self.session_profile(id)
+            .map_or("Connection", |p| p.name.as_str())
+    }
+
+    fn session_open(&self, id: Uuid) -> bool {
+        self.closing_ids.contains(&id)
+            || self.connecting_ids.contains_key(&id)
+            || self.manager.is_connected(id)
+    }
+
+    pub(super) fn session_rows(&self) -> Vec<Row> {
+        let mut profiles: Vec<_> = self
+            .profiles
+            .iter()
+            .filter(|p| !p.hidden || self.show_hidden_connections || self.session_open(p.id))
+            .collect();
+        profiles.sort_by_key(|p| !self.session_open(p.id));
+        profiles
+            .into_iter()
+            .map(|p| {
+                let state = if self.closing_ids.contains(&p.id) {
+                    "Disconnecting…"
+                } else if self.connecting_ids.contains_key(&p.id) {
+                    "Connecting…"
+                } else if self.manager.is_connected(p.id) {
+                    "Session open"
+                } else {
+                    "Offline"
+                };
+                Row {
+                    title: format!("{} · {}", p.name, p.engine.short_badge()),
+                    detail: detail(state, self.manager.server_usage(p)),
+                    icon: engine_icon(&p.engine),
+                    action: if self.closing_ids.contains(&p.id) {
+                        Choice::Open(Page::Sessions)
+                    } else {
+                        Choice::Open(Page::Session(p.id))
+                    },
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn session_actions(&self, id: Uuid) -> Vec<Row> {
+        let action = if self.session_open(id) {
+            Row {
+                title: "Disconnect…".into(),
+                detail: "Free this profile’s slot".into(),
+                icon: IconName::Close,
+                action: Choice::Open(Page::Disconnect(id)),
+            }
+        } else {
+            Row {
+                title: "Connect".into(),
+                detail: "Open a session".into(),
+                icon: IconName::Database,
+                action: Choice::Connect(id),
+            }
+        };
+        vec![
+            action,
+            Row {
+                title: "Edit profile".into(),
+                detail: "Connection settings".into(),
+                icon: IconName::Settings2,
+                action: Choice::Edit(id),
+            },
+            Row {
+                title: "All sessions".into(),
+                detail: "Back".into(),
+                icon: IconName::ChevronLeft,
+                action: Choice::Open(Page::Sessions),
+            },
+        ]
+    }
+
+    pub(super) fn disconnect_choices(&self, id: Uuid) -> Vec<Row> {
+        vec![
+            Row {
+                title: "Cancel".into(),
+                detail: "Keep session open".into(),
+                icon: IconName::ChevronLeft,
+                action: Choice::Cancel,
+            },
+            Row {
+                title: "Disconnect".into(),
+                detail: "Finish active work and close for all tabs".into(),
+                icon: IconName::Close,
+                action: Choice::End(id),
+            },
+        ]
+    }
+
+    pub(in crate::workspace) fn refresh_sessions(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sheet.as_ref().is_none_or(|s| s.page != Page::Sessions) {
+            return;
+        }
+        let selected = self
+            .sheet
+            .as_ref()
+            .and_then(|sheet| sheet.rows.get(sheet.selected))
+            .and_then(|row| match row.action {
+                Choice::Open(Page::Session(id)) => Some(id),
+                _ => None,
+            });
+        self.open_sheet(Page::Sessions, window, cx);
+        if let Some(sheet) = &mut self.sheet
+            && let Some(index) = sheet.rows.iter().position(
+                |row| matches!(row.action, Choice::Open(Page::Session(id)) if Some(id) == selected),
+            )
+        {
+            sheet.selected = index;
+        }
+    }
+
+    // Check local state only on demand. Never ping a database to draw the UI.
+    pub(super) fn read_session_activity(
+        &self,
+        snapshot: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for profile in &self.profiles {
+            let id = profile.id;
+            if self.connecting_ids.contains_key(&id) {
+                continue;
+            }
+            let Some(session) = self.manager.get_session(id) else {
+                continue;
+            };
+            let manager = self.manager.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let probe = session.clone();
+                let state =
+                    run_on_tokio(manager.runtime(), async move { Ok(probe.activity().await) })
+                        .await
+                        .unwrap_or(SessionActivity::Unavailable);
+                let _ = this.update_in(cx, |this, _, cx| {
+                    let Some(sheet) = &mut this.sheet else { return };
+                    if sheet.id != snapshot
+                        || !manager
+                            .get_session(id)
+                            .is_some_and(|current| Arc::ptr_eq(&session, &current))
+                    {
+                        return;
+                    }
+                    if let Some(row) = sheet.rows.iter_mut().find(|row| {
+                        matches!(row.action, Choice::Open(Page::Session(target)) if target == id)
+                    }) && let Some(p) = this.profiles.iter().find(|p| p.id == id) {
+                        row.detail = detail(activity_label(state), manager.server_usage(p));
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_are_distinct_from_physical_connections() {
+        assert_eq!(
+            detail(activity_label(SessionActivity::Released), Some((1, 2))),
+            "Idle · Socket released · 1 of 2 reserved"
+        );
+        assert_eq!(detail("Offline", Some((2, 1))), "Offline · Limit 1 reached");
+        assert_eq!(detail("Session open", None), "Session open");
+    }
+}

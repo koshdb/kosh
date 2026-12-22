@@ -133,6 +133,12 @@ impl ResizableState {
         cx: &mut Context<Self>,
     ) {
         let size = bounds.size.along(self.axis);
+        if self.panels[panel_ix].bounds == bounds
+            && self.panels[panel_ix].size_range == size_range
+            && self.sizes[panel_ix] != PANEL_MIN_SIZE
+        {
+            return;
+        }
         // This check is only necessary to stop the very first panel from resizing on its own
         // it needs to be passed when the panel is freshly created so we get the initial size,
         // but its also fine when it sometimes passes later.

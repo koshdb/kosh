@@ -30,6 +30,9 @@ pub enum DriverRpcRequest {
         profile: Box<ConnectionProfile>,
     },
     Ping,
+    Activity,
+    SetActiveDatabase { database: String },
+    FetchFilteredPage { schema: Option<String>, table: String, filter: String, offset: usize, limit: usize },
     IntrospectCatalog,
     ExecuteQuery {
         query: String,
@@ -66,6 +69,7 @@ pub struct RpcEnvelope {
 #[serde(tag = "kind", content = "payload")]
 pub enum DriverRpcResult {
     Ack,
+    Activity(database_domain::SessionActivity),
     Catalog(CatalogSnapshot),
     QueryResult(QueryResult),
     Text(String),
@@ -78,13 +82,28 @@ pub struct RpcResponse {
     pub ok: bool,
     pub result: Option<DriverRpcResult>,
     pub error: Option<String>,
+    /// Effective context after this call. Missing on older drivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_database: Option<String>,
+    /// Optional RPCs supported by this process. Advertised only at login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 /// Trait implemented by community-authored database drivers compiled with `driver-plugin-sdk`.
 #[async_trait]
 pub trait ExternalDriver: Send + Sync {
     async fn connect(&self, profile: ConnectionProfile) -> Result<()>;
+    fn active_database(&self) -> Option<String> {
+        None
+    }
+    fn capabilities(&self) -> &'static [&'static str] {
+        &[]
+    }
     async fn ping(&self) -> Result<()>;
+    async fn activity(&self) -> database_domain::SessionActivity {
+        database_domain::SessionActivity::Ready
+    }
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot>;
     async fn execute_query(&self, query: &str, max_rows: usize) -> Result<QueryResult>;
     async fn fetch_table_page(
@@ -94,6 +113,12 @@ pub trait ExternalDriver: Send + Sync {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult>;
+    async fn set_active_database(&self, _database: &str) -> Result<()> {
+        anyhow::bail!("This driver does not support switching databases")
+    }
+    async fn fetch_filtered_page(&self, _schema: Option<&str>, _table: &str, _filter: &str, _offset: usize, _limit: usize) -> Result<QueryResult> {
+        anyhow::bail!("This driver does not support filtered pages")
+    }
     async fn explain_query(&self, _query: &str) -> Result<String> {
         Ok("EXPLAIN not implemented by this driver".to_string())
     }
@@ -118,13 +143,53 @@ pub trait ExternalDriver: Send + Sync {
     }
 }
 
+pub const MAX_FRAME: u64 = 16 * 1024 * 1024;
+
+// Reject oversized frames during serialization, before writing anything to the
+// pipe. Escaped strings and binary values can be much bigger than the source.
+struct FrameWriter {
+    data: Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for FrameWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.data.len()) {
+            return Err(std::io::Error::other("Driver message exceeds the frame limit"));
+        }
+        self.data.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn encode_frame(message: &impl Serialize) -> Result<Vec<u8>> {
+    let mut frame = FrameWriter { data: Vec::new(), limit: MAX_FRAME as usize - 1 };
+    serde_json::to_writer(&mut frame, message)?;
+    frame.data.push(b'\n');
+    Ok(frame.data)
+}
+
+pub async fn read_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Option<String>> {
+    use tokio::io::AsyncReadExt;
+    let mut line = String::new();
+    if reader.take(MAX_FRAME).read_line(&mut line).await? == 0 {
+        return Ok(None);
+    }
+    anyhow::ensure!(line.ends_with('\n'), "Truncated driver message or response larger than 16 MiB");
+    Ok(Some(line))
+}
+
 /// Serves an `ExternalDriver` over newline-delimited JSON-RPC on stdin/stdout.
 pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
-    let mut lines = BufReader::new(stdin).lines();
+    let mut lines = BufReader::new(stdin);
 
-    while let Some(line) = lines.next_line().await.context("Failed reading stdin")? {
+    while let Some(line) = read_frame(&mut lines).await.context("Failed reading stdin")? {
         if line.trim().is_empty() {
             continue;
         }
@@ -133,36 +198,23 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
             Err(err) => {
                 let resp = RpcResponse {
                     id: 0,
+                    active_database: None,
+                    capabilities: None,
                     ok: false,
                     result: None,
                     error: Some(format!("Invalid RPC envelope: {err}")),
                 };
-                let encoded = serde_json::to_string(&resp)? + "\n";
-                stdout.write_all(encoded.as_bytes()).await?;
+                let encoded = encode_frame(&resp)?;
+                stdout.write_all(&encoded).await?;
                 stdout.flush().await?;
                 continue;
             }
         };
 
+        drop(line);
         let should_exit = matches!(envelope.request, DriverRpcRequest::Disconnect);
-        let outcome = dispatch(&driver, envelope.request).await;
-        let resp = match outcome {
-            Ok(payload) => RpcResponse {
-                id: envelope.id,
-                ok: true,
-                result: Some(payload),
-                error: None,
-            },
-            Err(err) => RpcResponse {
-                id: envelope.id,
-                ok: false,
-                result: None,
-                error: Some(format!("{err:#}")),
-            },
-        };
-
-        let encoded = serde_json::to_string(&resp)? + "\n";
-        stdout.write_all(encoded.as_bytes()).await?;
+        let encoded = encode_reply(&driver, envelope).await?;
+        stdout.write_all(&encoded).await?;
         stdout.flush().await?;
 
         if should_exit {
@@ -172,12 +224,53 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
     Ok(())
 }
 
+/// Dispatch one complete request and bound its reply before touching the pipe.
+pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) -> Result<Vec<u8>> {
+    let login = matches!(envelope.request, DriverRpcRequest::Connect { .. });
+    let outcome = dispatch(driver, envelope.request).await;
+    let resp = match outcome {
+        Ok(payload) => RpcResponse {
+            id: envelope.id,
+            ok: true,
+            active_database: driver.active_database(),
+            capabilities: login.then(|| driver.capabilities().iter().map(|s| s.to_string()).collect()),
+            result: Some(payload),
+            error: None,
+        },
+        Err(err) => RpcResponse {
+            id: envelope.id,
+            active_database: driver.active_database(),
+            capabilities: None,
+            ok: false,
+            result: None,
+            error: Some(format!("{err:#}")),
+        },
+    };
+
+    let encoded = encode_frame(&resp).or_else(|_| encode_frame(&RpcResponse {
+        id: resp.id, ok: false, result: None,
+        active_database: resp.active_database.clone(),
+        capabilities: None,
+        error: Some("Cannot encode result within 16 MiB. Select fewer rows or columns. Check transaction state before retrying.".into()),
+    }))?;
+    drop(resp);
+    Ok(encoded)
+}
+
 async fn dispatch<D: ExternalDriver>(driver: &D, req: DriverRpcRequest) -> Result<DriverRpcResult> {
     match req {
         DriverRpcRequest::Connect { profile } => {
             driver.connect(*profile).await?;
             Ok(DriverRpcResult::Ack)
         }
+        DriverRpcRequest::SetActiveDatabase { database } => {
+            driver.set_active_database(&database).await?;
+            Ok(DriverRpcResult::Ack)
+        }
+        DriverRpcRequest::FetchFilteredPage { schema, table, filter, offset, limit } => {
+            Ok(DriverRpcResult::QueryResult(driver.fetch_filtered_page(schema.as_deref(), &table, &filter, offset, limit).await?))
+        }
+        DriverRpcRequest::Activity => Ok(DriverRpcResult::Activity(driver.activity().await)),
         DriverRpcRequest::Ping => {
             driver.ping().await?;
             Ok(DriverRpcResult::Ack)
@@ -223,8 +316,29 @@ mod tests {
 
     struct TestDriver;
 
+    #[test]
+    fn frame_limit_includes_json_escapes() {
+        let mut frame = FrameWriter { data: Vec::new(), limit: 8 };
+        assert!(serde_json::to_writer(&mut frame, "\n\n\n\n").is_err());
+        assert!(frame.data.len() <= frame.limit);
+        assert_eq!(encode_frame(&"line\n").unwrap(), b"\"line\\n\"\n");
+    }
+
+    #[tokio::test]
+    async fn accepts_exactly_one_complete_frame() {
+        let mut input = &b"{}\ntruncated"[..];
+        assert_eq!(read_frame(&mut input).await.unwrap().as_deref(), Some("{}\n"));
+        assert!(read_frame(&mut input).await.is_err());
+    }
+
     #[async_trait]
     impl ExternalDriver for TestDriver {
+        fn active_database(&self) -> Option<String> {
+            Some("inventory".into())
+        }
+        fn capabilities(&self) -> &'static [&'static str] {
+            &["filtered_page"]
+        }
         async fn connect(&self, _profile: ConnectionProfile) -> Result<()> {
             Ok(())
         }
@@ -252,6 +366,30 @@ mod tests {
         ) -> Result<QueryResult> {
             self.execute_query(table, 10).await
         }
+    }
+
+    #[tokio::test]
+    async fn optional_metadata_preserves_old_frames_and_reports_context_on_failure() -> Result<()> {
+        let old: RpcResponse = serde_json::from_str(r#"{"id":1,"ok":false,"error":"denied"}"#)?;
+        assert!(old.active_database.is_none() && old.capabilities.is_none());
+        let login = RpcEnvelope {
+            id: 2,
+            request: DriverRpcRequest::Connect {
+                profile: Box::new(ConnectionProfile::new("test", EngineKind::External("fixture".into()))),
+            },
+        };
+        let connected: RpcResponse = serde_json::from_slice(&encode_reply(&TestDriver, login).await?)?;
+        assert!(connected.ok);
+        assert_eq!(connected.capabilities.unwrap(), ["filtered_page"]);
+        let switch = RpcEnvelope {
+            id: 3,
+            request: DriverRpcRequest::SetActiveDatabase { database: "missing".into() },
+        };
+        let failed: RpcResponse = serde_json::from_slice(&encode_reply(&TestDriver, switch).await?)?;
+        assert!(!failed.ok);
+        assert_eq!(failed.active_database.as_deref(), Some("inventory"));
+        assert!(failed.capabilities.is_none());
+        Ok(())
     }
 
     #[tokio::test]

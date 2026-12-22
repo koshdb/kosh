@@ -1,8 +1,6 @@
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Point, Window,
 };
-use std::path::PathBuf;
-use std::time::Duration;
 use database_domain::{
     EngineKind, TableKind,
 };
@@ -26,7 +24,38 @@ use crate::theme_and_preferences_bridge::{
 
 use super::state::*;
 
-use super::KoshWorkspace;
+use super::{KoshWorkspace,Page};
+
+// Score each candidate as it arrives. Large catalogs never retain a full copy
+// of all formatted table, routine and profile labels during a keystroke.
+struct SearchResults<'a> {
+    query: &'a str,
+    matches: Vec<(i32, usize, SearchCandidate)>,
+    order: usize,
+}
+
+impl SearchResults<'_> {
+    fn push(&mut self, candidate: SearchCandidate) {
+        if let Some(score) = score_palette_match(self.query, &candidate.entry) {
+            self.matches.push((score, self.order, candidate));
+            self.order += 1;
+            if self.matches.len() == 256 {
+                self.retain_best();
+            }
+        }
+    }
+
+    fn extend(&mut self, candidates: impl IntoIterator<Item = SearchCandidate>) {
+        for candidate in candidates {
+            self.push(candidate);
+        }
+    }
+
+    fn retain_best(&mut self) {
+        self.matches.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        self.matches.truncate(100);
+    }
+}
 
 impl KoshWorkspace {
     pub(super) fn search_placeholder_for_mode(mode: SearchMode) -> &'static str {
@@ -143,17 +172,6 @@ impl KoshWorkspace {
         self.search_selected_idx = 0;
         self.search_scroll.set_offset(Point::default());
 
-        if matches!(mode, SearchMode::QuickOpen | SearchMode::Everything) {
-            self.ensure_all_cached_catalogs_loaded();
-            let needs_scan = self
-                .cached_workspace_files_at
-                .is_none_or(|t| t.elapsed() > Duration::from_secs(12));
-            if needs_scan {
-                self.cached_workspace_files = self.scan_workspace_files();
-                self.cached_workspace_files_at = Some(std::time::Instant::now());
-            }
-        }
-
         let placeholder = Self::search_placeholder_for_mode(mode);
         self.search_input.update(cx, |inp, cx| {
             inp.set_placeholder(placeholder, window, cx);
@@ -173,47 +191,9 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn scan_workspace_files(&self) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        let mut roots = vec![self.extensions.extensions_dir().to_path_buf()];
-        if let Ok(cwd) = std::env::current_dir() {
-            roots.push(cwd);
-        }
-        fn walk_dir(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
-            if depth > 2 || out.len() >= 120 {
-                return;
-            }
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for ent in entries.flatten() {
-                if out.len() >= 120 {
-                    break;
-                }
-                let p = ent.path();
-                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name.starts_with('.') || matches!(name, "target" | "dist" | "node_modules") {
-                    continue;
-                }
-                if p.is_dir() {
-                    walk_dir(&p, depth + 1, out);
-                } else if matches!(
-                    p.extension().and_then(|e| e.to_str()).unwrap_or(""),
-                    "sql" | "json" | "rhai" | "toml" | "rs" | "md" | "yaml" | "yml" | "xml"
-                ) {
-                    out.push(p);
-                }
-            }
-        }
-        for root in roots {
-            walk_dir(&root, 0, &mut files);
-        }
-        files
-    }
-
     pub(super) fn search_candidates(&self, cx: &App) -> Vec<SearchCandidate> {
         let query = self.search_input.read(cx).value().to_string();
-        let mut all = Vec::new();
+        let mut all = SearchResults {query: &query, matches: Vec::new(), order: 0};
 
         // 1. Open SQL / Query Console Tabs (ConsoleTabs & Everything ONLY — never mixed into PanelTabs)
         if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything) {
@@ -295,23 +275,23 @@ impl KoshWorkspace {
                         let item_noun = if t.kind == TableKind::Collection { "fields" } else { "cols" };
                         all.push(SearchCandidate {
                             entry: PaletteEntry::new(
-                                format!("tbl-{}-{}", prof.id, t.name),
+                                format!("tbl-{}-{schema}-{}", prof.id, t.name),
                                 cat_label,
                                 t.name.clone(),
                                 format!("{} · {schema} · {} {item_noun}", prof.name, t.columns.len()),
                             ),
-                            action: SearchAction::OpenTable(prof.id, t.clone()),
+                            action: SearchAction::OpenTable(prof.id, schema.into(), t.name.clone()),
                         });
                     }
                     for (schema, r) in cat.all_routines() {
                         all.push(SearchCandidate {
                             entry: PaletteEntry::new(
-                                format!("rtn-{}-{}", prof.id, r.name),
+                                format!("rtn-{}-{schema}-{}-{}", prof.id, r.kind.label(), r.name),
                                 "Routine",
                                 r.name.clone(),
                                 format!("{} · {schema} · {}", prof.name, r.kind.label()),
                             ),
-                            action: SearchAction::OpenRoutine(prof.id, r.clone()),
+                            action: SearchAction::OpenRoutine(prof.id, schema.into(), r.name.clone(), r.kind),
                         });
                     }
                 }
@@ -329,7 +309,7 @@ impl KoshWorkspace {
 
         // 4. Saved Queries & Cached Workspace Files (QuickOpen & Everything)
         if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
-            for q in &self.saved_queries {
+            for q in self.saved_queries.iter() {
                 let conn_hint = q
                     .connection_id
                     .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
@@ -355,7 +335,7 @@ impl KoshWorkspace {
 
         // 5. Cached Workspace Files (QuickOpen)
         if self.search_mode == SearchMode::QuickOpen {
-            for path in &self.cached_workspace_files {
+            for path in self.tabs.iter().filter_map(|tab| tab.file_path.as_ref()) {
                 let title = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -371,25 +351,37 @@ impl KoshWorkspace {
 
         // Full Commands / Layouts / Themes / Extension Commands (Cmd+K)
         if self.search_mode == SearchMode::Everything {
+            for (id, label, page) in [
+                ("connection_sessions", "Manage connection sessions", Page::Sessions),
+                ("marketplace", "Marketplace · Drivers", Page::Drivers),
+                ("extensions", "Marketplace · Extensions", Page::Extensions),
+                ("themes", "Marketplace · Themes", Page::Themes),
+                ("registry", "Marketplace · Registry sources", Page::Sources),
+                ("schema_diagram", "Schema diagram", Page::Diagram),
+                ("keyboard_layout", "Choose keyboard layout", Page::Keys),
+            ] {
+                all.push(SearchCandidate { entry: PaletteEntry::new(id, "Command", label, self.keymap.display_for(id)),
+                    action: SearchAction::Workbench(page) });
+            }
             all.extend([
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-run", "Command", "Run Query", "Execute SQL / query in active console").shortcut("cmd-enter"),
+                    entry: PaletteEntry::new("cmd-run", "Command", "Run Query", "Execute SQL / query in active console").shortcut(self.keymap.display_for("run_query")),
                     action: SearchAction::RunQuery,
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-save", "Command", "Save Active Query", "Save current console query cleanly to Explorer").shortcut("cmd-s"),
+                    entry: PaletteEntry::new("cmd-save", "Command", "Save Active Query", "Save current console query cleanly to Explorer").shortcut(self.keymap.display_for("save_query")),
                     action: SearchAction::SaveQuery,
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-save-as", "Command", "Save Query As...", "Save a copy under a new name or folder").shortcut("cmd-shift-s"),
+                    entry: PaletteEntry::new("cmd-save-as", "Command", "Save Query As...", "Save a copy under a new name or folder").shortcut(self.keymap.display_for("save_query_as")),
                     action: SearchAction::SaveQueryAs,
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-fmt", "Command", "Format SQL / JSON", "Prettify current query editor text").shortcut("cmd-shift-f"),
+                    entry: PaletteEntry::new("cmd-fmt", "Command", "Format SQL / JSON", "Prettify current query editor text").shortcut(self.keymap.display_for("format_sql")),
                     action: SearchAction::FormatSql,
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-tab", "Command", "New Query Console", "Open a new query editor tab").shortcut("cmd-t"),
+                    entry: PaletteEntry::new("cmd-tab", "Command", "New Query Console", "Open a new query editor tab").shortcut(self.keymap.display_for("new_query_tab")),
                     action: SearchAction::NewConsole,
                 },
                 SearchCandidate {
@@ -405,19 +397,19 @@ impl KoshWorkspace {
                     action: SearchAction::GenerateUuid,
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-exp", "Panel", "Focus Database Explorer", "Reveal & focus Database Explorer").shortcut("cmd-b"),
+                    entry: PaletteEntry::new("cmd-exp", "Panel", "Focus Database Explorer", "Reveal & focus Database Explorer").shortcut(self.keymap.display_for("focus_explorer")),
                     action: SearchAction::ToggleDock(DockPlacement::Left),
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-bot", "Panel", "Focus Results Data Grid", "Reveal & focus Data Grid").shortcut("cmd-j"),
+                    entry: PaletteEntry::new("cmd-bot", "Panel", "Focus Results Data Grid", "Reveal & focus Data Grid").shortcut(self.keymap.display_for("focus_data_grid")),
                     action: SearchAction::ToggleDock(DockPlacement::Bottom),
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-right", "Panel", "Focus Inspector & FK Relations", "Reveal & focus Inspector").shortcut("cmd-i"),
+                    entry: PaletteEntry::new("cmd-right", "Panel", "Focus Inspector & FK Relations", "Reveal & focus Inspector").shortcut(self.keymap.display_for("focus_inspector")),
                     action: SearchAction::ToggleDock(DockPlacement::Right),
                 },
                 SearchCandidate {
-                    entry: PaletteEntry::new("cmd-keys", "Help", "Keyboard Shortcuts", "View all IDE shortcuts").shortcut("cmd-/"),
+                    entry: PaletteEntry::new("cmd-keys", "Help", "Keyboard Shortcuts", "View all IDE shortcuts").shortcut(self.keymap.display_for("shortcuts_help")),
                     action: SearchAction::ToggleShortcuts,
                 },
                 SearchCandidate {
@@ -485,18 +477,13 @@ impl KoshWorkspace {
             }
         }
 
-        let mut scored: Vec<(i32, usize, SearchCandidate)> = all
-            .into_iter()
-            .enumerate()
-            .filter_map(|(pos, c)| score_palette_match(&query, &c.entry).map(|s| (s, pos, c)))
-            .collect();
-        // Keep latest-first ordering (`pos` ascending because latest items were appended first) among equal scores.
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        scored.into_iter().take(100).map(|(_, _, c)| c).collect()
+        all.retain_best();
+        all.matches.into_iter().map(|(_, _, c)| c).collect()
     }
 
     pub(super) fn execute_search_action(&mut self, action: SearchAction, window: &mut Window, cx: &mut Context<Self>) {
         self.show_search_everywhere = false;
+        self.cached_search_results.clear();
         match action {
             SearchAction::ActivateConsoleTab(tab_id, fallback_ix) => {
                 // If duplicate title/tabs exist, always resolve the latest matching tab index.
@@ -528,8 +515,18 @@ impl KoshWorkspace {
                 }
             }
             SearchAction::OpenFile(path) => self.open_file_in_tab(path, window, cx),
-            SearchAction::OpenTable(cid, tbl) => self.open_table_data(cid, &tbl, window, cx),
-            SearchAction::OpenRoutine(cid, rtn) => self.open_routine_ddl(cid, &rtn, window, cx),
+            SearchAction::OpenTable(cid, schema, name) => {
+                if let Some(cat) = self.catalogs.get(&cid).cloned()
+                    && let Some(t) = cat.all_tables().into_iter().find(|(s,t)| *s == schema && t.name == name) {
+                    self.open_table_data(cid, t.1, window, cx);
+                }
+            }
+            SearchAction::OpenRoutine(cid, schema, name, kind) => {
+                if let Some(cat) = self.catalogs.get(&cid).cloned()
+                    && let Some(r) = cat.all_routines().into_iter().find(|(s,r)| *s == schema && r.name == name && r.kind == kind) {
+                    self.open_routine_ddl(cid, r.1, window, cx);
+                }
+            }
             SearchAction::ConnectProfile(cid) => self.connect_profile(cid, false, window, cx),
             SearchAction::SwitchTheme(tid) => self.select_theme(&tid, window, cx),
             SearchAction::ApplyLayout(pid) => self.switch_layout_preset(&pid, window, cx),
@@ -545,6 +542,7 @@ impl KoshWorkspace {
                 return;
             }
             SearchAction::FormatSql => self.format_active_sql(window, cx),
+            SearchAction::Workbench(page) => self.open_sheet(page, window, cx),
             SearchAction::RunQuery => self.run_active_query(window, cx),
             SearchAction::NewConsole => self.new_console_tab(window, cx),
             SearchAction::NewConnection => {
@@ -604,6 +602,14 @@ impl KoshWorkspace {
             }
         }
         cx.notify();
+    }
+
+    pub(super) fn tab_in_overlay(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() {
+            self.sheet_key(if reverse { "backtab" } else { "tab" }, window, cx);
+        } else if self.connection_modal.is_some() {
+            self.cycle_modal_focus(reverse, window, cx);
+        }
     }
 
     pub(super) fn cycle_modal_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -674,12 +680,14 @@ impl KoshWorkspace {
             }
             None => 0,
         };
+        ui_components::request_tab_autoscroll(cx);
         targets[next].focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn close_all_modals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_search_everywhere = false;
+        self.dismiss_sheet();
         self.show_shortcuts_modal = false;
         self.show_updates_modal = false;
         self.post_update_notes_modal = None;
@@ -879,6 +887,20 @@ impl KoshWorkspace {
             return;
         }
 
+        if self.sheet.is_some() {
+            self.sheet_key(if key == "tab" && mods.shift { "backtab" } else { key }, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !self.has_modal_open() {
+            for (id, page) in [("connection_sessions", Page::Sessions), ("marketplace", Page::Drivers), ("schema_diagram", Page::Diagram), ("keyboard_layout", Page::Keys)] {
+                if shortcut_matches(cx, id, &ev.keystroke) {
+                    self.open_sheet(page, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+        }
         // Strict modal focus trap & overlay keyboard containment
         if self.has_modal_open() {
             if key == "tab" {
@@ -897,6 +919,11 @@ impl KoshWorkspace {
                 return;
             }
             if self.connection_modal.is_some() {
+                if mods.shift && key == "enter" {
+                    self.save_connection_modal(false, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let ext = self.manager.list_external_drivers();
                 let mut submit_conn = false;
                 let mut handled_conn = false;
@@ -943,6 +970,33 @@ impl KoshWorkspace {
                     } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
+                    } else if m.has_limit_control(cx) && m.limit_focus.is_focused(window)
+                        && matches!(key, "space" | " " | "left" | "up" | "right" | "down")
+                    {
+                        m.set_single_session(match key {
+                            "left" | "up" => true,
+                            "right" | "down" => false,
+                            _ => !m.single_session(),
+                        });
+                        handled_conn = true;
+                    } else if m.offline_focus.is_focused(window) && matches!(key, "enter" | "space" | " ") {
+                        self.save_connection_modal(false, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    } else if m.has_process_control(cx) && m.resource_focus.is_focused(window)
+                        && matches!(key, "space" | " " | "enter" | "left" | "right")
+                    {
+                        m.set_sqlite_isolated(match key {
+                            "left" => false,
+                            "right" => true,
+                            _ => !m.sqlite_isolated(),
+                        });
+                        handled_conn = true;
+                    } else if m.has_idle_control() && m.resource_focus.is_focused(window)
+                        && matches!(key, "left" | "up" | "right" | "down" | "space" | " ")
+                    {
+                        m.cycle_idle(if matches!(key, "left" | "up") { -1 } else { 1 });
+                        handled_conn = true;
                     } else if key == "enter" {
                         if m.uri_input.read(cx).focus_handle(cx).is_focused(window) {
                             m.apply_uri(window, cx);
@@ -954,7 +1008,7 @@ impl KoshWorkspace {
                     }
                 }
                 if submit_conn {
-                    self.save_connection_modal(window, cx);
+                    self.save_connection_modal(true, window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1330,8 +1384,8 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
-        if cmd_or_ctrl && matches!(key, "/" | "i") {
-            if key == "i" {
+        if shortcut_matches(cx, "shortcuts_help", &ev.keystroke) || shortcut_matches(cx,"focus_inspector",&ev.keystroke) {
+            if shortcut_matches(cx,"focus_inspector",&ev.keystroke) {
                 self.reveal_section(WorkspaceSection::Inspector, window, cx);
             } else {
                 self.show_shortcuts_modal = !self.show_shortcuts_modal;

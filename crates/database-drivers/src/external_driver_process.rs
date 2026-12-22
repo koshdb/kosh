@@ -1,34 +1,78 @@
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
 use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResult};
 use driver_plugin_sdk::{
     DriverManifest, DriverRpcRequest, DriverRpcResult, RpcEnvelope, RpcResponse,
 };
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
 
 use crate::session_manager::{DatabaseSession, ObjectKind};
 
+mod local;
+pub use local::PackagedDriverPool;
+
+/// Select the same verified executable for consent, registration and login.
+/// The profile keeps its original engine and its own connection.
+pub fn package_engine(profile: &ConnectionProfile) -> &EngineKind {
+    if local::eligible(profile) {
+        &EngineKind::Sqlite
+    } else {
+        &profile.engine
+    }
+}
+
+enum Transport {
+    Dedicated(Box<RpcIo>),
+    Local(Option<local::Lease>),
+}
+
 struct RpcIo {
-    _child: Child,
+    child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    awaiting_reply: bool,
 }
 
-/// Hosts a community-authored native database driver binary via stdio JSON-RPC 2.0.
+// Keep unrelated shell credentials and loader overrides out of the child process.
+// Native packages still run with the current user's file and network access.
+fn driver_command(executable: &str) -> Command {
+    let mut cmd = Command::new(executable);
+    cmd.env_clear();
+    for name in [
+        "PATH", "HOME", "USERPROFILE", "SystemRoot", "WINDIR", "LOCALAPPDATA", "APPDATA",
+        "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE",
+        "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
+    cmd
+}
+
+/// Hosts a native database driver via the SDK's framed stdio protocol.
 pub struct ExternalProcessSession {
-    io: Mutex<RpcIo>,
+    io: Mutex<Transport>,
+    pid: u32,
+    timeout: std::time::Duration,
     next_id: AtomicU64,
     engine: EngineKind,
+    database: parking_lot::RwLock<Option<String>>,
+    capabilities: std::sync::OnceLock<Vec<String>>,
 }
 
-impl ExternalProcessSession {
-    pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
-        let mut cmd = Command::new(&manifest.executable);
+impl RpcIo {
+    fn spawn(manifest: &DriverManifest, shared: bool) -> Result<Self> {
+        let mut cmd = driver_command(&manifest.executable);
+        if shared {
+            cmd.arg("--local-sqlite");
+        }
         cmd.args(&manifest.args)
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -42,7 +86,10 @@ impl ExternalProcessSession {
             )
         })?;
 
-        let stdin = child.stdin.take().context("Missing external driver stdin")?;
+        let stdin = child
+            .stdin
+            .take()
+            .context("Missing external driver stdin")?;
         let stdout = BufReader::new(
             child
                 .stdout
@@ -50,51 +97,209 @@ impl ExternalProcessSession {
                 .context("Missing external driver stdout")?,
         );
 
+        Ok(Self { child, stdin, stdout, awaiting_reply: false })
+    }
+}
+
+impl PackagedDriverPool {
+    pub async fn connect(
+        &self, profile: &ConnectionProfile, manifest: &DriverManifest,
+    ) -> Result<ExternalProcessSession> {
+        if !local::eligible(profile) || !manifest.args.is_empty() {
+            return ExternalProcessSession::connect(profile, manifest).await;
+        }
+        let lease = self.acquire(manifest)?;
+        ExternalProcessSession::start(profile, Transport::Local(Some(lease))).await
+    }
+}
+
+impl ExternalProcessSession {
+    pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
+        Self::start(profile, Transport::Dedicated(Box::new(RpcIo::spawn(manifest, false)?))).await
+    }
+
+    async fn start(profile: &ConnectionProfile, io: Transport) -> Result<Self> {
+        let pid = match &io {
+            Transport::Dedicated(io) => io.child.id().context("Missing driver process ID")?,
+            Transport::Local(lease) => lease.as_ref().context("Closed SQLite session")?.pid(),
+        };
         let session = Self {
-            io: Mutex::new(RpcIo {
-                _child: child,
-                stdin,
-                stdout,
-            }),
+            pid,
+            io: Mutex::new(io),
+            timeout: crate::session_manager::query_timeout_for(profile),
             next_id: AtomicU64::new(1),
-            engine: EngineKind::External(manifest.id.clone()),
+            engine: profile.engine.clone(),
+            database: parking_lot::RwLock::new(Some(profile.database.clone())),
+            capabilities: std::sync::OnceLock::new(),
         };
 
-        session
-            .call(DriverRpcRequest::Connect {
+        tokio::time::timeout(
+            crate::session_manager::connect_timeout_for(profile),
+            session.call(DriverRpcRequest::Connect {
                 profile: Box::new(profile.clone()),
-            })
-            .await?;
+            }),
+        )
+        .await
+        .context("Driver connection timed out")??;
 
         Ok(session)
     }
 
     async fn call(&self, request: DriverRpcRequest) -> Result<DriverRpcResult> {
+        let mut transport = self.io.lock().await;
+        self.exchange(&mut transport, request).await
+    }
+
+    fn supports(&self, method: &str) -> bool {
+        !matches!(self.engine, EngineKind::External(_))
+            || self.capabilities.get().is_some_and(|names| names.iter().any(|name| name == method))
+    }
+
+    async fn exchange(&self, transport: &mut Transport, request: DriverRpcRequest) -> Result<DriverRpcResult> {
+        let switching = matches!(request, DriverRpcRequest::SetActiveDatabase { .. });
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let env = RpcEnvelope { id, request };
-        let line = serde_json::to_string(&env)? + "\n";
-
-        let mut io = self.io.lock().await;
-        io.stdin.write_all(line.as_bytes()).await?;
-        io.stdin.flush().await?;
-
-        let mut resp_line = String::new();
-        let bytes = io.stdout.read_line(&mut resp_line).await?;
-        if bytes == 0 {
-            bail!("External driver process exited unexpectedly");
+        let io = match transport {
+            Transport::Dedicated(io) => io,
+            Transport::Local(slot) => {
+                let reply = local::exchange(slot, request, self.timeout).await?;
+                return self.payload(reply, switching);
+            }
+        };
+        // Cancellation can drop a future between a write and its reply. Never
+        // send a subsequent statement into a stream that is out of sync.
+        if io.awaiting_reply {
+            let _ = io.child.start_kill();
+            bail!("Previous driver call was interrupted. Reconnect and verify any writes.");
         }
-        let resp: RpcResponse = serde_json::from_str(&resp_line)?;
+        let line = driver_plugin_sdk::encode_frame(&RpcEnvelope { id, request })
+            .context("Cannot encode a driver request within 16 MiB")?;
+        io.awaiting_reply = true;
+        let exchange = async {
+            io.stdin.write_all(&line).await?;
+            drop(line);
+            io.stdin.flush().await?;
+            let resp_line = driver_plugin_sdk::read_frame(&mut io.stdout)
+                .await?
+                .context("External driver process exited unexpectedly")?;
+            let resp: RpcResponse = serde_json::from_str(&resp_line)?;
+            anyhow::ensure!(resp.id == id, "Unexpected driver response ID");
+            Ok::<_, anyhow::Error>(resp)
+        };
+        let resp = match tokio::time::timeout(self.timeout, exchange).await {
+            Ok(Ok(resp)) => resp,
+            failed => {
+                let _ = io.child.start_kill();
+                let reason = match failed {
+                    Ok(Err(e)) => e.to_string(),
+                    _ => "Driver timed out".into(),
+                };
+                bail!("{reason}. Reconnect and verify any writes before retrying.");
+            }
+        };
+        io.awaiting_reply = false;
+        self.payload(resp, switching)
+    }
+
+    // Called with the transport locked so result order and context order agree.
+    fn payload(&self, resp: RpcResponse, switching: bool) -> Result<DriverRpcResult> {
+        // An unreported context after a switch is unknown. Do not skip
+        // restoration on the assumption that the old database is still active.
+        if resp.active_database.is_some() || (resp.ok && switching) {
+            *self.database.write() = resp.active_database;
+        }
+        if let Some(capabilities) = resp.capabilities {
+            let _ = self.capabilities.set(capabilities);
+        }
         if !resp.ok {
-            bail!(resp.error.unwrap_or_else(|| "Unknown external driver error".into()));
+            bail!(
+                resp.error
+                    .unwrap_or_else(|| "Unknown external driver error".into())
+            );
         }
-        resp.result.context("External driver returned empty payload")
+        resp.result
+            .context("External driver returned empty payload")
     }
 }
 
 #[async_trait]
 impl DatabaseSession for ExternalProcessSession {
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity::*;
+        let Ok(mut transport) = self.io.try_lock() else { return Busy };
+        match &mut *transport {
+            Transport::Local(None) => return Unavailable,
+            Transport::Local(Some(lease)) => return if lease.closed() { Unavailable } else { Ready },
+            Transport::Dedicated(io) => {
+                if io.awaiting_reply || !matches!(io.child.try_wait(), Ok(None)) {
+                    return Unavailable;
+                }
+            }
+        }
+        // Never send a new method to a community executable. The verified
+        // PostgreSQL and Redis packages report socket release from local state.
+        if !matches!(self.engine, EngineKind::PostgreSql | EngineKind::Redis | EngineKind::Valkey) {
+            return Ready;
+        }
+        match self.exchange(&mut transport, DriverRpcRequest::Activity).await {
+            Ok(DriverRpcResult::Activity(state)) => state,
+            _ => Unavailable,
+        }
+    }
+
+    fn terminated(&self) -> bool {
+        let Ok(mut transport) = self.io.try_lock() else { return false };
+        match &mut *transport {
+            Transport::Local(lease) => lease.as_ref().is_none_or(|lease| lease.closed()),
+            Transport::Dedicated(io) => io.awaiting_reply || matches!(io.child.try_wait(), Ok(Some(_))),
+        }
+    }
+
+    fn driver_pid(&self) -> Option<u32> {
+        Some(self.pid)
+    }
+
     fn engine(&self) -> &EngineKind {
         &self.engine
+    }
+
+    fn active_database(&self) -> Option<String> {
+        self.database.read().clone()
+    }
+
+    async fn set_active_database(&self, database: &str) -> Result<()> {
+        anyhow::ensure!(self.supports("set_active_database"), "This driver does not advertise database switching");
+        let mut transport = self.io.lock().await;
+        self.exchange(&mut transport, DriverRpcRequest::SetActiveDatabase {
+            database: database.into(),
+        }).await?;
+        Ok(())
+    }
+
+    async fn fetch_table_page_where(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        where_clause: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<QueryResult> {
+        let Some(filter) = where_clause.filter(|s| !s.trim().is_empty()) else {
+            return self.fetch_table_page(schema, table, offset, limit).await;
+        };
+        anyhow::ensure!(self.supports("filtered_page"), "This driver does not advertise filtered pages");
+        match self
+            .call(DriverRpcRequest::FetchFilteredPage {
+                schema: schema.map(str::to_owned),
+                table: table.into(),
+                filter: filter.into(),
+                offset,
+                limit,
+            })
+            .await?
+        {
+            DriverRpcResult::QueryResult(res) => Ok(res),
+            _ => bail!("Unexpected response for filtered page"),
+        }
     }
 
     async fn ping(&self) -> Result<()> {
@@ -187,7 +392,65 @@ impl DatabaseSession for ExternalProcessSession {
     }
 
     async fn close(&self) -> Result<()> {
-        let _ = self.call(DriverRpcRequest::Disconnect).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.call(DriverRpcRequest::Disconnect),
+        )
+        .await??;
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_without_reported_context_forgets_the_previous_database() {
+        let session = ExternalProcessSession {
+            io: Mutex::new(Transport::Local(None)),
+            pid: 0,
+            timeout: std::time::Duration::ZERO,
+            next_id: AtomicU64::new(1),
+            engine: EngineKind::External("fixture".into()),
+            database: parking_lot::RwLock::new(Some("sales".into())),
+            capabilities: Default::default(),
+        };
+        let mut reply = RpcResponse {
+            id: 1,
+            ok: true,
+            result: Some(DriverRpcResult::Ack),
+            active_database: None,
+            error: None,
+            capabilities: None,
+        };
+        session.payload(reply.clone(), false).unwrap();
+        assert_eq!(session.active_database().as_deref(), Some("sales"));
+        session.payload(reply.clone(), true).unwrap();
+        assert_eq!(session.active_database(), None);
+        reply.active_database = Some("warehouse".into());
+        session.payload(reply, true).unwrap();
+        assert_eq!(session.active_database().as_deref(), Some("warehouse"));
+    }
+
+    #[tokio::test]
+    async fn child_environment_excludes_parent_secrets() {
+        // Use a subprocess to avoid changing environment variables in a parallel test.
+        const MARKER: &str = "KOSH_TEST_PARENT_SECRET";
+        if std::env::var_os(MARKER).is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("child_environment_excludes_parent_secrets")
+                .env(MARKER, "fixture")
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let output = driver_command("/usr/bin/env").output().await.unwrap();
+        assert!(output.status.success());
+        let env = String::from_utf8_lossy(&output.stdout);
+        assert!(!env.contains(MARKER));
+        assert!(env.lines().any(|line| line.starts_with("PATH=")));
     }
 }

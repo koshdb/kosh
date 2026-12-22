@@ -5,7 +5,7 @@ use futures::{StreamExt as _, TryStreamExt};
 use mongodb::{
     Client,
     bson::{Bson, Document, doc},
-    options::ClientOptions,
+    options::{ClientOptions, Credential, ServerAddress, ServerMonitoringMode, Tls, TlsOptions},
     results::CollectionType,
 };
 use parking_lot::RwLock;
@@ -30,41 +30,69 @@ pub struct MongoSession {
     query_timeout: Duration,
 }
 
+async fn mongo_options(profile: &ConnectionProfile, timeout: Duration) -> Result<ClientOptions> {
+    let mut opts = if let Some(uri) = profile.uri.as_deref().filter(|uri| !uri.is_empty()) {
+        tokio::time::timeout(timeout, ClientOptions::parse(uri))
+            .await
+            .context("MongoDB URI/SRV resolution timed out")?
+            .context("Failed parsing MongoDB URI")?
+    } else {
+        let mut opts = ClientOptions::default();
+        opts.hosts = vec![ServerAddress::Tcp {
+            host: profile.host.clone(),
+            port: Some(profile.effective_port()),
+        }];
+        if !profile.database.is_empty() {
+            opts.default_database = Some(profile.database.clone());
+        }
+        if !profile.username.is_empty() {
+            let mut auth = Credential::default();
+            auth.username = Some(profile.username.clone());
+            auth.password = Some(profile.password.clone());
+            auth.source = opts.default_database.clone();
+            opts.credential = Some(auth);
+        }
+        opts
+    };
+    if profile.tls_mode.requires_tls() {
+        match &opts.tls {
+            None => opts.tls = Some(Tls::Enabled(TlsOptions::default())),
+            Some(Tls::Disabled) => anyhow::bail!("This MongoDB profile requires TLS"),
+            Some(Tls::Enabled(tls)) => anyhow::ensure!(
+                tls.allow_invalid_certificates != Some(true),
+                "This MongoDB profile requires certificate verification"
+            ),
+        }
+    }
+    // The pool limit covers operations only. Streaming topology monitoring
+    // would open a second monitor socket for round-trip measurements.
+    opts.server_monitoring_mode = Some(ServerMonitoringMode::Poll);
+    opts.max_pool_size = Some(1);
+    opts.max_connecting = Some(1);
+    opts.min_pool_size = Some(0);
+    opts.max_idle_time = Some(Duration::from_secs(30));
+    Ok(opts)
+}
+
+fn mongo_pipeline(raw: Option<&serde_json::Value>, read_only: bool) -> Result<Vec<Document>> {
+    let Some(raw) = raw else { return Ok(Vec::new()) };
+    let stages = raw.as_array().context("MongoDB pipeline must be an array")?;
+    stages.iter().map(|stage| {
+        let stage = mongodb::bson::to_document(stage)?;
+        if read_only && (stage.contains_key("$out") || stage.contains_key("$merge")) {
+            anyhow::bail!("Read-Only mode blocks $out and $merge because they write to a collection.");
+        }
+        Ok(stage)
+    }).collect()
+}
+
 impl MongoSession {
     pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
         ensure_tls_crypto_provider();
         let conn_timeout = connect_timeout_for(profile);
         let query_timeout = query_timeout_for(profile);
-        let uri = if let Some(u) = &profile.uri
-            && !u.is_empty()
-        {
-            u.clone()
-        } else if !profile.username.is_empty() {
-            format!(
-                "mongodb://{}:{}@{}:{}/{}",
-                profile.username,
-                profile.password,
-                profile.host,
-                profile.effective_port(),
-                profile.database
-            )
-        } else {
-            format!(
-                "mongodb://{}:{}/{}",
-                profile.host,
-                profile.effective_port(),
-                profile.database
-            )
-        };
-
-        let mut opts = tokio::time::timeout(conn_timeout, ClientOptions::parse(&uri))
-            .await
-            .context("MongoDB URI/SRV resolution timed out")?
-            .context("Failed parsing MongoDB URI")?;
+        let mut opts = mongo_options(profile, conn_timeout).await?;
         opts.app_name = Some("Kosh".to_string());
-        opts.max_pool_size = Some(1);
-        opts.min_pool_size = Some(0);
-        opts.max_idle_time = Some(Duration::from_secs(30));
         opts.connect_timeout = Some(conn_timeout);
         opts.server_selection_timeout = Some(conn_timeout);
         let uri_default_db = opts.default_database.clone().filter(|s| !s.is_empty());
@@ -437,15 +465,7 @@ impl DatabaseSession for MongoSession {
         }
 
         if let Some(coll_name) = obj.get("aggregate").and_then(|v| v.as_str()) {
-            let pipeline_json = obj
-                .get("pipeline")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let pipeline: Vec<Document> = pipeline_json
-                .into_iter()
-                .map(|step| mongodb::bson::to_document(&step).map_err(anyhow::Error::from))
-                .collect::<Result<Vec<_>>>()?;
+            let pipeline = mongo_pipeline(obj.get("pipeline"), self.read_only)?;
 
             let coll = db.collection::<Document>(coll_name);
             let mut cursor = tokio::time::timeout(self.query_timeout, coll.aggregate(pipeline))
@@ -536,11 +556,6 @@ impl DatabaseSession for MongoSession {
         };
         let eff_limit = limit.max(1);
         let coll = self.client.database(&db_name).collection::<Document>(table);
-        let total = if filter.is_empty() {
-            coll.estimated_document_count().await.ok()
-        } else {
-            None
-        };
         let mut cursor = coll
             .find(filter)
             .skip(offset as u64)
@@ -561,9 +576,9 @@ impl DatabaseSession for MongoSession {
             Some(TableRef::new(Some(db_name), table)),
         );
         res.page_offset = offset;
-        res.total_estimated_rows = total;
-        res.has_more = fetched_more
-            || total.is_some_and(|t| (offset + res.grid.row_count) < t as usize);
+        res.total_estimated_rows = (!fetched_more && (offset == 0 || res.grid.row_count > 0))
+            .then_some(offset.saturating_add(res.grid.row_count) as u64);
+        res.has_more = fetched_more;
         Ok(res)
     }
 
@@ -1108,6 +1123,71 @@ fn relaxed_js_to_strict_json(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mongodb_limits_pool_and_monitor_per_server_without_changing_topology() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::MongoDb);
+        let timeout = Duration::from_secs(2);
+        let direct = concat!(
+            "mongodb://localhost/?directConnection=true&serverMonitoringMode=stream",
+            "&maxPoolSize=24&minPoolSize=4&maxConnecting=8",
+        );
+        let replica = "mongodb://localhost:27017,localhost:27018/?replicaSet=fixture&serverMonitoringMode=auto";
+        for uri in [None, Some(direct), Some(replica)] {
+            profile.uri = uri.map(str::to_owned);
+            let options = mongo_options(&profile, timeout).await.unwrap();
+            assert_eq!(options.server_monitoring_mode, Some(ServerMonitoringMode::Poll));
+            assert_eq!(options.max_pool_size, Some(1));
+            assert_eq!(options.max_connecting, Some(1));
+            assert_eq!(options.min_pool_size, Some(0));
+            assert_eq!(options.max_idle_time, Some(Duration::from_secs(30)));
+            if uri == Some(replica) {
+                assert_eq!(options.hosts.len(), 2);
+                assert_eq!(options.repl_set_name.as_deref(), Some("fixture"));
+                assert_ne!(options.direct_connection, Some(true));
+            } else if uri.is_some() {
+                assert_eq!(options.direct_connection, Some(true));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_mongodb_transport_validates_uri_options_and_keeps_credentials_separate() {
+        let mut p = ConnectionProfile::new("fixture", EngineKind::MongoDb);
+        p.tls_mode = database_domain::TlsMode::VerifyFull;
+        p.username = "user@host".into();
+        p.password = "a:/?#@%".into();
+        let timeout = Duration::from_secs(2);
+        let opts = mongo_options(&p, timeout).await.unwrap();
+        assert!(matches!(opts.tls, Some(Tls::Enabled(_))));
+        let auth = opts.credential.unwrap();
+        assert_eq!(auth.username.as_deref(), Some("user@host"));
+        assert_eq!(auth.password.as_deref(), Some("a:/?#@%"));
+        for query in ["tls=false", "tls=true&tlsAllowInvalidCertificates=true"] {
+            p.uri = Some(format!("mongodb://localhost:27017/?{query}"));
+            assert!(mongo_options(&p, timeout).await.is_err());
+        }
+        p.uri = Some("mongodb://localhost:27017/?tls=true".into());
+        assert!(mongo_options(&p, timeout).await.is_ok());
+    }
+
+    #[test]
+    fn read_only_aggregations_reject_collection_writes() -> Result<()> {
+        for query in [
+            r#"db.orders.aggregate([{$match: {}}, {$out: "report"}])"#,
+            r#"{"aggregate":"orders","pipeline":[{"$merge":{"into":"report"}}]}"#,
+        ] {
+            let json = translate_mongosh_or_relaxed_json(query)?;
+            let command: serde_json::Value = serde_json::from_str(&json)?;
+            let pipeline = command.get("pipeline");
+            assert!(mongo_pipeline(pipeline, true).is_err());
+            assert!(!mongo_pipeline(pipeline, false)?.is_empty());
+        }
+        let reads = serde_json::json!([{"$match":{"name":"$out"}},{"$limit":1}]);
+        assert_eq!(mongo_pipeline(Some(&reads), true)?.len(), 2);
+        assert!(mongo_pipeline(Some(&serde_json::json!({})), false).is_err());
+        Ok(())
+    }
 
     #[test]
     fn translates_mongosh_find_and_objectid() {

@@ -1,21 +1,24 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use compact_str::ToCompactString;
 use parking_lot::Mutex;
-use rusqlite::{Connection, types::ValueRef};
+use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
 use std::sync::Arc;
 use std::time::Instant;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    ForeignKeyInfo, GridData, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
-    TableKind, TableRef, TriggerInfo, Value,
+    ForeignKeyInfo, IndexInfo, QueryResult, SchemaInfo, SequenceInfo, TableInfo,
+    TableKind, TableRef, TriggerInfo,
 };
 
 use crate::session_manager::{DatabaseSession, ObjectKind};
 use crate::sample_playground_datasets::SAMPLE_SQLITE_SEED_SQL;
 
+mod preview;
+
 pub struct SqliteSession {
     conn: Arc<Mutex<Connection>>,
+    interrupt: rusqlite::InterruptHandle,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
     engine: EngineKind,
     read_only: bool,
 }
@@ -29,6 +32,15 @@ impl SqliteSession {
         profile: &ConnectionProfile,
         engine: EngineKind,
     ) -> Result<Self> {
+        Self::open(profile, engine, false).await
+    }
+
+    /// The verified local worker must protect process-wide settings across sessions.
+    pub async fn connect_local(profile: &ConnectionProfile) -> Result<Self> {
+        Self::open(profile, profile.engine.clone(), true).await
+    }
+
+    async fn open(profile: &ConnectionProfile, engine: EngineKind, shared: bool) -> Result<Self> {
         let path = profile
             .file_path
             .clone()
@@ -40,8 +52,10 @@ impl SqliteSession {
             .is_some_and(|v| v == "true");
         let read_only = profile.read_only;
 
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = cancelled.clone();
         let conn = tokio::task::spawn_blocking(move || -> Result<Connection> {
-            let conn = if path.is_empty() || path == ":memory:" {
+            let mut conn = if path.is_empty() || path == ":memory:" {
                 Connection::open_in_memory()?
             } else if read_only {
                 Connection::open_with_flags(
@@ -53,15 +67,31 @@ impl SqliteSession {
                 Connection::open(&path)?
             };
             conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            if shared {
+                // Per-handle, in KiB. Never change the database's persistent defaults.
+                conn.pragma_update(None, "cache_size", -512)?;
+            }
             if seed_demo && !read_only {
                 conn.execute_batch(SAMPLE_SQLITE_SEED_SQL)
                     .context("Failed seeding SQLite sample playground")?;
             }
+            if read_only {
+                conn.pragma_update(None, "query_only", true)?;
+            }
+            if read_only || shared {
+                conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+                    authorize(ctx.action, read_only, shared)
+                }))?;
+            }
+            // Stop long-running VM programs as well as queued calls.
+            conn.progress_handler(4096, Some(move || stopped.load(std::sync::atomic::Ordering::Relaxed)))?;
             Ok(conn)
         })
         .await??;
 
         Ok(Self {
+            interrupt: conn.get_interrupt_handle(),
+            cancelled,
             conn: Arc::new(Mutex::new(conn)),
             engine,
             read_only,
@@ -75,10 +105,17 @@ impl DatabaseSession for SqliteSession {
         &self.engine
     }
 
+    fn interrupt(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        self.interrupt.interrupt();
+    }
+
     async fn ping(&self) -> Result<()> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             guard.query_row("SELECT 1", [], |_| Ok(()))?;
             Ok(())
         })
@@ -88,8 +125,10 @@ impl DatabaseSession for SqliteSession {
 
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<CatalogSnapshot> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let version: String = guard
                 .query_row("SELECT sqlite_version()", [], |r| r.get(0))
                 .unwrap_or_else(|_| "3.x".to_string());
@@ -107,6 +146,14 @@ impl DatabaseSession for SqliteSession {
                 .filter_map(|r| r.ok())
                 .collect();
 
+            // Reuse existing planner statistics if available. Never scan a table
+            // or run ANALYZE just to populate the explorer.
+            let mut estimates = std::collections::HashMap::new();
+            if let Ok(mut stats) = guard.prepare(
+                "SELECT tbl, MAX(CAST(stat AS INTEGER)) FROM main.sqlite_stat1 GROUP BY tbl"
+            ) && let Ok(entries) = stats.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))) {
+                estimates.extend(entries.flatten());
+            }
             for (name, kind_str, ddl) in objects {
                 let mut columns = Vec::new();
                 let pragma_cols = format!("PRAGMA table_info(\"{}\")", name.replace('"', "\"\""));
@@ -211,18 +258,7 @@ impl DatabaseSession for SqliteSession {
                     triggers.extend(iter.filter_map(|r| r.ok()));
                 }
 
-                let row_count_estimate: Option<u64> = if kind_str == "table" {
-                    let count_sql = format!(
-                        "SELECT COUNT(*) FROM (SELECT 1 FROM \"{}\" LIMIT 50001)",
-                        name.replace('"', "\"\"")
-                    );
-                    guard
-                        .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                        .ok()
-                        .map(|n| n.max(0) as u64)
-                } else {
-                    None
-                };
+                let row_count_estimate = estimates.get(&name).copied();
 
                 let info = TableInfo {
                     schema: Some("main".to_string()),
@@ -243,6 +279,19 @@ impl DatabaseSession for SqliteSession {
                     views.push(info);
                 } else {
                     tables.push(info);
+                }
+            }
+
+            // SQLite resolves table identifiers case-insensitively (ASCII),
+            // but foreign_key_list returns the spelling used by REFERENCES.
+            let names: std::collections::HashMap<_, _> = tables.iter()
+                .map(|table| (table.name.to_ascii_lowercase(), table.name.clone()))
+                .collect();
+            for table in tables.iter_mut().chain(&mut views) {
+                for fk in &mut table.foreign_keys {
+                    if let Some(name) = names.get(&fk.ref_table.to_ascii_lowercase()) {
+                        fk.ref_table.clone_from(name);
+                    }
                 }
             }
 
@@ -282,22 +331,20 @@ impl DatabaseSession for SqliteSession {
 
     async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let sql = query.to_string();
-        let read_only = self.read_only;
 
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let trimmed = sql.trim();
-
-            if read_only && !is_read_only_sql(trimmed) {
-                anyhow::bail!("Connection is set to Read-Only mode.");
-            }
 
             let stmt = guard.prepare(trimmed)?;
             let col_count = stmt.column_count();
             if col_count == 0 {
                 drop(stmt);
+                check_open(&cancelled)?;
                 guard.execute_batch(trimmed)?;
                 let changes = guard.changes();
                 return Ok(QueryResult::command_ok(
@@ -317,22 +364,7 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut grid = GridData::with_capacity(col_count, max_rows.min(1024));
-            let mut stmt = stmt;
-            let mut rows = stmt.query([])?;
-            let mut has_more = false;
-            while let Some(row) = rows.next()? {
-                if grid.row_count >= max_rows {
-                    has_more = true;
-                    break;
-                }
-                let mut vals = Vec::with_capacity(col_count);
-                for c in 0..col_count {
-                    vals.push(decode_sqlite_value(row.get_ref(c)?));
-                }
-                grid.push_row(vals);
-            }
-
+            let (grid, budget, has_more) = preview::read(stmt, max_rows)?;
             Ok(QueryResult {
                 columns,
                 grid,
@@ -342,7 +374,7 @@ impl DatabaseSession for SqliteSession {
                 page_offset: 0,
                 has_more,
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             })
@@ -370,6 +402,7 @@ impl DatabaseSession for SqliteSession {
         limit: usize,
     ) -> Result<QueryResult> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let schema_owned = schema.map(ToString::to_string);
         let table_owned = table.to_string();
         let where_owned = where_clause.map(ToString::to_string);
@@ -378,6 +411,7 @@ impl DatabaseSession for SqliteSession {
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let quoted = table_owned.replace('"', "\"\"");
 
             let pragma_sql = format!("PRAGMA table_info(\"{quoted}\")");
@@ -408,16 +442,6 @@ impl DatabaseSession for SqliteSession {
                 fk_cols.extend(iter.filter_map(|r| r.ok()));
             }
 
-            let total: Option<u64> = if where_owned.as_deref().is_some_and(|w| !w.trim().is_empty()) {
-                None
-            } else {
-                let count_sql = format!("SELECT COUNT(*) FROM \"{quoted}\"");
-                guard
-                    .query_row(&count_sql, [], |r| r.get::<_, i64>(0))
-                    .ok()
-                    .map(|n| n.max(0) as u64)
-            };
-
             let query_sql = crate::session_manager::format_sql_table_page_query(
                 &EngineKind::Sqlite,
                 schema_owned.as_deref(),
@@ -426,8 +450,7 @@ impl DatabaseSession for SqliteSession {
                 offset,
                 eff_limit,
             );
-            let mut stmt = guard.prepare(&query_sql)?;
-            let col_count = stmt.column_count();
+            let stmt = guard.prepare(&query_sql)?;
             let columns: Vec<ColumnMeta> = stmt
                 .columns()
                 .map(|c| {
@@ -451,23 +474,9 @@ impl DatabaseSession for SqliteSession {
                 })
                 .collect();
 
-            let mut grid = GridData::with_capacity(col_count, eff_limit.min(1024));
-            let mut rows = stmt.query([])?;
-            let mut fetched_more = false;
-            while let Some(row) = rows.next()? {
-                if grid.row_count >= eff_limit {
-                    fetched_more = true;
-                    break;
-                }
-                let mut vals = Vec::with_capacity(col_count);
-                for c in 0..col_count {
-                    vals.push(decode_sqlite_value(row.get_ref(c)?));
-                }
-                grid.push_row(vals);
-            }
-
-            let has_more = fetched_more
-                || total.is_some_and(|t| (offset + grid.row_count) < t as usize);
+            let (grid, budget, has_more) = preview::read(stmt, eff_limit)?;
+            let total = (!has_more && !budget.full() && (offset == 0 || grid.row_count > 0))
+                .then_some(offset.saturating_add(grid.row_count) as u64);
 
             Ok(QueryResult {
                 columns,
@@ -478,7 +487,7 @@ impl DatabaseSession for SqliteSession {
                 page_offset: offset,
                 has_more,
                 source_table: Some(TableRef::new(schema_owned, table_owned)),
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             })
@@ -501,8 +510,10 @@ impl DatabaseSession for SqliteSession {
             format!("EXPLAIN QUERY PLAN {clean}")
         };
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<String> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let mut stmt = guard.prepare(&sql)?;
             let mut lines = Vec::new();
             let mut rows = stmt.query([])?;
@@ -528,9 +539,11 @@ impl DatabaseSession for SqliteSession {
         name: &str,
     ) -> Result<String> {
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || -> Result<String> {
             let guard = conn.lock();
+            check_open(&cancelled)?;
             let sql: Option<String> = guard
                 .query_row(
                     "SELECT sql FROM sqlite_master WHERE name = ?1 LIMIT 1",
@@ -548,11 +561,14 @@ impl DatabaseSession for SqliteSession {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
         let conn = self.conn.clone();
+        let cancelled = self.cancelled.clone();
         let batch = statements.join("\n");
         tokio::task::spawn_blocking(move || -> Result<u64> {
             let mut guard = conn.lock();
+            check_open(&cancelled)?;
             let tx = guard.transaction()?;
             tx.execute_batch(&batch)?;
+            check_open(&cancelled)?;
             tx.commit()?;
             Ok(statements_count_estimate(&batch))
         })
@@ -564,33 +580,43 @@ impl DatabaseSession for SqliteSession {
     }
 }
 
-fn decode_sqlite_value(v: ValueRef<'_>) -> Value {
-    match v {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => Value::I64(i),
-        ValueRef::Real(f) => Value::F64(f),
-        ValueRef::Text(bytes) => {
-            let s = String::from_utf8_lossy(bytes);
-            let trimmed = s.trim();
-            if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
-                || (trimmed.starts_with('[') && trimmed.ends_with(']')))
-                && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
-            {
-                return Value::Json(Arc::from(s.as_ref()));
-            }
-            Value::Text(s.to_compact_string())
-        }
-        ValueRef::Blob(b) => Value::Bytes(Arc::from(b)),
-    }
+fn check_open(cancelled: &std::sync::atomic::AtomicBool) -> Result<()> {
+    anyhow::ensure!(!cancelled.load(std::sync::atomic::Ordering::Acquire), "SQLite session disconnected");
+    Ok(())
 }
 
-fn is_read_only_sql(sql: &str) -> bool {
-    let head = sql
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
-    matches!(head.as_str(), "SELECT" | "WITH" | "EXPLAIN" | "PRAGMA")
+// SQLite checks the compiled operation even for CTEs, triggers and later
+// statements in a batch. Some pragmas take effect during preparation.
+fn authorize(action: AuthAction<'_>, read_only: bool, shared: bool) -> Authorization {
+    use Authorization::{Allow, Deny};
+    match action {
+        AuthAction::Pragma { pragma_name, pragma_value } => {
+            let name = pragma_name.to_ascii_lowercase();
+            if shared && pragma_value.is_some() && matches!(name.as_str(),
+                "hard_heap_limit" | "soft_heap_limit" | "temp_store_directory" | "data_store_directory")
+            {
+                return Deny;
+            }
+            if !read_only || matches!(name.as_str(), "table_info" | "table_xinfo" |
+                "index_list" | "index_info" | "index_xinfo" | "foreign_key_list" |
+                "foreign_key_check" | "table_list" | "integrity_check" | "quick_check")
+                || (pragma_value.is_none() && matches!(name.as_str(), "database_list" |
+                    "user_version" | "schema_version" | "journal_mode" | "query_only" |
+                    "foreign_keys" | "encoding" | "compile_options" | "page_count" | "page_size" |
+                    "collation_list" | "function_list" | "module_list" | "pragma_list"))
+            {
+                Allow
+            } else {
+                Deny
+            }
+        }
+        // URI attachments can opt in to a named cross-connection page cache.
+        AuthAction::Attach { .. } if shared => Deny,
+        AuthAction::Read { .. } | AuthAction::Select | AuthAction::Function { .. }
+            | AuthAction::Recursive => Allow,
+        _ if read_only => Deny,
+        _ => Allow,
+    }
 }
 
 fn statements_count_estimate(batch: &str) -> u64 {

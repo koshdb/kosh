@@ -23,18 +23,6 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn ensure_all_cached_catalogs_loaded(&mut self) {
-        let dir = self.extensions.config_dir();
-        let ids: Vec<Uuid> = self.profiles.iter().map(|p| p.id).collect();
-        for cid in ids {
-            if !self.catalogs.contains_key(&cid)
-                && let Some(cat) = load_single_cached_catalog(dir, cid)
-            {
-                self.catalogs.insert(cid, cat);
-            }
-        }
-    }
-
     pub(super) fn sync_keymap(&mut self, cx: &mut Context<Self>) {
         cx.set_global(GlobalKeymap(self.keymap.clone()));
         let _ = self.extensions.save_keymap(&self.keymap);
@@ -59,12 +47,32 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.connect_with_consent(profile_id, run_active_tab_after, false, window, cx);
+    }
+
+    pub(super) fn connect_with_consent(
+        &mut self, profile_id: Uuid, run_active_tab_after: bool, consent: bool,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        if self.closing_ids.contains(&profile_id) {
+            self.pending_operations.remove(&profile_id);
+            self.status_notice = "Disconnecting. Wait for the session to close, then try again.".into();
+            cx.notify();
+            return;
+        }
         if self.connecting_ids.contains_key(&profile_id) {
             return;
         }
         let Some(mut profile) = self.profiles.iter().find(|p| p.id == profile_id).cloned() else {
             return;
         };
+        let engine = database_drivers::external_driver_process::package_engine(&profile).clone();
+        let package = crate::driver_store::package(&engine);
+        let root = self.extensions.config_dir().to_owned();
+        if !consent && package.is_some_and(|pkg| !pkg.path(&root).exists()) {
+            self.open_sheet(super::Page::Install(profile_id, run_active_tab_after), window, cx);
+            return;
+        }
         if profile.query_timeout_secs == 0 {
             profile.query_timeout_secs = self.prefs.query_timeout_secs.max(5);
         }
@@ -79,7 +87,7 @@ impl KoshWorkspace {
         cx.notify();
 
         let manager = self.manager.clone();
-        let cached = if run_active_tab_after || self.pending_reads.contains_key(&profile_id) {
+        let cached = if run_active_tab_after || self.pending_operations.contains_key(&profile_id) {
             self.catalogs.get(&profile_id).cloned()
         } else {
             None
@@ -87,13 +95,20 @@ impl KoshWorkspace {
         let refresh = cached.is_none();
         let catalog = manager.load_catalog(profile.clone(), cached);
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = run_on_tokio(manager.runtime(), catalog).await;
+            let register = manager.clone();
+            let outcome = run_on_tokio(manager.runtime(), async move {
+                if let Some(pkg) = package {
+                    let driver = pkg.prepare(&root, &engine, consent).await?;
+                    register.register_packaged_driver(engine, driver);
+                }
+                catalog.await
+            }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.connecting_ids.get(&profile_id) != Some(&attempt) {
                     return;
                 }
                 this.connecting_ids.remove(&profile_id);
-                let pending = this.pending_reads.remove(&profile_id);
+                let pending = this.pending_operations.remove(&profile_id);
                 match outcome {
                     Ok(catalog) => {
                         let summary_product = catalog.server_product.clone();
@@ -116,7 +131,7 @@ impl KoshWorkspace {
                         }
                         this.sync_completion_context();
                         trim_allocator_caches();
-                        this.rss_mb = read_process_rss_mb();
+                        this.sample_memory();
                         this.status_notice = format!(
                             "Connected: {} ({} {})",
                             profile.name, summary_product, summary_version
@@ -135,10 +150,19 @@ impl KoshWorkspace {
                             this.run_active_query(window, cx);
                         } else if let Some(read) = pending {
                             match read {
-                                super::PendingRead::Filter(tab, clause) => {
+                                super::PendingOperation::Query(tab_id, sql, entire_script) => {
+                                    if this.tabs.get(this.active_tab_idx).is_some_and(|t| {
+                                        t.id == tab_id && t.connection_id.or(this.active_connection_id) == Some(profile_id)
+                                    }) {
+                                        this.execute_sql_confirmed(tab_id, profile_id, sql, entire_script, window, cx);
+                                    } else {
+                                        this.status_notice = "Connected. Tab changed, so the query was cancelled.".into();
+                                    }
+                                }
+                                super::PendingOperation::Filter(tab, clause) => {
                                     this.apply_table_where_filter(tab, clause, window, cx);
                                 }
-                                super::PendingRead::Table(schema, name) => {
+                                super::PendingOperation::Table(schema, name) => {
                                     if let Some(table) = arc_cat.find_table(schema.as_deref(), &name) {
                                         this.open_table_data(profile_id, table, window, cx);
                                     }
@@ -150,6 +174,8 @@ impl KoshWorkspace {
                         let summary = format!("Connection failed ({}): {err:#}", profile.name);
                         record_diag_error("connect", &summary, Some(&format!("{err:?}")));
                         this.status_notice = summary.clone();
+                        let at_limit = !this.manager.is_connected(profile_id)
+                            && this.manager.server_usage(&profile).is_some_and(|(used, cap)| used >= cap);
                         let ws_weak = cx.weak_entity();
                         push_action_toast(
                             ActionToast {
@@ -157,11 +183,15 @@ impl KoshWorkspace {
                                 level: ToastLevel::Error,
                                 title: &format!("Connection Failed: {}", profile.name),
                                 message: format!("{err:#}"),
-                                action_label: "Edit Connection",
+                                action_label: if at_limit { "Manage sessions" } else { "Edit connection" },
                             },
                             move |window, cx| {
                                 let _ = ws_weak.update(cx, |this, cx| {
-                                    this.open_edit_connection_modal(profile_id, window, cx);
+                                    if at_limit {
+                                        this.open_sheet(super::Page::Sessions, window, cx);
+                                    } else {
+                                        this.open_edit_connection_modal(profile_id, window, cx);
+                                    }
                                 });
                             },
                             window,
@@ -169,6 +199,7 @@ impl KoshWorkspace {
                         );
                     }
                 }
+                this.refresh_sessions(window, cx);
                 cx.notify();
             });
         })
@@ -186,12 +217,13 @@ impl KoshWorkspace {
         if trimmed.is_empty() {
             return;
         }
-        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
-            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
-        {
-            p.database = trimmed.clone();
-        }
+        let selected_tab = self.tabs.get(self.active_tab_idx).map(|tab| tab.id);
         let Some(session) = self.manager.get_session(conn_id) else {
+            if let Some(p) = self.profiles.iter_mut().find(|p| p.id == conn_id)
+                && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+            {
+                p.database = trimmed.clone();
+            }
             self.status_notice = format!("Selected {trimmed} (connect to apply)");
             cx.notify();
             return;
@@ -210,9 +242,18 @@ impl KoshWorkspace {
             .await;
 
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.manager.get_session(conn_id).is_some_and(|live| std::sync::Arc::ptr_eq(&session, &live)) {
+                    return;
+                }
                 match res {
                     Ok(()) => {
-                        if let Some(tab) = this.tabs.get_mut(this.active_tab_idx)
+                        let target_db = session.active_database().filter(|db| !db.is_empty()).unwrap_or(target_db);
+                        if let Some(p) = this.profiles.iter_mut().find(|p| p.id == conn_id)
+                            && !matches!(p.engine, database_domain::EngineKind::PostgreSql)
+                        {
+                            p.database = target_db.clone();
+                        }
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| Some(tab.id) == selected_tab)
                             && tab.connection_id == Some(conn_id)
                         {
                             tab.database_name = Some(target_db.clone());
@@ -247,7 +288,8 @@ impl KoshWorkspace {
     }
 
     pub(super) fn has_modal_open(&self) -> bool {
-        self.show_search_everywhere
+        self.sheet.is_some()
+            || self.show_search_everywhere
             || self.show_shortcuts_modal
             || self.show_updates_modal
             || self.post_update_notes_modal.is_some()
@@ -259,38 +301,96 @@ impl KoshWorkspace {
             || self.destructive_sql_modal.is_some()
     }
 
-    pub(super) fn disconnect_profile(&mut self, id: Uuid) {
+    fn disconnect_profile(&mut self, id: Uuid) -> tokio::task::JoinHandle<anyhow::Result<()>> {
         self.connecting_ids.remove(&id);
         self.table_cache.retain(|(cid, _, _), _| *cid != id);
-        self.pending_reads.remove(&id);
+        self.pending_operations.remove(&id);
         let close = self.manager.disconnect(id);
-        self.manager.runtime().spawn(async move {
-            if let Err(err) = close.await {
+        let task = self.manager.runtime().spawn(async move {
+            let result = close.await;
+            if let Err(err) = &result {
                 tracing::warn!("Error closing database session: {err}");
             }
+            result
         });
         self.catalogs.remove(&id);
+        self.sample_memory();
         self.sync_completion_context();
+        task
     }
 
-    pub(super) fn save_connection_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(m) = self.connection_modal.take() {
-            let is_edit = m.editing_profile_id.is_some();
-            let profile = m.build_profile(cx);
-            let id = profile.id;
-            if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == id) {
-                *existing = profile;
-                self.disconnect_profile(id);
-                remove_single_cached_catalog(self.extensions.config_dir(), id);
-            } else {
-                self.profiles.push(profile);
+    pub(super) fn end_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.closing_ids.insert(id) {
+            return;
+        }
+        let name = self.profiles.iter().find(|p| p.id == id)
+            .map_or_else(|| "session".to_string(), |p| p.name.clone());
+        let task = self.disconnect_profile(id);
+        self.expanded_nodes.remove(&format!("conn:{id}"));
+        let notice = format!("Disconnecting {name}…");
+        self.status_notice = notice.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.closing_ids.remove(&id);
+                this.refresh_sessions(window, cx);
+                this.sample_memory();
+                let (level, message) = match result {
+                    Ok(()) => (ToastLevel::Success, format!("{name} disconnected")),
+                    Err(_) => {
+                        (ToastLevel::Warning, format!("Could not confirm disconnect for {name}. Verify any writes before retrying."))
+                    }
+                };
+                if this.status_notice == notice {
+                    this.status_notice = message.clone();
+                }
+                push_simple_toast("session-end", level, "Connection sessions", message, window, cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn persist_profiles(&mut self, profiles: Vec<database_domain::ConnectionProfile>, cx: &mut Context<Self>) -> bool {
+        let result = if self.profile_load_failed {
+            Err(PROFILE_LOAD_ERROR.to_string())
+        } else {
+            save_profiles(self.extensions.config_dir(), &profiles)
+        };
+        if let Err(message) = result {
+            if let Some(modal) = &mut self.connection_modal {
+                modal.status = Some((true, message.clone()));
             }
-            save_profiles(self.extensions.config_dir(), &self.profiles);
-            self.status_notice = if is_edit {
-                "Updated connection & encrypted credentials.".to_string()
-            } else {
-                "Saved connection securely.".to_string()
-            };
+            self.status_notice = message;
+            cx.notify();
+            return false;
+        }
+        self.profiles = profiles;
+        true
+    }
+
+    pub(super) fn save_connection_modal(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &self.connection_modal else { return };
+        let profile = modal.build_profile(cx);
+        let id = profile.id;
+        let mut profiles = self.profiles.clone();
+        let existing = profiles.iter_mut().find(|p| p.id == id);
+        let editing = existing.is_some();
+        if let Some(previous) = existing {
+            *previous = profile;
+        } else {
+            profiles.push(profile);
+        }
+        if !self.persist_profiles(profiles, cx) {
+            return;
+        }
+        self.connection_modal = None;
+        if editing {
+            drop(self.disconnect_profile(id));
+            remove_single_cached_catalog(self.extensions.config_dir(), id);
+        }
+        self.close_all_modals(window, cx);
+        self.status_notice = "Profile saved offline".into();
+        if connect {
             self.connect_profile(id, false, window, cx);
         }
     }
@@ -315,14 +415,12 @@ impl KoshWorkspace {
 
     pub(super) fn toggle_connection_hidden(&mut self, profile_id: Uuid, cx: &mut Context<Self>) {
         self.context_menu = None;
-        let mut next_hidden = false;
-        let mut name = String::new();
-        if let Some(prof) = self.profiles.iter_mut().find(|p| p.id == profile_id) {
-            prof.hidden = !prof.hidden;
-            next_hidden = prof.hidden;
-            name = prof.name.clone();
-        }
-        if name.is_empty() {
+        let mut profiles = self.profiles.clone();
+        let Some(profile) = profiles.iter_mut().find(|p| p.id == profile_id) else { return };
+        profile.hidden = !profile.hidden;
+        let next_hidden = profile.hidden;
+        let name = profile.name.clone();
+        if !self.persist_profiles(profiles, cx) {
             return;
         }
         if next_hidden && !self.show_hidden_connections {
@@ -336,7 +434,6 @@ impl KoshWorkspace {
                 self.sync_completion_context();
             }
         }
-        save_profiles(self.extensions.config_dir(), &self.profiles);
         self.status_notice = if next_hidden {
             format!("Hidden connection \"{name}\" from Explorer.")
         } else {
@@ -354,8 +451,11 @@ impl KoshWorkspace {
         clone.name = format!("{} (Copy)", clone.name);
         clone.hidden = false;
         let cloned_name = clone.name.clone();
-        self.profiles.push(clone);
-        save_profiles(self.extensions.config_dir(), &self.profiles);
+        let mut profiles = self.profiles.clone();
+        profiles.push(clone);
+        if !self.persist_profiles(profiles, cx) {
+            return;
+        }
         self.status_notice = format!("Duplicated connection \"{cloned_name}\".");
         cx.notify();
     }
@@ -365,11 +465,14 @@ impl KoshWorkspace {
         let Some(idx) = self.profiles.iter().position(|p| p.id == profile_id) else {
             return;
         };
-        let removed = self.profiles.remove(idx);
-        self.disconnect_profile(profile_id);
+        let mut profiles = self.profiles.clone();
+        let removed = profiles.remove(idx);
+        if !self.persist_profiles(profiles, cx) {
+            return;
+        }
+        drop(self.disconnect_profile(profile_id));
         self.expanded_nodes.remove(&format!("conn:{profile_id}"));
         remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
-        save_profiles(self.extensions.config_dir(), &self.profiles);
         if self.active_connection_id == Some(profile_id) {
             self.active_connection_id = self
                 .profiles

@@ -18,6 +18,7 @@ mod state;
 mod text_wrapper;
 mod selection;
 
+pub use blink_cursor::set_cursor_blink;
 pub(crate) use clear_button::*;
 pub use cursor::*;
 pub use indent::TabSize;

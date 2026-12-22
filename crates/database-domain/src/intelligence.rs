@@ -288,7 +288,10 @@ pub fn validate_query_syntax(engine: &EngineKind, query: &str) -> SqlDiagnostic 
             match res {
                 Ok(stmts) => SqlDiagnostic {
                     valid: true,
-                    summary: format!("{} statement(s) parsed", stmts.len()),
+                    summary: match stmts.len() {
+                        1 => "1 statement".to_string(),
+                        n => format!("{n} statements"),
+                    },
                 },
                 Err(err) => SqlDiagnostic {
                     valid: false,

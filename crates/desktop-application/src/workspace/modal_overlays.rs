@@ -8,7 +8,7 @@ use gpui::{
 use std::rc::Rc;
 use database_domain::{
     EngineKind, EnvironmentTag,
-    TlsMode, synthesize_table_ddl,
+    synthesize_table_ddl,
 };
 use ui_components::{
     ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
@@ -700,11 +700,8 @@ impl KoshWorkspace {
                         "Disconnect Session".into(),
                         String::new(),
                         true,
-                        Box::new(move |this, _, cx| {
-                            this.disconnect_profile(cid);
-                            this.expanded_nodes.remove(&format!("conn:{cid}"));
-                            this.status_notice = "Disconnected session.".to_string();
-                            cx.notify();
+                        Box::new(move |this, window, cx| {
+                            this.open_sheet(super::Page::Disconnect(cid), window, cx);
                         }),
                     ))
                     .child(menu_entry(
@@ -846,7 +843,7 @@ impl KoshWorkspace {
                             format!("  {}", prof.name)
                         };
                         let hint = if connected {
-                            format!("{} · live", prof.engine.short_badge())
+                            format!("{} · session open", prof.engine.short_badge())
                         } else {
                             prof.engine.short_badge().to_string()
                         };
@@ -1063,6 +1060,7 @@ impl KoshWorkspace {
         let env_focused = modal.env_focus.is_focused(window);
         let tls_focused = modal.tls_focus.is_focused(window);
         let ro_focused = modal.ro_focus.is_focused(window);
+        let resource_focused = modal.resource_focus.is_focused(window);
         let save_focused = modal.save_focus.is_focused(window);
 
         let field_label = |txt: &'static str| {
@@ -1153,6 +1151,7 @@ impl KoshWorkspace {
                 .child(
                     v_flex()
                         .id("conn-modal-body-scroll")
+                        .pr_3()
                         .max_h(px(body_max_h))
                         .min_h_0()
                         .overflow_scrollbar()
@@ -1210,7 +1209,7 @@ impl KoshWorkspace {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(field_label("Quick Connection URI"))
+                        .child(field_label("Connection URI · overrides host and port"))
                         .child(
                             h_flex()
                                 .gap_1p5()
@@ -1291,7 +1290,7 @@ impl KoshWorkspace {
                     col.child(
                         v_flex()
                             .gap_1()
-                            .child(field_label("Database File Path (or :memory:)"))
+                            .child(field_label(if modal.engine == EngineKind::LibSql { "Database URL or local path" } else { "Database file or :memory:" }))
                             .child(Input::new(&modal.file_input).with_size(Size::Small)),
                     )
                 })
@@ -1326,7 +1325,7 @@ impl KoshWorkspace {
                                         h_flex()
                                             .id(SharedString::from(format!("env-{}", tag.label())))
                                             .h(px(22.0))
-                                            .px_2()
+                                            .px_1p5()
                                             .gap_1()
                                             .items_center()
                                             .rounded(r_xs(cx))
@@ -1388,14 +1387,14 @@ impl KoshWorkspace {
                                         .child(Icon::new(IconName::DbShield).size(px(13.0))),
                                 )
                                 .children(
-                                    [TlsMode::Disable, TlsMode::Prefer, TlsMode::Require]
+                                    crate::dialog_states::ConnectionModalState::TLS_MODES
                                         .into_iter()
                                         .map(|tls| {
                                             let active = modal.tls_mode == tls;
                                             div()
                                                 .id(SharedString::from(format!("tls-{}", tls.as_str())))
                                                 .h(px(22.0))
-                                                .px_2()
+                                                .px_1p5()
                                                 .flex()
                                                 .items_center()
                                                 .rounded(r_xs(cx))
@@ -1437,7 +1436,9 @@ impl KoshWorkspace {
                             h_flex()
                                 .id("conn-ro-group")
                                 .track_focus(&modal.ro_focus)
-                                .h(px(26.0))
+                                .flex_none()
+                                .min_w(rems(8.5))
+                                .min_h(px(26.0))
                                 .px_2()
                                 .rounded(seg_r)
                                 .bg(theme.bg_base)
@@ -1453,9 +1454,10 @@ impl KoshWorkspace {
                                 .items_center()
                                 .child(
                                     Switch::new("conn-ro-sw")
+                                        .w_full()
                                         .with_size(Size::Small)
                                         .checked(modal.read_only)
-                                        .label("Read-Only")
+                                        .label("Read only")
                                         .on_click(cx.listener(|this, val, _, cx| {
                                             if let Some(m) = &mut this.connection_modal {
                                                 m.read_only = *val;
@@ -1464,8 +1466,110 @@ impl KoshWorkspace {
                                         })),
                                 ),
                         ),
-                        ),
                 )
+                .when(modal.has_process_control(cx), |body| {
+                    body.child(
+                        h_flex()
+                            .id("conn-process")
+                            .min_h(px(26.0))
+                            .track_focus(&modal.resource_focus)
+                            .focus_ring(resource_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("SQLite process"))
+                            .children([
+                                (false, "Shared", "Use less memory. Connections stay separate, but a crash affects the group."),
+                                (true, "Dedicated", "Separate process for this connection. Allows ATTACH and global SQLite settings."),
+                            ].into_iter().map(|(isolated, label, hint)| {
+                                let button = Button::new(label)
+                                    .compact().with_size(Size::XSmall).label(label).tooltip(hint);
+                                (if isolated == modal.sqlite_isolated() { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_sqlite_isolated(isolated);
+                                            m.resource_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                })
+                .when(modal.engine == EngineKind::MongoDb, |body| {
+                    body.child(field_label("One profile per address. MongoDB also uses a monitoring connection."))
+                })
+                .when(modal.has_limit_control(cx), |body| {
+                    body.child(
+                        h_flex()
+                            .id("conn-server-limit")
+                            .min_h(px(26.0))
+                            .track_focus(&modal.limit_focus)
+                            .focus_ring(modal.limit_focus.is_focused(window), px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("Profiles per server"))
+                            .children([(true, "1"), (false, "2")].into_iter().map(|(single, label)| {
+                                let button = Button::new(SharedString::from(format!("limit-{label}")))
+                                    .compact()
+                                    .with_size(Size::XSmall)
+                                    .label(label)
+                                    .tooltip("Shared across profiles on this host and port. The lowest active limit wins.");
+                                (if single == modal.single_session() { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_single_session(single);
+                                            m.limit_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            }))
+                            .child(div().text_xs().text_color(theme.text_muted).child("All tabs share one session per profile.")),
+                    )
+                })
+                .when(modal.has_idle_control(), |body| {
+                    let current = modal.idle_seconds();
+                    let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
+                    let custom = !presets.iter().any(|(secs, _)| *secs == current);
+                    body.child(
+                        h_flex()
+                            .id("conn-idle")
+                            .min_h(px(26.0))
+                            .track_focus(&modal.resource_focus)
+                            .focus_ring(resource_focused, px(0.), window, cx)
+                            .rounded(seg_r)
+                            .gap_1()
+                            .flex_wrap()
+                            .items_center()
+                            .child(field_label("Release idle browsing connections after"))
+                            .when(custom, |row| row.child(
+                                div().text_size(rems(0.86)).text_color(theme.accent)
+                                    .child(format!("{current} sec"))
+                            ))
+                            .children(presets.into_iter().map(|(secs, label)| {
+                                let button = Button::new(SharedString::from(format!("idle-{secs}")))
+                                    .compact()
+                                    .with_size(Size::XSmall)
+                                    .label(label)
+                                    .tooltip("Browsing reconnects on demand. SQL and console commands keep the session open.");
+                                (if secs == current { button.primary() } else { button.outline() })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(m) = &mut this.connection_modal {
+                                            m.set_idle_seconds(secs);
+                                            m.resource_focus.focus(window);
+                                            cx.notify();
+                                        }
+                                    }))
+                            })),
+                    )
+                }),
+                )
+                .when(modal.editing_profile_id.is_some_and(|id| self.manager.is_connected(id) || self.connecting_ids.contains_key(&id)), |col| {
+                    col.child(div().text_xs().text_color(theme.warning)
+                        .child("Saving closes the current session. Finish any transactions first."))
+                })
                 .when_some(modal.status.as_ref(), |col, (is_err, msg)| {
                     let tone = if *is_err { theme.danger } else { theme.success };
                     let icon = if *is_err {
@@ -1500,7 +1604,7 @@ impl KoshWorkspace {
                             div()
                                 .text_size(rems(0.84))
                                 .text_color(theme.text_muted)
-                                .child("Tab navigate · Enter save & connect · Esc cancel"),
+                                .min_w_0().truncate().child("Shift + Enter saves offline"),
                         )
                         .child(
                             h_flex()
@@ -1517,6 +1621,19 @@ impl KoshWorkspace {
                                 )
                                 .child(
                                     div()
+                                        .track_focus(&modal.offline_focus)
+                                        .rounded(r_sm(cx))
+                                        .focus_ring(modal.offline_focus.is_focused(window), px(0.), window, cx)
+                                        .child(Button::new("save-offline")
+                                            .outline().tab_stop(false).with_size(Size::Small)
+                                            .label("Save offline")
+                                            .tooltip("Save without opening a connection · Shift + Enter")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.save_connection_modal(false, window, cx);
+                                            }))),
+                                )
+                                .child(
+                                    div()
                                         .track_focus(&modal.save_focus)
                                         .rounded(r_sm(cx))
                                         .focus_ring(save_focused, px(0.), window, cx)
@@ -1526,13 +1643,9 @@ impl KoshWorkspace {
                                                 .tab_stop(false)
                                                 .with_size(Size::Small)
                                                 .icon(IconName::Check)
-                                                .label(if modal.editing_profile_id.is_some() {
-                                                    "Save Changes"
-                                                } else {
-                                                    "Save & Connect"
-                                                })
+                                                .label("Save & connect")
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.save_connection_modal(window, cx);
+                                                    this.save_connection_modal(true, window, cx);
                                                 })),
                                         ),
                                 ),
@@ -2085,9 +2198,6 @@ impl KoshWorkspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let md_preview = format_crash_report_markdown(&report);
-        let md_copy = md_preview.clone();
-        let gh_url = build_github_issue_url(&report);
         let crash_dir = self.diagnostics.crashes_dir().to_path_buf();
 
         modal_backdrop(
@@ -2114,7 +2224,7 @@ impl KoshWorkspace {
                                         .text_sm()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(theme.danger)
-                                        .child("Kosh Crash & Fault Diagnostics"),
+                                        .child("Session diagnostics"),
                                 ),
                         )
                         .child(
@@ -2132,7 +2242,7 @@ impl KoshWorkspace {
                     div()
                         .text_xs()
                         .text_color(theme.text_secondary)
-                        .child("Passwords, connection tokens, and credentials are scrubbed automatically. Submit or copy this trace so we can fix it immediately."),
+                        .child("The GitHub draft includes only the Kosh version and platform. Review copied details for private data before sharing."),
                 )
                 .child(
                     v_flex()
@@ -2246,13 +2356,16 @@ impl KoshWorkspace {
                                     Button::new("crash-copy-md")
                                         .outline()
                                         .with_size(Size::Small)
-                                        .label("Copy Report")
+                                        .label("Copy details")
+                                        .tooltip("Copy this incident and stack trace without recent events")
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            let mut details = report.clone();
+                                            details.recent_events.clear();
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                md_copy.clone(),
+                                                format_crash_report_markdown(&details),
                                             ));
                                             this.status_notice =
-                                                "Copied sanitized crash report to clipboard."
+                                                "Copied incident details. Review before sharing."
                                                     .to_string();
                                             cx.notify();
                                         })),
@@ -2261,10 +2374,9 @@ impl KoshWorkspace {
                                     Button::new("crash-submit-gh")
                                         .primary()
                                         .with_size(Size::Small)
-                                        .label("Submit on GitHub")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            open_url_in_os(&gh_url);
-                                            this.close_all_modals(window, cx);
+                                        .label("Open GitHub draft")
+                                        .on_click(cx.listener(|_, _, _, _| {
+                                            open_url_in_os(&build_github_issue_url());
                                         })),
                                 ),
                         ),
@@ -2276,12 +2388,11 @@ impl KoshWorkspace {
     pub(super) fn render_commit_diff_modal(
         &self,
         theme: &ResolvedKoshTheme,
-        stmts: Vec<String>,
+        stmts_exec: GridCommit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let preview = stmts.join("\n");
-        let stmts_exec = stmts;
+        let preview = stmts_exec.statements.join("\n");
         modal_backdrop(
             cx.listener(|this, _, window, cx| {
                 this.close_all_modals(window, cx);
@@ -2296,7 +2407,7 @@ impl KoshWorkspace {
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child(format!("Review & Commit {} SQL Statement(s)", stmts_exec.len())),
+                        .child(format!("Review changes · {} statements", stmts_exec.statements.len())),
                 )
                 .child(
                     div()
@@ -2337,7 +2448,7 @@ impl KoshWorkspace {
                                 .primary()
                                 .with_size(Size::Small)
                                 .icon(IconName::Check)
-                                .label("Execute Transaction")
+                                .label("Apply changes")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.execute_commit_statements(stmts_exec.clone(), window, cx);
                                 })),

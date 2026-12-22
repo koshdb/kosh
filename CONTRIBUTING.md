@@ -1,6 +1,6 @@
 # Contributing to Kosh
 
-Thank you for contributing to **Kosh**! Bug reports, performance improvements, database type codecs, theme packs, Rhai extensions, external drivers, and documentation updates are all welcome.
+For a driver, theme, plugin or third-party registration, start with the [component guide](docs/wiki/Components.md). This repository integrates reviewed revisions and owns the desktop, packaging and workbench.
 
 ## Development Prerequisites
 

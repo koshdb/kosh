@@ -23,7 +23,6 @@ use crate::session_manager::{
 struct MssqlConnHolder {
     closed: bool,
     client: Option<Client<Compat<TcpStream>>>,
-    applied_database: Option<String>,
 }
 
 pub struct MssqlSession {
@@ -76,7 +75,6 @@ impl MssqlSession {
             conn: Mutex::new(MssqlConnHolder {
                 closed: false,
                 client: Some(client),
-                applied_database: initial_db.clone(),
             }),
             engine: EngineKind::SqlServer,
             active_db: RwLock::new(initial_db),
@@ -104,11 +102,9 @@ impl MssqlSession {
         }
         match profile.tls_mode {
             TlsMode::Disable => config.encryption(EncryptionLevel::NotSupported),
-            TlsMode::Prefer | TlsMode::Require => {
-                config.encryption(EncryptionLevel::Required);
-                config.trust_cert();
+            TlsMode::Prefer | TlsMode::Require | TlsMode::VerifyFull => {
+                config.encryption(EncryptionLevel::Required)
             }
-            TlsMode::VerifyFull => config.encryption(EncryptionLevel::Required),
         }
 
         let tcp = tokio::time::timeout(conn_timeout, TcpStream::connect(config.get_addr()))
@@ -137,42 +133,37 @@ impl MssqlSession {
         &self,
         holder: &'a mut MssqlConnHolder,
     ) -> Result<&'a mut Client<Compat<TcpStream>>> {
-        let desired_db = self.active_db.read().clone();
-        anyhow::ensure!(!holder.closed, "SQL Server session disconnected");
+        anyhow::ensure!(!holder.closed, "SQL Server session disconnected. Reconnect before continuing.");
         if holder.client.is_none() {
+            let desired_db = self.active_db.read().clone();
             let client = Self::open_raw_client(&self.profile, desired_db.as_deref()).await?;
-            holder.applied_database = desired_db;
             return Ok(holder.client.insert(client));
         }
-        if let Some(db) = desired_db
-            && holder.applied_database.as_deref() != Some(db.as_str())
-        {
-            let use_sql = format!("USE {}", quote_mssql_ident(&db));
-            let ok = if let Some(c) = holder.client.as_mut() {
-                c.simple_query(&use_sql)
-                    .await
-                    .ok()
-                    .map(|_| true)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            if ok {
-                if let Some(c) = holder.client.as_mut() {
-                    let _ = c
-                        .simple_query("SELECT 1")
-                        .await
-                        .ok();
-                }
-                holder.applied_database = Some(db);
-            } else {
-                holder.client.take();
-                let client = Self::open_raw_client(&self.profile, Some(&db)).await?;
-                holder.applied_database = Some(db);
-                return Ok(holder.client.insert(client));
-            }
-        }
         Ok(holder.client.as_mut().expect("client open"))
+    }
+
+    async fn switch_database(&self, holder: &mut MssqlConnHolder, target: &str) -> Result<()> {
+        self.ensure_ready_client(holder).await?;
+        let sql = format!("USE {}", quote_mssql_ident(target));
+        // A cancelled future must discard the socket too. Only a complete
+        // response establishes whether it is safe to use this session again.
+        let mut client = holder.client.take().context("SQL Server session disconnected")?;
+        holder.closed = true;
+        let result = tokio::time::timeout(self.query_timeout, async {
+            client.simple_query(&sql).await?.into_results().await
+        }).await.context("SQL Server database change timed out. Reconnect before continuing.")?;
+        match result {
+            Ok(_) => *self.active_db.write() = Some(target.to_owned()),
+            Err(err @ tiberius::error::Error::Server(_)) => {
+                holder.client = Some(client);
+                holder.closed = false;
+                return Err(err.into());
+            }
+            Err(err) => return Err(err).context("Database change interrupted. Reconnect before continuing."),
+        }
+        holder.client = Some(client);
+        holder.closed = false;
+        Ok(())
     }
 }
 
@@ -191,10 +182,8 @@ impl DatabaseSession for MssqlSession {
         if trimmed.is_empty() {
             return Ok(());
         }
-        *self.active_db.write() = Some(trimmed.to_string());
         let mut guard = self.conn.lock().await;
-        self.ensure_ready_client(&mut guard).await?;
-        Ok(())
+        self.switch_database(&mut guard, trimmed).await
     }
 
     async fn ping(&self) -> Result<()> {
@@ -373,15 +362,7 @@ impl DatabaseSession for MssqlSession {
         for stmt in &statements {
             if let Some(target_db) = extract_tsql_use_target(stmt) {
                 let started = Instant::now();
-                let use_sql = format!("USE {}", quote_mssql_ident(&target_db));
-                let client = self.ensure_ready_client(&mut guard).await?;
-                let _ = tokio::time::timeout(self.query_timeout, async {
-                    client.simple_query(&use_sql).await?.into_results().await
-                })
-                .await
-                .context("SQL Server USE database timed out")??;
-                guard.applied_database = Some(target_db.clone());
-                *self.active_db.write() = Some(target_db.clone());
+                self.switch_database(&mut guard, &target_db).await?;
                 last_result = Some(QueryResult::command_ok(
                     0,
                     started.elapsed().as_secs_f64() * 1000.0,
@@ -389,7 +370,7 @@ impl DatabaseSession for MssqlSession {
                 ));
                 continue;
             }
-            last_result = Some(self.execute_single_with_retry(&mut guard, stmt, max_rows).await?);
+            last_result = Some(self.execute_single(&mut guard, stmt, max_rows).await?);
         }
 
         Ok(last_result.unwrap_or_else(QueryResult::empty))
@@ -481,75 +462,77 @@ impl DatabaseSession for MssqlSession {
     async fn close(&self) -> Result<()> {
         let mut guard = self.conn.lock().await;
         guard.closed = true;
-        guard.applied_database = None;
         guard.client.take();
         Ok(())
     }
 }
 
 impl MssqlSession {
-    async fn execute_single_with_retry(
+    async fn execute_single(
         &self,
         guard: &mut MssqlConnHolder,
         stmt: &str,
         max_rows: usize,
     ) -> Result<QueryResult> {
-        for attempt in 0..2 {
-            let started = Instant::now();
-            if attempt > 0 {
-                guard.client.take();
-                guard.applied_database = None;
-            }
-            let client = self.ensure_ready_client(guard).await?;
-            let res = tokio::time::timeout(self.query_timeout, async {
-                let stream = client.simple_query(stmt).await?;
-                stream.into_first_result().await
-            })
-            .await
-            .context("SQL Server query timed out")?;
-            let rows = match res {
-                Ok(r) => r,
-                Err(err) if attempt == 0 && is_mssql_reconnectable_error(&err) => continue,
-                Err(err) => return Err(err.into()),
-            };
-            if rows.is_empty() {
-                return Ok(QueryResult::command_ok(
-                    0,
-                    started.elapsed().as_secs_f64() * 1000.0,
-                    "T-SQL executed",
-                ));
-            }
-            let col_types: Vec<tiberius::ColumnType> =
-                rows[0].columns().iter().map(|c| c.column_type()).collect();
-            let columns: Vec<ColumnMeta> = rows[0]
-                .columns()
-                .iter()
-                .map(|c| ColumnMeta::simple(c.name(), format_mssql_column_type(c.column_type())))
-                .collect();
-            let has_more = rows.len() > max_rows;
-            let mut grid = GridData::with_capacity(columns.len(), rows.len().min(max_rows));
-            for row in rows.into_iter().take(max_rows) {
-                let mut vals = Vec::with_capacity(columns.len());
-                for (i, col_ty) in col_types.iter().copied().enumerate() {
-                    vals.push(decode_tds_value(&row, i, col_ty));
+        use futures::TryStreamExt;
+        let started = Instant::now();
+        let client = self.ensure_ready_client(guard).await?;
+        let result = tokio::time::timeout(self.query_timeout, async {
+            let mut stream = client.simple_query(stmt).await?;
+            let mut columns = Vec::new();
+            let mut grid = GridData::default();
+            let mut budget = database_domain::PreviewBudget::default();
+            let mut has_more = false;
+            // Drain subsequent results without collecting whole TDS row sets.
+            while let Some(item) = stream.try_next().await? {
+                match item {
+                    tiberius::QueryItem::Metadata(meta) if meta.result_index() == 0 => {
+                        columns = meta.columns().iter().map(|column| {
+                            ColumnMeta::simple(column.name(), format_mssql_column_type(column.column_type()))
+                        }).collect();
+                        grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
+                    }
+                    tiberius::QueryItem::Row(row) if row.result_index() == 0 && !budget.full() => {
+                        if grid.row_count >= max_rows {
+                            has_more = true;
+                            continue;
+                        }
+                        let values = row.columns().iter().enumerate()
+                            .map(|(i, c)| decode_tds_value(&row, i, c.column_type()))
+                            .collect();
+                        budget.push(&mut grid, values);
+                    }
+                    _ => {}
                 }
-                grid.push_row(vals);
             }
-            return Ok(QueryResult {
-                columns,
-                grid,
-                affected_rows: None,
-                execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
-                total_estimated_rows: None,
-                page_offset: 0,
-                has_more,
-                source_table: None,
-                warnings: Vec::new(),
-                messages: Vec::new(),
-                explain_plan: None,
-            });
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            Ok::<_, tiberius::error::Error>(if columns.is_empty() {
+                QueryResult::command_ok(0, elapsed, "T-SQL executed")
+            } else {
+                QueryResult {
+                    columns,
+                    grid,
+                    execution_time_ms: elapsed,
+                    has_more: has_more && !budget.full(),
+                    warnings: budget.warnings(),
+                    ..QueryResult::empty()
+                }
+            })
+        }).await;
+        // After dispatch even a transport error can mean a write committed.
+        // Invalidate an interrupted stream and never replay the statement.
+        match result {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(err)) if !is_mssql_reconnectable_error(&err) => Err(err.into()),
+            interrupted => {
+                guard.client.take();
+                let reason = match interrupted {
+                    Ok(Err(err)) => err.to_string(),
+                    _ => "SQL Server query timed out".to_string(),
+                };
+                anyhow::bail!("{reason}. Session lost. Check any writes before retrying.")
+            }
         }
-        anyhow::bail!("SQL Server query failed after reconnect retry")
     }
 }
 

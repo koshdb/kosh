@@ -1,3 +1,4 @@
+use super::software::SoftwareRenderer;
 use std::{
     cell::{Ref, RefCell, RefMut},
     ffi::c_void,
@@ -53,6 +54,11 @@ pub(crate) struct Callbacks {
     appearance_changed: Option<Box<dyn FnMut()>>,
 }
 
+enum Renderer {
+    Vulkan(Box<BladeRenderer>),
+    Software(SoftwareRenderer),
+}
+
 struct RawWindow {
     window: *mut c_void,
     display: *mut c_void,
@@ -95,7 +101,7 @@ pub struct WaylandWindowState {
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
-    renderer: BladeRenderer,
+    renderer: Renderer,
     bounds: Bounds<Pixels>,
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
@@ -133,10 +139,10 @@ impl WaylandWindowState {
         viewport: Option<wp_viewport::WpViewport>,
         client: WaylandClientStatePtr,
         globals: Globals,
-        gpu_context: &BladeContext,
+        gpu_context: Option<&BladeContext>,
         options: WindowParams,
     ) -> anyhow::Result<Self> {
-        let renderer = {
+        let renderer = if let Some(gpu_context) = gpu_context {
             let raw_window = RawWindow {
                 window: surface.id().as_ptr().cast::<c_void>(),
                 display: surface
@@ -154,7 +160,14 @@ impl WaylandWindowState {
                 },
                 transparent: true,
             };
-            BladeRenderer::new(gpu_context, &raw_window, config)?
+            Renderer::Vulkan(Box::new(BladeRenderer::new(
+                gpu_context,
+                &raw_window,
+                config,
+            )?))
+        } else {
+            log::info!("Using the Wayland software renderer");
+            Renderer::Software(SoftwareRenderer::default())
         };
 
         Ok(Self {
@@ -236,7 +249,9 @@ impl Drop for WaylandWindow {
         let surface_id = state.surface.id();
         let client = state.client.clone();
 
-        state.renderer.destroy();
+        if let Renderer::Vulkan(gpu) = &mut state.renderer {
+            gpu.destroy();
+        }
         if let Some(decoration) = &state.decoration {
             decoration.destroy();
         }
@@ -275,7 +290,7 @@ impl WaylandWindow {
     pub fn new(
         handle: AnyWindowHandle,
         globals: Globals,
-        gpu_context: &BladeContext,
+        gpu_context: Option<&BladeContext>,
         client: WaylandClientStatePtr,
         params: WindowParams,
         appearance: WindowAppearance,
@@ -351,6 +366,21 @@ impl WaylandWindowStatePtr {
 
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.state, &other.state)
+    }
+
+    pub fn release_buffer(&self, buffer: &wayland_client::protocol::wl_buffer::WlBuffer) {
+        let retry = match &mut self.state.borrow_mut().renderer {
+            Renderer::Software(cpu) => cpu.release(buffer),
+            Renderer::Vulkan(_) => false,
+        };
+        if retry {
+            if let Some(request) = self.callbacks.borrow_mut().request_frame.as_mut() {
+                request(RequestFrameOptions {
+                    require_presentation: true,
+                    force_render: true,
+                });
+            }
+        }
     }
 
     pub fn frame(&self) {
@@ -685,7 +715,9 @@ impl WaylandWindowStatePtr {
                 state.scale = scale;
             }
             let device_bounds = state.bounds.to_device_pixels(state.scale);
-            state.renderer.update_drawable_size(device_bounds.size);
+            if let Renderer::Vulkan(gpu) = &mut state.renderer {
+                gpu.update_drawable_size(device_bounds.size);
+            }
             (state.bounds.size, state.scale)
         };
 
@@ -922,7 +954,9 @@ impl PlatformWindow for WaylandWindow {
             // The serial isn't exactly important here, since the activation is probably going to be rejected anyway.
             let serial = state.client.get_serial(SerialKind::MousePress);
             token.set_app_id(app_id);
-            token.set_serial(serial, &state.globals.seat);
+            if let Some(seat) = state.client.seat() {
+                token.set_serial(serial, &seat);
+            }
             token.set_surface(&state.surface);
             token.commit();
         }
@@ -1019,7 +1053,21 @@ impl PlatformWindow for WaylandWindow {
 
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
-        state.renderer.draw(scene);
+        let state = &mut *state;
+        match &mut state.renderer {
+            Renderer::Vulkan(gpu) => gpu.draw(scene),
+            Renderer::Software(cpu) => {
+                let size = state.bounds.to_device_pixels(state.scale).size;
+                if let Err(error) = cpu.draw(
+                    scene,
+                    &state.globals,
+                    &state.surface,
+                    (size.width.0, size.height.0),
+                ) {
+                    log::error!("Wayland frame failed: {error}");
+                }
+            }
+        }
     }
 
     fn completed_frame(&self) {
@@ -1029,30 +1077,39 @@ impl PlatformWindow for WaylandWindow {
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         let state = self.borrow();
-        state.renderer.sprite_atlas().clone()
+        match &state.renderer {
+            Renderer::Vulkan(gpu) => gpu.sprite_atlas().clone(),
+            Renderer::Software(cpu) => cpu.raster.atlas.clone(),
+        }
     }
 
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        state.toplevel.show_window_menu(
-            &state.globals.seat,
-            serial,
-            position.x.0 as i32,
-            position.y.0 as i32,
-        );
+        let Some(seat) = state.client.seat() else {
+            return;
+        };
+        state
+            .toplevel
+            .show_window_menu(&seat, serial, position.x.0 as i32, position.y.0 as i32);
     }
 
     fn start_window_move(&self) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        state.toplevel._move(&state.globals.seat, serial);
+        let Some(seat) = state.client.seat() else {
+            return;
+        };
+        state.toplevel._move(&seat, serial);
     }
 
     fn start_window_resize(&self, edge: crate::ResizeEdge) {
         let state = self.borrow();
+        let Some(seat) = state.client.seat() else {
+            return;
+        };
         state.toplevel.resize(
-            &state.globals.seat,
+            &seat,
             state.client.get_serial(SerialKind::MousePress),
             edge.to_xdg(),
         )
@@ -1095,14 +1152,24 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        self.borrow().renderer.gpu_specs().into()
+        Some(match &self.borrow().renderer {
+            Renderer::Vulkan(gpu) => gpu.gpu_specs(),
+            Renderer::Software(_) => GpuSpecs {
+                is_software_emulated: true,
+                device_name: "CPU".into(),
+                driver_name: "Wayland".into(),
+                driver_info: "Software renderer".into(),
+            },
+        })
     }
 }
 
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
 
-    state.renderer.update_transparency(!opaque);
+    if let Renderer::Vulkan(gpu) = &mut state.renderer {
+        gpu.update_transparency(!opaque);
+    }
     let mut opaque_area = state.window_bounds.map(|v| v.0 as i32);
     opaque_area.inset(state.inset().0 as i32);
 

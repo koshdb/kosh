@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tokio_postgres::{
-    Client, NoTls, Row,
+    Client, NoTls, Row, config::SslMode,
     types::{FromSql, Kind, Type},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -25,9 +25,22 @@ use crate::session_manager::{
     split_sql_statements,
 };
 
+enum PgState {
+    Browsing { client: Arc<Client>, last_used: Instant },
+    Idle,
+    Pinned(Arc<Client>),
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+enum Usage {
+    Browser,
+    UserSql,
+}
+
 pub struct PostgresSession {
     profile: ConnectionProfile,
-    client_slot: Mutex<Option<Arc<Client>>>,
+    client_slot: Arc<Mutex<PgState>>,
     engine: EngineKind,
     database: String,
     active_schema: RwLock<Option<String>>,
@@ -49,20 +62,66 @@ fn build_postgres_tls_config() -> Result<ClientConfig> {
     Ok(tls_cfg)
 }
 
+fn postgres_tls_mode(profile: TlsMode, uri: SslMode) -> Result<SslMode> {
+    if profile.requires_tls() || uri == SslMode::Require {
+        anyhow::ensure!(
+            profile != TlsMode::Disable && uri != SslMode::Disable,
+            "Conflicting PostgreSQL TLS settings. Check the connection URL and profile."
+        );
+        Ok(SslMode::Require)
+    } else if profile == TlsMode::Disable || uri == SslMode::Disable {
+        Ok(SslMode::Disable)
+    } else {
+        Ok(SslMode::Prefer)
+    }
+}
+
 impl PostgresSession {
     pub async fn connect(profile: &ConnectionProfile) -> Result<Self> {
         ensure_tls_crypto_provider();
         let query_timeout = Duration::from_secs(profile.query_timeout_secs.clamp(5, 600));
         let (client, db_name) = Self::open_raw_client(profile, query_timeout, None).await?;
-        Ok(Self {
+        let session = Self {
             profile: profile.clone(),
-            client_slot: Mutex::new(Some(Arc::new(client))),
+            client_slot: Arc::new(Mutex::new(PgState::Browsing {
+                client: Arc::new(client),
+                last_used: Instant::now(),
+            })),
             engine: EngineKind::PostgreSql,
             database: db_name,
             active_schema: RwLock::new(None),
             read_only: profile.read_only,
             query_timeout,
-        })
+        };
+        session.release_idle_browser();
+        Ok(session)
+    }
+
+    fn release_idle_browser(&self) {
+        let idle = crate::session_manager::browser_idle_timeout_for(&self.profile);
+        if idle.is_zero() {
+            return;
+        }
+        let weak = Arc::downgrade(&self.client_slot);
+        tokio::spawn(async move {
+            let mut delay = idle;
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(slot) = weak.upgrade() else { return };
+                let mut state = slot.lock().await;
+                let PgState::Browsing { client, last_used } = &*state else { return };
+                // All borrowers take a strong reference under this lock.
+                // Dropping the last handle ends the connection task.
+                delay = idle.saturating_sub(last_used.elapsed());
+                if delay.is_zero() {
+                    if Arc::strong_count(client) == 1 {
+                        *state = PgState::Idle;
+                        return;
+                    }
+                    delay = idle;
+                }
+            }
+        });
     }
 
     async fn open_raw_client(
@@ -72,14 +131,10 @@ impl PostgresSession {
     ) -> Result<(Client, String)> {
         let conn_timeout = connect_timeout_for(profile);
         let mut cfg = tokio_postgres::Config::new();
-        let mut force_plaintext = matches!(profile.tls_mode, TlsMode::Disable);
 
         if let Some(uri) = &profile.uri
             && !uri.is_empty()
         {
-            if uri.to_ascii_lowercase().contains("sslmode=disable") {
-                force_plaintext = true;
-            }
             cfg = uri.parse().context("Invalid PostgreSQL URI")?;
         } else {
             cfg.host(&profile.host);
@@ -94,12 +149,14 @@ impl PostgresSession {
                 cfg.dbname(&profile.database);
             }
         }
+        let mode = postgres_tls_mode(profile.tls_mode, cfg.get_ssl_mode())?;
+        cfg.ssl_mode(mode);
         cfg.application_name("Kosh");
         cfg.connect_timeout(conn_timeout);
         cfg.keepalives(true);
         cfg.keepalives_idle(Duration::from_secs(30));
 
-        let client = if force_plaintext {
+        let client = if mode == SslMode::Disable {
             let (client, connection) = tokio::time::timeout(conn_timeout, cfg.connect(NoTls))
                 .await
                 .context("PostgreSQL connection timed out")??;
@@ -121,21 +178,8 @@ impl PostgresSession {
                     });
                     client
                 }
-                Ok(Err(err)) if matches!(profile.tls_mode, TlsMode::Prefer) => {
-                    tracing::debug!(
-                        "PostgreSQL TLS preferred failed ({err}), falling back to plaintext"
-                    );
-                    let (client, connection) =
-                        tokio::time::timeout(conn_timeout, cfg.connect(NoTls))
-                            .await
-                            .context("PostgreSQL plaintext fallback timed out")??;
-                    tokio::spawn(async move {
-                        if let Err(err) = connection.await {
-                            tracing::warn!("PostgreSQL connection error: {err}");
-                        }
-                    });
-                    client
-                }
+                // The connector negotiates Prefer on this socket. A second
+                // plaintext login would mask TLS and authentication failures.
                 Ok(Err(err)) => return Err(err.into()),
                 Err(_) => anyhow::bail!(
                     "PostgreSQL connection timed out after {}s",
@@ -149,13 +193,14 @@ impl PostgresSession {
             .filter(|s| !s.trim().is_empty())
             .map(|s| format!(" SET search_path TO \"{}\", public;", s.replace('"', "\"\"")))
             .unwrap_or_default();
-        let _ = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(3),
             client.batch_execute(&format!(
                 "SET statement_timeout = {stmt_ms}; SET lock_timeout = 5000;{search_stmt}"
             )),
         )
-        .await;
+        .await
+        .context("PostgreSQL session setup timed out")??;
 
         let db_name = if !profile.database.is_empty() {
             profile.database.clone()
@@ -166,19 +211,62 @@ impl PostgresSession {
     }
 
     async fn ensure_client(&self) -> Result<Arc<Client>> {
-        let mut guard = self.client_slot.lock().await;
-        let existing = guard.as_ref().context("PostgreSQL session disconnected")?;
-        if !existing.is_closed() {
-            return Ok(existing.clone());
-        }
-        let schema = self.active_schema.read().clone();
-        let (client, _) =
-            Self::open_raw_client(&self.profile, self.query_timeout, schema.as_deref()).await?;
-        let arc = Arc::new(client);
-        *guard = Some(arc.clone());
-        Ok(arc)
+        self.client_for(Usage::Browser).await
     }
 
+    async fn client_for(&self, usage: Usage) -> Result<Arc<Client>> {
+        let mut state = self.client_slot.lock().await;
+        let client = match &*state {
+            PgState::Closed => anyhow::bail!("PostgreSQL session disconnected"),
+            PgState::Pinned(client) => {
+                // A reconnect here could run the next statement outside its transaction.
+                anyhow::ensure!(!client.is_closed(), "PostgreSQL connection lost. Reconnect to start a new session.");
+                return Ok(client.clone());
+            }
+            PgState::Browsing { client, .. } if !client.is_closed() => client.clone(),
+            PgState::Idle | PgState::Browsing { .. } => {
+                let schema = self.active_schema.read().clone();
+                let (client, _) = Self::open_raw_client(
+                    &self.profile, self.query_timeout, schema.as_deref(),
+                ).await?;
+                if matches!(*state, PgState::Idle) && matches!(usage, Usage::Browser) {
+                    self.release_idle_browser();
+                }
+                Arc::new(client)
+            }
+        };
+        *state = match usage {
+            Usage::Browser => PgState::Browsing { client: client.clone(), last_used: Instant::now() },
+            Usage::UserSql => PgState::Pinned(client.clone()),
+        };
+        Ok(client)
+    }
+}
+
+// Track simple schema changes for the browser after PostgreSQL accepts them.
+fn search_path_target(sql: &str) -> Option<String> {
+    let (verb, rest) = sql.trim_start().split_once(char::is_whitespace)?;
+    if !verb.eq_ignore_ascii_case("SET") {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let (name, tail) = rest.split_at_checked("search_path".len())?;
+    if !name.eq_ignore_ascii_case("search_path") {
+        return None;
+    }
+    let tail = tail.trim_start();
+    let value = tail.strip_prefix('=').or_else(|| {
+        let (to, rhs) = tail.split_once(char::is_whitespace)?;
+        to.eq_ignore_ascii_case("TO").then_some(rhs)
+    })?.trim_start();
+    let first = value.split(',').next()?.trim().trim_end_matches(';').trim();
+    if first.is_empty() || first.eq_ignore_ascii_case("DEFAULT") {
+        return None;
+    }
+    if let Some(name) = first.strip_prefix('"') {
+        return Some(name.strip_suffix('"')?.replace("\"\"", "\""));
+    }
+    Some(first.trim_matches(char::from(39)).to_ascii_lowercase())
 }
 
 fn pg_fk_action_label(code: &str) -> Option<String> {
@@ -193,6 +281,19 @@ fn pg_fk_action_label(code: &str) -> Option<String> {
 
 #[async_trait]
 impl DatabaseSession for PostgresSession {
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity::*;
+        let Ok(state) = self.client_slot.try_lock() else { return Busy };
+        match &*state {
+            PgState::Idle => Released,
+            PgState::Closed => Unavailable,
+            PgState::Pinned(client) | PgState::Browsing { client, .. } if client.is_closed() => Unavailable,
+            PgState::Pinned(_) => Pinned,
+            PgState::Browsing { .. } if crate::session_manager::browser_idle_timeout_for(&self.profile).is_zero() => Ready,
+            PgState::Browsing { .. } => Browsing,
+        }
+    }
+
     fn engine(&self) -> &EngineKind {
         &self.engine
     }
@@ -211,14 +312,15 @@ impl DatabaseSession for PostgresSession {
         if trimmed.is_empty() {
             return Ok(());
         }
-        *self.active_schema.write() = Some(trimmed.to_string());
         let client = self.ensure_client().await?;
         let quoted = self.engine.quote_identifier(trimmed);
-        let _ = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(3),
             client.batch_execute(&format!("SET search_path TO {quoted}, public;")),
         )
-        .await;
+        .await
+        .context("PostgreSQL schema selection timed out")??;
+        *self.active_schema.write() = Some(trimmed.to_string());
         Ok(())
     }
 
@@ -811,23 +913,11 @@ impl DatabaseSession for PostgresSession {
 
         let mut last_result: Option<QueryResult> = None;
         for stmt_sql in &statements {
-            let lower = stmt_sql.to_ascii_lowercase();
-            if lower.starts_with("set search_path")
-                && let Some((_, rhs)) = stmt_sql.split_once(['=', ' '].as_ref())
-            {
-                let first_schema = rhs
-                    .trim_start_matches(|c: char| c.is_whitespace() || c == '=' || c == 't' || c == 'o')
-                    .split(',')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('"')
-                    .to_string();
-                if !first_schema.is_empty() {
-                    *self.active_schema.write() = Some(first_schema);
-                }
+            let sql = database_domain::table_preview_sql(&EngineKind::PostgreSql, stmt_sql, max_rows);
+            let res = self.execute_single_with_retry(&sql, max_rows, Usage::UserSql).await?;
+            if let Some(schema) = search_path_target(stmt_sql) {
+                *self.active_schema.write() = Some(schema);
             }
-            let res = self.execute_single_with_retry(stmt_sql, max_rows).await?;
             last_result = Some(res);
         }
 
@@ -861,7 +951,11 @@ impl DatabaseSession for PostgresSession {
             offset,
             limit,
         );
-        let mut res = self.execute(&sql, limit.max(1)).await?;
+        let mut res = if where_clause.is_some() {
+            self.execute(&sql, limit.max(1)).await?
+        } else {
+            self.execute_single_with_retry(&sql, limit.max(1), Usage::Browser).await?
+        };
         res.page_offset = offset;
         res.source_table = Some(TableRef::new(schema.map(ToString::to_string), table));
         Ok(res)
@@ -946,25 +1040,34 @@ impl DatabaseSession for PostgresSession {
         if self.read_only {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
-        let client = self.ensure_client().await?;
-        let batch = format!("BEGIN;\n{}\nCOMMIT;", statements.join("\n"));
-        // The server may have committed before the connection was lost.
+        if statements.is_empty() {
+            return Ok(0);
+        }
+        let client = self.client_for(Usage::UserSql).await?;
+        // PostgreSQL executes one simple-query message as a unit. An explicit
+        // BEGIN here strands the session on error and COMMIT would also commit
+        // any pre-existing user transaction. Never retry a failed write.
+        let batch = statements.join("\n;\n");
         client.batch_execute(&batch).await?;
         Ok(statements.len() as u64)
     }
 
     async fn close(&self) -> Result<()> {
-        let mut guard = self.client_slot.lock().await;
-        guard.take();
+        *self.client_slot.lock().await = PgState::Closed;
         Ok(())
     }
 }
 
 impl PostgresSession {
-    async fn execute_single_with_retry(&self, sql: &str, max_rows: usize) -> Result<QueryResult> {
+    async fn execute_single_with_retry(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        usage: Usage,
+    ) -> Result<QueryResult> {
         for attempt in 0..2 {
             let started = Instant::now();
-            let client = self.ensure_client().await?;
+            let client = self.client_for(usage).await?;
 
             let stmt = match tokio::time::timeout(self.query_timeout, client.prepare(sql)).await {
                 Ok(Ok(s)) => s,
@@ -1016,6 +1119,7 @@ impl PostgresSession {
             };
             futures::pin_mut!(stream);
 
+            let mut budget = database_domain::PreviewBudget::default();
             let mut grid = GridData::with_capacity(columns.len(), max_rows.min(1024));
             let mut has_more = false;
             loop {
@@ -1028,16 +1132,18 @@ impl PostgresSession {
                 let Some(item) = next_res else {
                     break;
                 };
+                // A late server error must reach the caller even when the
+                // preview is full. Drain remaining rows without decoding them.
                 let row = item?;
-                if grid.row_count >= max_rows {
+                if budget.full() || grid.row_count >= max_rows {
                     has_more = true;
-                    break;
+                    continue;
                 }
                 let mut vals = Vec::with_capacity(columns.len());
                 for i in 0..columns.len() {
                     vals.push(decode_pg_value(&row, i));
                 }
-                grid.push_row(vals);
+                budget.push(&mut grid, vals);
             }
 
             return Ok(QueryResult {
@@ -1047,9 +1153,9 @@ impl PostgresSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: None,
                 page_offset: 0,
-                has_more,
+                has_more: has_more && !budget.full(),
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: budget.warnings(),
                 messages: Vec::new(),
                 explain_plan: None,
             });
@@ -1595,6 +1701,103 @@ fn decode_pg_binary_tsvector(raw: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    #[ignore = "requires disposable loopback PostgreSQL"]
+    async fn postgres_grid_batch_recovers_on_failure_and_respects_user_transactions() -> Result<()> {
+        let mut profile = ConnectionProfile::new("local", EngineKind::PostgreSql);
+        profile.host = "127.0.0.1".into();
+        profile.port = Some(54789);
+        profile.username = "kosh".into();
+        profile.database = "postgres".into();
+        profile.tls_mode = TlsMode::Disable;
+        let session = PostgresSession::connect(&profile).await?;
+        session.execute("CREATE TEMP TABLE edits (id int PRIMARY KEY)", 1).await?;
+        let count = session.execute_batch_statements(&[
+            "INSERT INTO edits VALUES (1)".into(),
+            "INSERT INTO edits VALUES (2)".into(),
+        ]).await?;
+        assert_eq!(count, 2);
+
+        // Both statements must parse. The second fails during execution.
+        let err = session.execute_batch_statements(&[
+            "UPDATE edits SET id = 3 WHERE id = 2;".into(),
+            "INSERT INTO edits VALUES (3);".into(),
+        ]).await.unwrap_err();
+        let db_err = err.downcast_ref::<tokio_postgres::Error>().unwrap();
+        assert_eq!(db_err.code(), Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION));
+        let ids = "SELECT id FROM edits ORDER BY id";
+        let result = session.execute(ids, 2).await?;
+        assert_eq!(result.grid.row_count, 2);
+        assert_eq!(result.grid.get(1, 0).unwrap().display_full(), "2");
+
+        session.execute("BEGIN", 1).await?;
+        session.execute_batch_statements(&["DELETE FROM edits WHERE id = 2;".into()]).await?;
+        assert_eq!(session.execute(ids, 2).await?.grid.row_count, 1);
+        session.execute("ROLLBACK", 1).await?;
+        assert_eq!(session.execute(ids, 2).await?.grid.row_count, 2);
+        session.close().await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback PostgreSQL with public.sample"]
+    async fn postgres_idle_release_and_concurrent_resume_preserve_sessions() -> Result<()> {
+        let mut profile = ConnectionProfile::new("local", EngineKind::PostgreSql);
+        profile.host = "127.0.0.1".into();
+        profile.port = Some(54789);
+        profile.username = "kosh".into();
+        profile.database = "postgres".into();
+        profile.tls_mode = TlsMode::Disable;
+        profile.options.insert("browser_idle_secs".into(), "1".into());
+
+        let (observer, _) = PostgresSession::open_raw_client(&profile, Duration::from_secs(5), None).await?;
+        let session = PostgresSession::connect(&profile).await?;
+        session.set_active_database("public").await?;
+        session.introspect_catalog().await?;
+        session.fetch_table_page(None, "sample", 0, 1).await?;
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Browsing);
+        let active = session.ensure_client().await?;
+        let old_pid: i32 = active.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        active.simple_query("SELECT pg_sleep(1.2)").await?;
+        assert!(matches!(*session.client_slot.lock().await, PgState::Browsing { .. }));
+        drop(active);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(matches!(*session.client_slot.lock().await, PgState::Idle));
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Released);
+        let gone = observer.query_opt("SELECT 1 FROM pg_stat_activity WHERE pid = $1", &[&old_pid]).await?;
+        assert!(gone.is_none());
+
+        let clients = futures::future::try_join_all((0..24).map(|_| session.ensure_client())).await?;
+        assert!(clients.iter().all(|client| Arc::ptr_eq(&clients[0], client)));
+        let row = clients[0].query_one("SELECT pg_backend_pid(), current_setting('search_path')", &[]).await?;
+        assert_ne!(row.get::<_, i32>(0), old_pid);
+        assert_eq!(row.get::<_, String>(1), "public, public");
+        drop(clients);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(matches!(*session.client_slot.lock().await, PgState::Idle));
+
+        session.execute("SET search_path TO pg_catalog, public", 1).await?;
+        assert_eq!(session.active_database().as_deref(), Some("pg_catalog"));
+        assert!(session.execute("SET search_path TO", 1).await.is_err());
+        assert_eq!(session.active_database().as_deref(), Some("pg_catalog"));
+        session.execute("BEGIN; CREATE TEMP TABLE held AS SELECT 42 AS n", 1).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(session.activity().await, database_domain::SessionActivity::Pinned);
+        let result = session.execute("SELECT n FROM held", 1).await?;
+        assert_eq!(result.grid.get(0, 0).unwrap().display_full(), "42");
+        session.execute("ROLLBACK", 1).await?;
+        session.close().await?;
+        assert!(session.ping().await.is_err());
+
+        let filtered = PostgresSession::connect(&profile).await?;
+        filtered.fetch_table_page_where(None, "sample", Some("id = 1"), 0, 1).await?;
+        assert!(matches!(*filtered.client_slot.lock().await, PgState::Pinned(_)));
+        filtered.close().await?;
+        let batch = PostgresSession::connect(&profile).await?;
+        batch.execute_batch_statements(&["SELECT 1;".to_string()]).await?;
+        assert!(matches!(*batch.client_slot.lock().await, PgState::Pinned(_)));
+        batch.close().await
+    }
+
     #[test]
     fn postgres_tls_config_never_panics_with_multiple_providers() {
         ensure_tls_crypto_provider();
@@ -1658,6 +1861,50 @@ mod tests {
             decode_pg_binary_by_type(&Type::INT4_ARRAY, &arr),
             Value::Json(Arc::from("[10,null,30]"))
         );
+    }
+
+    #[test]
+    fn postgres_tls_respects_the_stronger_requirement() {
+        for mode in [TlsMode::Require, TlsMode::VerifyFull] {
+            assert!(postgres_tls_mode(mode, SslMode::Disable).is_err());
+            assert_eq!(postgres_tls_mode(mode, SslMode::Prefer).unwrap(), SslMode::Require);
+        }
+        assert!(postgres_tls_mode(TlsMode::Disable, SslMode::Require).is_err());
+        assert_eq!(postgres_tls_mode(TlsMode::Prefer, SslMode::Require).unwrap(), SslMode::Require);
+        assert_eq!(postgres_tls_mode(TlsMode::Prefer, SslMode::Disable).unwrap(), SslMode::Disable);
+    }
+
+    #[tokio::test]
+    async fn postgres_declined_tls_and_bad_handshakes_do_not_retry_plaintext() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for (mode, response) in [(TlsMode::Require, b'N'), (TlsMode::VerifyFull, b'N'), (TlsMode::Prefer, b'S')] {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut p = ConnectionProfile::new("TLS fixture", EngineKind::PostgreSql);
+            p.host = "127.0.0.1".into();
+            p.port = Some(server.local_addr().unwrap().port());
+            p.username = "fixture".into();
+            p.tls_mode = mode;
+            let check = async {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut ssl_request = [0; 8];
+                socket.read_exact(&mut ssl_request).await.unwrap();
+                assert_eq!(ssl_request, [0, 0, 0, 8, 4, 210, 22, 47]);
+                socket.write_all(&[response]).await.unwrap();
+                if response == b'N' {
+                    let mut buf = [0; 1];
+                    assert_eq!(socket.read(&mut buf).await.unwrap(), 0);
+                }
+                drop(socket);
+                assert!(tokio::time::timeout(Duration::from_millis(150), server.accept()).await.is_err());
+            };
+            let run = async {
+                let (result, ()) = tokio::join!(PostgresSession::connect(&p), check);
+                assert!(result.is_err());
+            };
+            tokio::time::timeout(Duration::from_secs(5), run).await.unwrap();
+        }
     }
 
     #[tokio::test]

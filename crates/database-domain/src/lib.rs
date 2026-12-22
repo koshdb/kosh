@@ -1,19 +1,25 @@
 pub mod catalog;
 pub mod connection;
 pub mod ddl;
+pub mod diagram;
 pub mod engine;
 pub mod intelligence;
 pub mod mutation;
+pub mod preview;
 pub mod result;
+mod table_preview;
 pub mod value;
 
 pub use catalog::*;
 pub use connection::*;
 pub use ddl::*;
+pub use diagram::*;
 pub use engine::*;
 pub use intelligence::*;
 pub use mutation::*;
+pub use preview::*;
 pub use result::*;
+pub use table_preview::table_preview_sql;
 pub use value::*;
 
 #[cfg(test)]

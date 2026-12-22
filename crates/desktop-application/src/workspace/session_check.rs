@@ -1,0 +1,379 @@
+//! Opt-in release check. The shipped app has no switch to run queries at startup.
+use super::{KoshWorkspace, memory::resident_bytes};
+use database_domain::EngineKind;
+use extension_runtime::ExtensionHost;
+use serde_json::json;
+use std::{
+    fs,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+fn fixture(isolated: bool) -> (tempfile::TempDir, Arc<ExtensionHost>) {
+    let home = tempfile::tempdir().expect("temporary session directory");
+    let root = home.path();
+    let package = crate::driver_store::package(&EngineKind::Sqlite).expect("packaged SQLite");
+    let dest = package.path(root);
+    let source = PathBuf::from(std::env::var_os("KOSH_DRIVER_DIR").expect("KOSH_DRIVER_DIR"))
+        .join(dest.file_name().unwrap());
+    fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    fs::copy(source, dest).unwrap();
+
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let mut options = json!({"seed_sample": "true"});
+    if isolated {
+        options["sqlite_isolated"] = json!("true");
+    }
+    let profiles: Vec<_> = ids.iter().enumerate().map(|(i, id)| json!({
+        "id": id, "engine": {"kind": "Sqlite"}, "name": format!("fixture-{i}"),
+        "host": "127.0.0.1", "database": ":memory:", "username": "",
+        "tls_mode": "Disable", "environment": "Local", "read_only": false,
+        "max_rows_per_page": 150, "query_timeout_secs": 20, "options": options
+    })).collect();
+    let tabs: Vec<_> = (0..12)
+        .map(|i| {
+            let sql = format!("SELECT {} AS result;", i + 1);
+            json!({
+                "id": Uuid::new_v4(), "connection_id": ids[i % 3],
+                "title": format!("Sales {i}.sql"), "engine": {"kind": "Sqlite"},
+                "sql": sql, "saved_snapshot": sql
+            })
+        })
+        .collect();
+    for (file, data) in [
+        ("preferences", json!({"auto_check_updates": false})),
+        ("connections", json!(profiles)),
+        ("console_tabs", json!({"tabs": tabs, "active_idx": 0})),
+        (
+            "workspace_layout",
+            json!({"version":1,"window_bounds":{"width":1240,"height":760,"x":30,"y":35}}),
+        ),
+    ] {
+        fs::write(root.join(format!("{file}.json")), data.to_string()).unwrap();
+    }
+    let host = ExtensionHost::with_dirs(root.to_owned(), root.join("extensions")).unwrap();
+    (home, Arc::new(host))
+}
+
+/// Run on the main thread so the normal desktop renderer and event loop are used.
+pub fn measure_session() {
+    let manager = crate::runtime();
+    let isolated = std::env::args().any(|arg| arg == "--isolated");
+    let (home, extensions) = fixture(isolated);
+    let monitor = manager.clone();
+    let (stop, end) = std::sync::mpsc::channel::<()>();
+    let sampler = std::thread::spawn(move || {
+        let mut peak = 0;
+        let mut offline = 0;
+        let mut samples = 0;
+        loop {
+            let ids = monitor.driver_pids();
+            let desktop = resident_bytes(std::process::id()).expect("desktop memory");
+            let total = ids.iter().fold(desktop, |sum, pid| {
+                sum + resident_bytes(*pid).expect("driver memory")
+            });
+            if ids.is_empty() {
+                offline = offline.max(desktop);
+            }
+            peak = peak.max(total);
+            samples += 1;
+            if !matches!(
+                end.recv_timeout(Duration::from_millis(5)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return (offline, peak, samples);
+            }
+        }
+    });
+
+    crate::launch(manager, extensions, move |_, window, cx| {
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let mut drivers = Vec::new();
+            for i in 0..4 {
+                this.update_in(cx, |ws: &mut KoshWorkspace, window, cx| {
+                    assert_eq!(ws.tabs.len(), 12);
+                    assert_eq!(ws.profiles.len(), 3);
+                    assert!(ws.connecting_ids.is_empty());
+                    assert_eq!(ws.manager.driver_pids(), drivers);
+                    assert_eq!(ws.history.len(), i);
+                    ws.activate_console_tab(i, true, window, cx);
+                    ws.run_active_query(window, cx);
+                })
+                .unwrap();
+                let start = Instant::now();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                    let ready = this
+                        .update_in(cx, |ws, _, _| {
+                            if ws.history.len() == i {
+                                return false;
+                            }
+                            let entry = &ws.history[0];
+                            assert!(entry.ok && entry.rows == 1, "fixture query failed");
+                            assert_eq!(entry.connection_id, ws.tabs[i].connection_id);
+                            assert_eq!(
+                                entry.sql.trim_end_matches(';'),
+                                format!("SELECT {} AS result", i + 1)
+                            );
+                            let pids = ws.manager.driver_pids();
+                            let connections = (i + 1).min(3);
+                            assert_eq!(ws.manager.active_connection_count(), connections);
+                            assert_eq!(pids.len(), if isolated { connections } else { 1 });
+                            assert!(drivers.iter().all(|id| pids.contains(id)));
+                            drivers = pids;
+                            true
+                        })
+                        .unwrap();
+                    if ready {
+                        break;
+                    }
+                    assert!(
+                        start.elapsed() < Duration::from_secs(20),
+                        "fixture query timed out"
+                    );
+                }
+            }
+            // These must be separate database handles, including in shared mode.
+            let (manager, profiles) = this.update_in(cx, |ws, _, _| {
+                (ws.manager.clone(), ws.profiles.iter().map(|p| p.id).collect::<Vec<_>>())
+            }).unwrap();
+            let connected = manager.clone();
+            super::persistence_helpers::run_on_tokio(manager.runtime(), async move {
+                for (index, id) in profiles.iter().enumerate() {
+                    let session = connected.get_session(*id).unwrap();
+                    session.execute(&format!("CREATE TEMP TABLE local_id AS SELECT {index} AS n"), 1).await?;
+                }
+                for (index, id) in profiles.iter().enumerate() {
+                    let session = connected.get_session(*id).unwrap();
+                    let value = session.execute("SELECT n FROM local_id", 1).await?;
+                    assert_eq!(value.grid.get(0, 0).unwrap().display_full(), index.to_string());
+                }
+                Ok(())
+            }).await.unwrap();
+            // Verify the grid on an actual packaged SQLite session. The first
+            // write violates a unique key. The corrected write runs once even
+            // when the user presses Apply twice and immediately changes tabs.
+            let sql = "SELECT id, email FROM main.customers ORDER BY id LIMIT 2";
+            let profile = this.update_in(cx, |ws, window, cx| {
+                let id = ws.tabs[3].connection_id.unwrap();
+                ws.execute_sql_confirmed(ws.tabs[3].id, id, sql.into(), false, window, cx);
+                id
+            }).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                if this.update_in(cx, |ws, _, _| ws.history.len() == 5).unwrap() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Grid fixture did not load");
+            }
+            for success in [false, true] {
+                this.update_in(cx, |ws, window, cx| {
+                    assert_eq!(ws.history[0].rows, 2);
+                    let grid = ws.tabs[3].grid.clone().unwrap();
+                    grid.update(cx, |g, cx| {
+                        let email = if success {
+                            "changed@example.test".to_string()
+                        } else {
+                            g.result().grid.get(1, 1).unwrap().display_full()
+                        };
+                        g.set_cell_value_from_inspector(database_domain::CellCoord::new(0, 1), &email, false, cx);
+                        assert_eq!(g.staged_change_count(), 1);
+                    });
+                    let changes = grid.read(cx).preview_staged_sql().unwrap();
+                    let commit = super::state::GridCommit::new(&ws.tabs[3], changes);
+                    assert!(!commit.matches(&ws.tabs[2]));
+                    ws.execute_commit_statements(commit.clone(), window, cx);
+                    assert!(grid.read(cx).applying_changes());
+                    ws.execute_commit_statements(commit, window, cx);
+                    grid.update(cx, |g, cx| g.discard_staged(cx));
+                    assert_eq!(grid.read(cx).staged_change_count(), 1);
+                    if success {
+                        ws.activate_console_tab(2, true, window, cx);
+                    }
+                }).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    let complete = this.update_in(cx, |ws, _, cx| {
+                        let grid = ws.tabs[3].grid.as_ref().unwrap().read(cx);
+                        if grid.applying_changes() {
+                            return false;
+                        }
+                        assert_eq!(grid.staged_change_count(), usize::from(!success));
+                        assert_eq!(ws.history.len(), 5);
+                        true
+                    }).unwrap();
+                    if complete {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "Grid write did not finish");
+                }
+            }
+            let manager = this.update_in(cx, |ws, _, _| ws.manager.clone()).unwrap();
+            let session = manager.get_session(profile).unwrap();
+            let saved = super::persistence_helpers::run_on_tokio(manager.runtime(), async move {
+                session.execute(sql, 2).await
+            }).await.unwrap();
+            assert_eq!(saved.grid.get(0, 1).unwrap().display_full(), "changed@example.test");
+            println!("Grid failure, duplicate submission and tab switch verified.");
+            this.update_in(cx, |ws, window, cx| {
+                ws.open_sheet(super::Page::Sessions, window, cx);
+                ws.sheet_key("down", window, cx);
+                ws.sheet_key("r", window, cx);
+            }).unwrap();
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            this.update_in(cx, |ws, window, cx| {
+                let id = ws.profiles[1].id;
+                ws.sheet_key("enter", window, cx);
+                assert!(ws.sheet.as_ref().unwrap().page == super::Page::Session(id));
+                ws.sheet_key("enter", window, cx);
+                assert!(ws.sheet.as_ref().unwrap().page == super::Page::Disconnect(id));
+                ws.sheet_key("enter", window, cx);
+                assert!(ws.sheet.is_none() && ws.manager.is_connected(id));
+                assert_eq!(ws.manager.driver_pids(), drivers);
+                ws.customize_tab = super::state::CustomizeTab::Fonts;
+                ws.expanded_settings_branches.extend(["branch:fonts".into(), "leaf:font_families".into()]);
+                ws.reveal_section(super::WorkspaceSection::Customize, window, cx);
+            }).unwrap();
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            this.update_in(cx, |ws, _, cx| {
+                let before = ws.prefs.mono_font_family.clone();
+                let i = ws.available_fonts.iter().position(|f| f == "Fira Code").unwrap();
+                ws.choose_font(i, super::appearance_studio_panel::FontAction::Preview, cx);
+                assert_eq!(ws.font_preview, Some(i));
+                assert_eq!(ws.prefs.mono_font_family, before);
+            }).unwrap();
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            this.update_in(cx, |ws, window, cx| {
+                // Exercise an edit without interrupting a live session or
+                // allowing a failed save to trigger a connection attempt.
+                let id = ws.profiles[0].id;
+                let config = ws.extensions.config_dir().to_path_buf();
+                let metadata = config.join("connections.json");
+                let before = fs::read(&metadata).unwrap();
+                let lock = fs::OpenOptions::new().create(true).truncate(false)
+                    .write(true).open(config.join("connections.lock")).unwrap();
+                lock.try_lock().unwrap();
+                ws.open_edit_connection_modal(id, window, cx);
+                let modal = ws.connection_modal.as_mut().unwrap();
+                assert!(modal.has_process_control(cx) && !modal.has_idle_control());
+                assert!(!modal.has_limit_control(cx));
+                assert_eq!(modal.sqlite_isolated(), isolated);
+                modal.set_sqlite_isolated(true);
+                assert_eq!(modal.build_profile(cx).options["sqlite_isolated"], "true");
+                modal.set_sqlite_isolated(false);
+                assert!(!modal.build_profile(cx).options.contains_key("sqlite_isolated"));
+                modal.uri_input.update(cx, |input, cx| {
+                    input.set_value("rediss://test:example@localhost:6379/1", window, cx)
+                });
+                modal.apply_uri(window, cx);
+                assert_eq!(modal.engine, EngineKind::Redis);
+                assert!(modal.has_idle_control() && !modal.has_process_control(cx));
+                assert!(modal.has_limit_control(cx) && !modal.single_session());
+                modal.set_single_session(true);
+                let limit = database_drivers::session_manager::server_connection_limit;
+                assert_eq!(limit(&modal.build_profile(cx)), Some(1));
+                modal.set_single_session(false);
+                assert_eq!(limit(&modal.build_profile(cx)), Some(2));
+                modal.set_single_session(true);
+                modal.cycle_idle(1);
+                assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "300");
+                assert_eq!(modal.tls_mode, database_domain::TlsMode::Require);
+                modal.cycle_tls(1);
+                assert_eq!(modal.tls_mode, database_domain::TlsMode::VerifyFull);
+                modal.preserved_options.insert("auth_token".into(), "fixture".into());
+                modal.select_engine(EngineKind::PostgreSql, window, cx);
+                let changed = modal.build_profile(cx);
+                assert!(changed.uri.is_none() && changed.password.is_empty());
+                assert!(changed.options.is_empty() && changed.file_path.is_none());
+                assert!(modal.has_idle_control());
+                assert!(!modal.single_session());
+                assert_eq!(modal.idle_seconds(), 120);
+                modal.cycle_idle(-1);
+                assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "30");
+                modal.cycle_idle(-1);
+                assert_eq!(modal.idle_seconds(), 0);
+                modal.set_idle_seconds(120);
+                assert!(modal.build_profile(cx).options.is_empty());
+                ws.save_connection_modal(true, window, cx);
+                assert!(matches!(ws.connection_modal.as_ref().unwrap().status, Some((true, _))));
+                assert_eq!(ws.profiles[0].engine, EngineKind::Sqlite);
+                assert_eq!(before, fs::read(metadata).unwrap());
+                ws.connection_modal = None;
+                drop(lock);
+                ws.open_connection_modal_focused(window, cx);
+                let modal = ws.connection_modal.as_mut().unwrap();
+                modal.select_engine(EngineKind::MySql, window, cx);
+                modal.name_input.update(cx, |input, cx| input.focus(window, cx));
+            }).unwrap();
+            // Use the full action dispatcher. Direct calls to cycle_modal_focus
+            // cannot catch a global Tab binding stealing focus from the form.
+            let keys = ["shift-tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "left", "shift-enter"];
+            for key in keys {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if key == "left" {
+                    this.update_in(cx, |ws, window, _| {
+                        let modal = ws.connection_modal.as_ref().unwrap();
+                        assert!(modal.limit_focus.is_focused(window));
+                        assert!(!modal.single_session());
+                    }).unwrap();
+                }
+                cx.update(|window, cx| {
+                    assert!(window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx), "Unhandled {key}");
+                }).unwrap();
+            }
+            this.update_in(cx, |ws, _, _| {
+                let saved = ws.profiles.last().unwrap();
+                assert_eq!(ws.profiles.len(), 4);
+                assert_eq!(ws.manager.server_usage(saved), Some((0, 1)));
+                assert!(ws.connecting_ids.is_empty() && !ws.manager.is_connected(saved.id));
+                assert!(ws.sheet.is_none() && ws.connection_modal.is_none());
+                assert_eq!(ws.manager.driver_pids(), drivers);
+                assert_eq!(ws.history.len(), 5);
+                stop.send(()).unwrap();
+                let (offline, peak, samples) = sampler.join().unwrap();
+                assert!(offline > 0 && samples > 50);
+                println!("KOSH_SESSION offline={offline} combined={peak} samples={samples}");
+            }).unwrap();
+            let stale = this.update_in(cx, |ws, window, cx| {
+                let id = ws.profiles[1].id;
+                let handle = ws.manager.get_session(id).unwrap();
+                ws.open_sheet(super::Page::Sessions, window, cx);
+                for key in ["down", "enter", "enter", "down", "enter"] {
+                    ws.sheet_key(key, window, cx);
+                }
+                assert!(ws.closing_ids.contains(&id) && !ws.manager.is_connected(id));
+                assert!(ws.status_notice.starts_with("Disconnecting"));
+                handle
+            }).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                cx.background_executor().timer(Duration::from_millis(40)).await;
+                if this.update_in(cx, |ws, _, _| ws.closing_ids.is_empty()).unwrap() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Disconnect did not finish");
+            }
+            let peer = this.update_in(cx, |ws, _, _| {
+                assert!(ws.status_notice.ends_with("disconnected"));
+                assert_eq!(ws.tabs.len(), 12);
+                assert_eq!(ws.manager.active_connection_count(), 2);
+                assert_eq!(ws.manager.driver_pids().len(), if isolated { 2 } else { 1 });
+                ws.manager.get_session(ws.profiles[0].id).unwrap()
+            }).unwrap();
+            super::persistence_helpers::run_on_tokio(manager.runtime(), async move {
+                assert!(stale.ping().await.is_err());
+                peer.ping().await
+            }).await.unwrap();
+            this.update_in(cx, |_, _, cx| cx.quit()).unwrap();
+        })
+        .detach();
+    });
+    drop(home);
+}

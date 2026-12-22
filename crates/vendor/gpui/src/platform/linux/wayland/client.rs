@@ -110,7 +110,6 @@ pub struct Globals {
         Option<zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1>,
     pub wm_base: xdg_wm_base::XdgWmBase,
     pub shm: wl_shm::WlShm,
-    pub seat: wl_seat::WlSeat,
     pub viewporter: Option<wp_viewporter::WpViewporter>,
     pub fractional_scale_manager:
         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
@@ -125,7 +124,6 @@ impl Globals {
         globals: GlobalList,
         executor: ForegroundExecutor,
         qh: QueueHandle<WaylandClientStatePtr>,
-        seat: wl_seat::WlSeat,
     ) -> Self {
         Globals {
             activation: globals.bind(&qh, 1..=1, ()).ok(),
@@ -147,7 +145,6 @@ impl Globals {
                 .ok(),
             primary_selection_manager: globals.bind(&qh, 1..=1, ()).ok(),
             shm: globals.bind(&qh, 1..=1, ()).unwrap(),
-            seat,
             wm_base: globals.bind(&qh, 2..=5, ()).unwrap(),
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
@@ -193,8 +190,8 @@ pub struct Output {
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
     globals: Globals,
-    gpu_context: BladeContext,
-    wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
+    gpu_context: Option<BladeContext>,
+    wl_seat: Option<wl_seat::WlSeat>, // TODO: Multi seat support
     wl_pointer: Option<wl_pointer::WlPointer>,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
@@ -278,6 +275,10 @@ impl WaylandClientStatePtr {
         self.0
             .upgrade()
             .expect("The pointer should always be valid when dispatching in wayland")
+    }
+
+    pub fn seat(&self) -> Option<wl_seat::WlSeat> {
+        self.get_client().borrow().wl_seat.clone()
     }
 
     pub fn get_serial(&self, kind: SerialKind) -> u32 {
@@ -498,25 +499,28 @@ impl WaylandClient {
             })
             .unwrap();
 
-        let gpu_context = BladeContext::new().expect("Unable to init GPU context");
+        let gpu_context = if cfg!(target_endian = "big")
+            || std::env::var("KOSH_RENDERER").as_deref() == Ok("vulkan")
+        {
+            Some(BladeContext::new().expect("Unable to init GPU context"))
+        } else {
+            None
+        };
 
-        let seat = seat.unwrap();
-        let globals = Globals::new(
-            globals,
-            common.foreground_executor.clone(),
-            qh.clone(),
-            seat.clone(),
-        );
+        // A compositor can advertise an input seat after the first window opens.
+        let globals = Globals::new(globals, common.foreground_executor.clone(), qh.clone());
 
         let data_device = globals
             .data_device_manager
             .as_ref()
-            .map(|data_device_manager| data_device_manager.get_data_device(&seat, &qh, ()));
+            .zip(seat.as_ref())
+            .map(|(manager, seat)| manager.get_data_device(seat, &qh, ()));
 
         let primary_selection = globals
             .primary_selection_manager
             .as_ref()
-            .map(|primary_selection_manager| primary_selection_manager.get_device(&seat, &qh, ()));
+            .zip(seat.as_ref())
+            .map(|(manager, seat)| manager.get_device(seat, &qh, ()));
 
         let mut cursor = Cursor::new(&conn, &globals, 24);
 
@@ -700,7 +704,7 @@ impl LinuxClient for WaylandClient {
         let (window, surface_id) = WaylandWindow::new(
             handle,
             state.globals.clone(),
-            &state.gpu_context,
+            state.gpu_context.as_ref(),
             WaylandClientStatePtr(Rc::downgrade(&self.0)),
             params,
             state.common.appearance,
@@ -751,7 +755,9 @@ impl LinuxClient for WaylandClient {
             state.pending_activation = Some(PendingActivation::Uri(uri.to_string()));
             let token = activation.get_activation_token(&state.globals.qh, ());
             let serial = state.serial_tracker.get(SerialKind::MousePress);
-            token.set_serial(serial, &state.wl_seat);
+            if let Some(seat) = &state.wl_seat {
+                token.set_serial(serial, seat);
+            }
             token.set_surface(&window.surface());
             token.commit();
         } else {
@@ -769,7 +775,9 @@ impl LinuxClient for WaylandClient {
             state.pending_activation = Some(PendingActivation::Path(path));
             let token = activation.get_activation_token(&state.globals.qh, ());
             let serial = state.serial_tracker.get(SerialKind::MousePress);
-            token.set_serial(serial, &state.wl_seat);
+            if let Some(seat) = &state.wl_seat {
+                token.set_serial(serial, seat);
+            }
             token.set_surface(&window.surface());
             token.commit();
         } else {
@@ -903,13 +911,26 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                     if let Some(wl_keyboard) = state.wl_keyboard.take() {
                         wl_keyboard.release();
                     }
-                    state.wl_seat.release();
-                    state.wl_seat = registry.bind::<wl_seat::WlSeat, _, _>(
+                    if let Some(old) = state.wl_seat.take() {
+                        old.release();
+                    }
+                    let seat = registry.bind::<wl_seat::WlSeat, _, _>(
                         name,
                         wl_seat_version(version),
                         qh,
                         (),
                     );
+                    state.data_device = state
+                        .globals
+                        .data_device_manager
+                        .as_ref()
+                        .map(|manager| manager.get_data_device(&seat, qh, ()));
+                    state.primary_selection = state
+                        .globals
+                        .primary_selection_manager
+                        .as_ref()
+                        .map(|manager| manager.get_device(&seat, qh, ()));
+                    state.wl_seat = Some(seat);
                 }
                 "wl_output" => {
                     let output = registry.bind::<wl_output::WlOutput, _, _>(
@@ -941,7 +962,23 @@ delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDevic
 delegate_noop!(WaylandClientStatePtr: ignore zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_shm::WlShm);
 delegate_noop!(WaylandClientStatePtr: ignore wl_shm_pool::WlShmPool);
-delegate_noop!(WaylandClientStatePtr: ignore wl_buffer::WlBuffer);
+impl Dispatch<wl_buffer::WlBuffer, ObjectId> for WaylandClientStatePtr {
+    fn event(
+        state: &mut Self,
+        buffer: &wl_buffer::WlBuffer,
+        event: wl_buffer::Event,
+        surface_id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            let window = state.get_client().borrow().windows.get(surface_id).cloned();
+            if let Some(window) = window {
+                window.release_buffer(buffer);
+            }
+        }
+    }
+}
 delegate_noop!(WaylandClientStatePtr: ignore wl_region::WlRegion);
 delegate_noop!(WaylandClientStatePtr: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);

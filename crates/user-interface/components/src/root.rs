@@ -23,7 +23,8 @@ pub(crate) struct FocusAutoscrollState {
 
 impl gpui::Global for FocusAutoscrollState {}
 
-pub(crate) fn request_tab_autoscroll(cx: &mut App) {
+/// Reveal the next focused control when a custom Tab handler moves focus.
+pub fn request_tab_autoscroll(cx: &mut App) {
     cx.set_global(FocusAutoscrollState {
         pending: true,
         target_bounds: None,

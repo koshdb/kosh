@@ -2,12 +2,125 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}};
 use uuid::Uuid;
 
 const MAX_RECENT_EVENTS: usize = 64;
+const LOG_LIMIT: u64 = 2 * 1024 * 1024;
+
+const REPORT_HISTORY: usize = 24;
+const LOG_TAIL_BYTES: u64 = 128 * 1024;
+
+#[derive(Deserialize)]
+pub struct CrashSummary {
+    #[serde(skip)]
+    path: PathBuf,
+    pub timestamp_utc: String,
+    pub message: String,
+    pub panic_location: String,
+}
+
+impl CrashSummary {
+    pub fn open(&self) -> Option<CrashReport> {
+        let mut report: CrashReport = read_diagnostic(&self.path, LOG_LIMIT)?;
+        report.file_path = self.path.display().to_string();
+        Some(report)
+    }
+}
+
+fn read_diagnostic<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> Option<T> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > limit {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn recent_reports(dir: &Path) -> Vec<CrashSummary> {
+    // Retain only the newest filenames. Load stacks and event history on inspection.
+    let mut newest = std::collections::BTreeSet::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && let Ok(meta) = entry.metadata()
+            && meta.is_file()
+            && meta.len() <= LOG_LIMIT
+            && let Ok(modified) = meta.modified()
+        {
+            newest.insert((modified, path));
+            if newest.len() > REPORT_HISTORY {
+                newest.pop_first();
+            }
+        }
+    }
+    let mut reports: Vec<_> = newest
+        .into_iter()
+        .filter_map(|(_, path)| {
+            let mut summary: CrashSummary = read_diagnostic(&path, LOG_LIMIT)?;
+            if summary.message.len() > 8192
+                || summary.panic_location.len() > 4096
+                || summary.timestamp_utc.len() > 64
+            {
+                return None;
+            }
+            summary.path = path;
+            Some(summary)
+        })
+        .collect();
+    reports.sort_by(|a, b| b.timestamp_utc.cmp(&a.timestamp_utc));
+    reports
+}
+
+fn recent_log_tail(path: &Path) -> std::io::Result<Vec<DiagnosticEntry>> {
+    let mut file = fs::File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(LOG_TAIL_BYTES);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(LOG_TAIL_BYTES).read_to_end(&mut bytes)?;
+    let mut events: Vec<_> = bytes
+        .split(|byte| *byte == b'\n')
+        .rev()
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .take(15)
+        .collect();
+    events.reverse();
+    Ok(events)
+}
+
+// An overlapping instance must not diagnose the running one as a crash or
+// remove its marker at shutdown. The OS releases this lock on process exit.
+fn own_session_marker(dir: &Path) -> Option<fs::File> {
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("session.lock"))
+        .ok()?;
+    lock.try_lock().ok()?;
+    Some(lock)
+}
+
+fn rotate_log(path: &Path) -> std::io::Result<()> {
+    if path.metadata().is_ok_and(|m| m.len() >= LOG_LIMIT) {
+        fs::rename(path, path.with_extension("previous.jsonl"))?;
+    }
+    Ok(())
+}
 const CRASH_ISSUE_BASE_URL: &str = "https://github.com/koshdb/kosh/issues/new";
 
 static GLOBAL_DIAGNOSTICS: OnceLock<Arc<DiagnosticsStore>> = OnceLock::new();
@@ -79,7 +192,10 @@ struct DiagnosticsInner {
 pub struct DiagnosticsStore {
     root_dir: PathBuf,
     crashes_dir: PathBuf,
+    reports: Mutex<Arc<[CrashSummary]>>,
+    refresh_reports: AtomicBool,
     marker_path: PathBuf,
+    marker_lock: Option<fs::File>,
     session_log_path: PathBuf,
     app_version: String,
     inner: Mutex<DiagnosticsInner>,
@@ -103,29 +219,35 @@ impl DiagnosticsStore {
         let session_log_path = root_dir.join("session.jsonl");
         let app_version = app_version.into();
 
-        let previous_crash = detect_previous_crash(
-            &marker_path,
-            &crashes_dir,
-            &session_log_path,
-            &app_version,
-        );
+        let marker_lock = own_session_marker(&root_dir);
+        let previous_crash = if marker_lock.is_some() {
+            let previous_crash =
+                detect_previous_crash(&marker_path, &crashes_dir, &session_log_path, &app_version);
 
-        let marker = SessionMarker {
-            session_id: Uuid::new_v4().to_string(),
-            app_version: app_version.clone(),
-            os: std::env::consts::OS.to_string(),
-            arch: std::env::consts::ARCH.to_string(),
-            pid: std::process::id(),
-            started_at_utc: now_utc_iso(),
+            let marker = SessionMarker {
+                session_id: Uuid::new_v4().to_string(),
+                app_version: app_version.clone(),
+                os: std::env::consts::OS.to_string(),
+                arch: std::env::consts::ARCH.to_string(),
+                pid: std::process::id(),
+                started_at_utc: now_utc_iso(),
+            };
+            if let Ok(raw) = serde_json::to_string_pretty(&marker) {
+                let _ = fs::write(&marker_path, raw);
+            }
+
+            previous_crash
+        } else {
+            None
         };
-        if let Ok(raw) = serde_json::to_string_pretty(&marker) {
-            let _ = fs::write(&marker_path, raw);
-        }
 
         let store = Arc::new(Self {
             root_dir,
             crashes_dir,
+            reports: Mutex::default(),
+            refresh_reports: AtomicBool::new(true),
             marker_path,
+            marker_lock,
             session_log_path,
             app_version,
             inner: Mutex::new(DiagnosticsInner {
@@ -140,7 +262,12 @@ impl DiagnosticsStore {
         store.record(
             DiagnosticSeverity::Info,
             "lifecycle",
-            format!("Kosh {} started ({}/{})", store.app_version, std::env::consts::OS, std::env::consts::ARCH),
+            format!(
+                "Kosh {} started ({}/{})",
+                store.app_version,
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
             None,
         );
         store
@@ -163,7 +290,9 @@ impl DiagnosticsStore {
     }
 
     pub fn clear_running_marker(&self) {
-        let _ = fs::remove_file(&self.marker_path);
+        if self.marker_lock.is_some() {
+            let _ = fs::remove_file(&self.marker_path);
+        }
     }
 
     pub fn record(
@@ -194,7 +323,8 @@ impl DiagnosticsStore {
             inner.events.push_back(entry.clone());
         }
 
-        if let Ok(line) = serde_json::to_string(&entry)
+        if rotate_log(&self.session_log_path).is_ok()
+            && let Ok(line) = serde_json::to_string(&entry)
             && let Ok(mut file) = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -213,29 +343,21 @@ impl DiagnosticsStore {
             .lock()
             .events
             .iter()
-            .filter(|e| matches!(e.severity, DiagnosticSeverity::Error | DiagnosticSeverity::Panic))
+            .filter(|e| {
+                matches!(
+                    e.severity,
+                    DiagnosticSeverity::Error | DiagnosticSeverity::Panic
+                )
+            })
             .count()
     }
 
-    pub fn list_crash_reports(&self) -> Vec<CrashReport> {
-        let Ok(entries) = fs::read_dir(&self.crashes_dir) else {
-            return Vec::new();
-        };
-        let mut reports = Vec::new();
-        for ent in entries.flatten() {
-            let p = ent.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("json")
-                && let Ok(raw) = fs::read_to_string(&p)
-                && let Ok(mut rep) = serde_json::from_str::<CrashReport>(&raw)
-            {
-                if rep.file_path.is_empty() {
-                    rep.file_path = p.display().to_string();
-                }
-                reports.push(rep);
-            }
+    pub fn list_crash_reports(&self) -> Arc<[CrashSummary]> {
+        let mut reports = self.reports.lock();
+        if self.refresh_reports.swap(false, Ordering::AcqRel) {
+            *reports = recent_reports(&self.crashes_dir).into();
         }
-        reports.sort_by(|a, b| b.timestamp_utc.cmp(&a.timestamp_utc));
-        reports
+        reports.clone()
     }
 
     pub fn export_current_diagnostics_report(&self, title: &str) -> CrashReport {
@@ -299,7 +421,12 @@ pub fn format_crash_report_markdown(report: &CrashReport) -> String {
     out.push_str(&format!("**Message**\n```\n{}\n```\n\n", report.message));
 
     if !report.backtrace.is_empty() {
-        let bt: String = report.backtrace.lines().take(36).collect::<Vec<_>>().join("\n");
+        let bt: String = report
+            .backtrace
+            .lines()
+            .take(36)
+            .collect::<Vec<_>>()
+            .join("\n");
         out.push_str(&format!("**Stack Trace**\n```\n{bt}\n```\n\n"));
     }
 
@@ -320,22 +447,17 @@ pub fn format_crash_report_markdown(report: &CrashReport) -> String {
     out
 }
 
-pub fn build_github_issue_url(report: &CrashReport) -> String {
-    let raw_title = format!(
-        "[Crash/Bug {}] {} ({}/{})",
-        report.app_version,
-        report.message.chars().take(72).collect::<String>(),
-        report.os,
-        report.arch
+/// Query strings are visible to the browser and the server before submission.
+/// Only use build constants here. Diagnostic content stays in the local report.
+pub fn build_github_issue_url() -> String {
+    let body = format!(
+        "Kosh {} on {} ({})\n\nWhat happened?\n\nSteps to reproduce\n\nExpected result\n\nRemove private data before posting.",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
     );
-    let mut body = format_crash_report_markdown(report);
-    if body.len() > 3600 {
-        body.truncate(3600);
-        body.push_str("\n...\n_(truncated for URL length — full dump saved locally)_");
-    }
     let query = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("labels", "bug")
-        .append_pair("title", &raw_title)
         .append_pair("body", &body)
         .finish();
     format!("{CRASH_ISSUE_BASE_URL}?{query}")
@@ -343,6 +465,8 @@ pub fn build_github_issue_url(report: &CrashReport) -> String {
 
 /// Scrubs database credentials, URIs with embedded passwords, bearer tokens, and auth keys.
 pub fn sanitize_diagnostic_text(input: &str) -> String {
+    let truncated = input.len() > 8192;
+    let input = &input[..input.floor_char_boundary(input.len().min(8192))];
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
 
@@ -356,7 +480,11 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
         let candidate = &after_scheme[..token_end];
         let authority_end = candidate.find(['/', '?', '#']).unwrap_or(candidate.len());
         let authority = &candidate[..authority_end];
-        if let Some(at_pos) = authority.rfind('@') {
+        if truncated && token_end == after_scheme.len() && authority_end == token_end {
+            // A credential separator may lie beyond the output bound. Do not
+            // export any part of an unfinished authority.
+            out.push_str("***");
+        } else if let Some(at_pos) = authority.rfind('@') {
             let user_info = &authority[..at_pos];
             if let Some(colon_pos) = user_info.find(':') {
                 out.push_str(&user_info[..colon_pos + 1]);
@@ -375,6 +503,8 @@ pub fn sanitize_diagnostic_text(input: &str) -> String {
     for key in ["password=", "pwd=", "auth_token=", "token=", "secret="] {
         out = redact_key_value(&out, key);
     }
+    // Redaction may expand a short secret at the truncation boundary.
+    out.truncate(out.floor_char_boundary(out.len().min(8192)));
     out
 }
 
@@ -387,20 +517,19 @@ fn redact_key_value(text: &str, key: &str) -> String {
         let val_start = start + key.len();
         out.push_str(&text[cursor..val_start]);
         let remainder = &text[val_start..];
-        let val_end = if let Some(quote) =
-            remainder.chars().next().filter(|c| *c == '\'' || *c == '"')
-        {
-            out.push(quote);
-            remainder[quote.len_utf8()..]
-                .find(quote)
-                .map(|o| val_start + quote.len_utf8() + o)
-                .unwrap_or(text.len())
-        } else {
-            remainder
-                .find(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\''))
-                .map(|o| val_start + o)
-                .unwrap_or(text.len())
-        };
+        let val_end =
+            if let Some(quote) = remainder.chars().next().filter(|c| *c == '\'' || *c == '"') {
+                out.push(quote);
+                remainder[quote.len_utf8()..]
+                    .find(quote)
+                    .map(|o| val_start + quote.len_utf8() + o)
+                    .unwrap_or(text.len())
+            } else {
+                remainder
+                    .find(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | '"' | '\''))
+                    .map(|o| val_start + o)
+                    .unwrap_or(text.len())
+            };
         out.push_str("***");
         cursor = val_end;
     }
@@ -473,8 +602,11 @@ fn install_panic_hook(store: Arc<DiagnosticsStore>) {
                 "file_path".to_string(),
                 serde_json::Value::String(json_path.display().to_string()),
             );
-            if let Ok(raw) = serde_json::to_string_pretty(&rep_with_path) {
-                let _ = fs::write(&json_path, raw);
+            if let Ok(raw) = serde_json::to_string_pretty(&rep_with_path)
+                && fs::write(&json_path, raw).is_ok()
+            {
+                // The hook may run while rendering Diagnostics. Never take the cache lock here.
+                store.refresh_reports.store(true, Ordering::Release);
             }
         }
         let _ = fs::write(&log_path, format_crash_report_markdown(&report));
@@ -488,32 +620,15 @@ fn detect_previous_crash(
     session_log_path: &Path,
     current_version: &str,
 ) -> Option<CrashReport> {
-    let raw_marker = fs::read_to_string(marker_path).ok()?;
-    let prev_marker: SessionMarker = serde_json::from_str(&raw_marker).ok()?;
+    let prev_marker: SessionMarker = read_diagnostic(marker_path, 16 * 1024)?;
     let _ = fs::remove_file(marker_path);
 
-    // Prefer a detailed crash report written around or after the previous session started.
-    if let Ok(entries) = fs::read_dir(crashes_dir) {
-        let mut latest: Option<CrashReport> = None;
-        for ent in entries.flatten() {
-            let p = ent.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("json")
-                && let Ok(raw) = fs::read_to_string(&p)
-                && let Ok(mut rep) = serde_json::from_str::<CrashReport>(&raw)
-                && rep.timestamp_utc >= prev_marker.started_at_utc
-            {
-                rep.file_path = p.display().to_string();
-                let replace = latest
-                    .as_ref()
-                    .is_none_or(|cur| rep.timestamp_utc > cur.timestamp_utc);
-                if replace {
-                    latest = Some(rep);
-                }
-            }
-        }
-        if let Some(found) = latest {
-            return Some(found);
-        }
+    if let Some(report) = recent_reports(crashes_dir)
+        .iter()
+        .take_while(|r| r.timestamp_utc >= prev_marker.started_at_utc)
+        .find_map(CrashSummary::open)
+    {
+        return Some(report);
     }
 
     // Upgrading binaries across auto-update restarts cleanly retires older markers without false-positive crash modals.
@@ -522,19 +637,7 @@ fn detect_previous_crash(
     }
 
     // Fallback when an OS signal (e.g. native abort) terminated the prior process before Rust panic hook ran.
-    let recent_events: Vec<DiagnosticEntry> = fs::read_to_string(session_log_path)
-        .ok()
-        .map(|raw| {
-            raw.lines()
-                .rev()
-                .take(15)
-                .filter_map(|line| serde_json::from_str::<DiagnosticEntry>(line).ok())
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect()
-        })
-        .unwrap_or_default();
+    let recent_events = recent_log_tail(session_log_path).unwrap_or_default();
 
     Some(CrashReport {
         incident_id: prev_marker.session_id,
@@ -545,7 +648,7 @@ fn detect_previous_crash(
         timestamp_utc: now_utc_iso(),
         thread_name: "native/signal".to_string(),
         panic_location: "unclean termination".to_string(),
-        message: "Previous Kosh session terminated unexpectedly (native abort or OS signal)."
+        message: "The previous session ended without a clean shutdown. The cause is unknown."
             .to_string(),
         backtrace: os_crash_log_hint().to_string(),
         active_engine: None,
@@ -583,24 +686,101 @@ mod tests {
     }
 
     #[test]
-    fn github_issue_url_points_to_koshdb_with_encoded_fields() {
-        let rep = CrashReport {
-            incident_id: "inc-1".to_string(),
-            app_name: "Kosh".to_string(),
-            app_version: "0.2.0-beta.1".to_string(),
-            os: "macos".to_string(),
-            arch: "aarch64".to_string(),
-            timestamp_utc: "2026-12-07T00:00:00Z".to_string(),
-            thread_name: "kosh-db-io".to_string(),
-            panic_location: "postgres.rs:61".to_string(),
-            message: "TLS failed".to_string(),
-            backtrace: "frame0".to_string(),
-            active_engine: Some("PostgreSQL".to_string()),
-            recent_events: Vec::new(),
-            file_path: String::new(),
-        };
-        let url = build_github_issue_url(&rep);
-        assert!(url.starts_with("https://github.com/koshdb/kosh/issues/new?"));
-        assert!(url.contains("0.2.0-beta.1"));
+    fn truncated_uri_never_exports_a_partial_password() {
+        for prefix in 8158..8180 {
+            let input = format!("{} postgres://u:password-value@host/db", "x".repeat(prefix));
+            let clean = sanitize_diagnostic_text(&input);
+            assert!(clean.len() <= 8192);
+            assert!(!clean.contains("u:p"));
+            assert!(!clean.contains("password-value"));
+        }
+    }
+
+    #[test]
+    fn overlapping_sessions_do_not_share_marker_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = own_session_marker(dir.path()).unwrap();
+        assert!(own_session_marker(dir.path()).is_none());
+        drop(first);
+        assert!(own_session_marker(dir.path()).is_some());
+    }
+
+    #[test]
+    fn diagnostic_history_is_bounded_and_keeps_original_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..REPORT_HISTORY + 6 {
+            fs::write(
+                dir.path().join(format!("{n:03}.json")),
+                serde_json::json!({
+                    "timestamp_utc":format!("{n:03}"), "message":"test", "panic_location":"test"
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let oversized = dir.path().join("large.json");
+        fs::File::create(&oversized)
+            .unwrap()
+            .set_len(LOG_LIMIT + 1)
+            .unwrap();
+        assert!(read_diagnostic::<serde_json::Value>(&oversized, LOG_LIMIT).is_none());
+        let history = recent_reports(dir.path());
+        assert_eq!(history.len(), REPORT_HISTORY);
+        assert!(
+            history
+                .windows(2)
+                .all(|w| w[0].timestamp_utc > w[1].timestamp_utc)
+        );
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            REPORT_HISTORY + 7
+        );
+    }
+
+    #[test]
+    fn interrupted_session_uses_the_last_complete_log_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut file = fs::File::create(&path).unwrap();
+        file.set_len(LOG_LIMIT * 8).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        writeln!(file).unwrap();
+        for i in 0..20 {
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({
+                    "timestamp_utc":"today","severity":"info","category":"test",
+                    "thread":"ui","summary":format!("event {i}")
+                })
+            )
+            .unwrap();
+        }
+        write!(file, "{{").unwrap();
+        let events = recent_log_tail(&path).unwrap();
+        assert_eq!(events.len(), 15);
+        assert_eq!(events[0].summary, "event 5");
+        assert_eq!(events[14].summary, "event 19");
+    }
+
+    #[test]
+    fn github_issue_draft_contains_only_build_metadata_and_static_prompts() {
+        let url = url::Url::parse(&build_github_issue_url()).unwrap();
+        assert_eq!(url.host_str(), Some("github.com"));
+        assert_eq!(url.path(), "/koshdb/kosh/issues/new");
+        let fields = url
+            .query_pairs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(fields.len(), 2);
+        assert_eq!(fields["labels"], "bug");
+        assert_eq!(
+            fields["body"],
+            format!(
+                "Kosh {} on {} ({})\n\nWhat happened?\n\nSteps to reproduce\n\nExpected result\n\nRemove private data before posting.",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
+        );
     }
 }

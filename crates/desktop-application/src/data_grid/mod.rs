@@ -47,6 +47,7 @@ pub struct DataGridView {
     foreign_keys: Vec<ForeignKeyInfo>,
     selection: GridSelection,
     staged: StagedChanges,
+    applying_changes: bool,
     col_widths: Vec<f32>,
     scroll_handle: UniformListScrollHandle,
     header_scroll_handle: ScrollHandle,
@@ -235,6 +236,7 @@ impl DataGridView {
             foreign_keys: Vec::new(),
             selection: GridSelection::default(),
             staged: StagedChanges::default(),
+            applying_changes: false,
             col_widths: Vec::new(),
             scroll_handle: UniformListScrollHandle::new(),
             header_scroll_handle: ScrollHandle::default(),
@@ -565,16 +567,17 @@ impl DataGridView {
         if col_count == 0 {
             return None;
         }
-        let coords = self.selection.all_selected_cells(col_count);
-        if coords.len() <= 1 {
+        let (total, coords) = self.selection.sample_cells(col_count, 5000);
+        if total <= 1 {
             return None;
         }
-        let vals: Vec<Value> = coords
-            .iter()
-            .take(5000)
-            .map(|c| self.effective_cell_value(c.row, c.col))
-            .collect();
-        SelectionAggregateSummary::from_values(vals.iter(), coords.len())
+        let values = coords.iter().map(|coord| {
+            self.staged.cell_edits.get(coord)
+                .or_else(|| self.result.grid.get(coord.row, coord.col))
+                .or_else(|| self.staged.inserted_rows.get(coord.row.checked_sub(self.result.grid.row_count)?)?.get(coord.col))
+                .unwrap_or(&Value::Null)
+        });
+        SelectionAggregateSummary::from_values(values, total)
     }
 
     pub fn active_cell_info(&self) -> Option<(CellCoord, String, String, Value)> {
@@ -607,9 +610,20 @@ impl DataGridView {
         }
     }
 
+    fn filter_enabled_with_text(&self, cx: &App) -> bool {
+        self.filter_enabled && !self.filter_input.read(cx).value().trim().is_empty()
+    }
+
+    pub fn stop_paging(&mut self, cx: &mut Context<Self>) {
+        self.result.has_more = false;
+        self.set_loading_more(false, cx);
+    }
+
     pub fn trigger_load_more_if_needed(&mut self, cx: &mut Context<Self>) {
         let cur_total = self.result.grid.row_count + self.staged.inserted_rows.len();
-        if self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS {
+        if self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS
+            && self.staged.inserted_rows.is_empty() && !self.filter_enabled_with_text(cx)
+        {
             self.loading_more = true;
             cx.emit(DataGridEvent::LoadMoreRequested);
             cx.notify();
@@ -686,26 +700,49 @@ impl DataGridView {
         cx.notify();
     }
 
-    pub fn append_result_page(&mut self, next_page: QueryResult, cx: &mut Context<Self>) {
+    pub fn append_result_page(&mut self, next_page: QueryResult, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        if !self.staged.inserted_rows.is_empty() {
+            self.set_loading_more(false, cx);
+            return Err("Finish inserted rows before loading more data");
+        }
+        if !next_page.warnings.is_empty() || self.result.grid.approx_mem_bytes()
+            .saturating_add(next_page.grid.approx_mem_bytes()) > database_domain::PREVIEW_BYTES
+        {
+            self.result.warnings.push(database_domain::PREVIEW_NOTICE.into());
+            self.stop_paging(cx);
+            cx.notify();
+            return Err(database_domain::PREVIEW_NOTICE);
+        }
         self.loading_more = false;
         let same_shape = next_page.columns.len() == self.result.columns.len()
             && (self.result.grid.col_count == 0
                 || next_page.grid.col_count == self.result.grid.col_count);
-        if same_shape {
+        if !same_shape || !self.result.columns.iter().zip(&next_page.columns).all(|(a,b)| a.name == b.name) {
+            self.stop_paging(cx);
+            return Err("Columns changed. Refresh the table before continuing.");
+        }
+        {
             if self.result.grid.col_count == 0 {
                 self.result.grid.col_count = next_page.grid.col_count;
             }
-            std::sync::Arc::make_mut(&mut self.result.grid.cells)
-                .extend(std::sync::Arc::unwrap_or_clone(next_page.grid.cells));
+            // Reserve exactly the admitted length. Plain extend can double
+            // capacity and exceed the preview budget even for a single new row.
+            let cells = Arc::make_mut(&mut self.result.grid.cells);
+            if cells.try_reserve_exact(next_page.grid.cells.len()).is_err() {
+                self.stop_paging(cx);
+                return Err("Unable to reserve memory for another page");
+            }
+            cells.extend(Arc::unwrap_or_clone(next_page.grid.cells));
             self.result.grid.row_count += next_page.grid.row_count;
-            self.result.has_more = next_page.has_more;
-            self.result.page_offset = next_page.page_offset;
+            // Keep the first offset. row_count already includes every appended page.
+            self.result.has_more = next_page.has_more && next_page.grid.row_count > 0;
             if let Some(total) = next_page.total_estimated_rows {
                 self.result.total_estimated_rows = Some(total);
             }
             self.rebuild_display_rows(cx);
         }
         cx.notify();
+        Ok(())
     }
 
     pub fn set_result_with_fks(
@@ -854,6 +891,29 @@ impl DataGridView {
             (false, true) => sel,
             (true, false) => format!("{edits} pending"),
             (false, false) => format!("{sel} · {edits} pending"),
+        }
+    }
+
+    pub fn applying_changes(&self) -> bool {
+        self.applying_changes
+    }
+
+    pub fn begin_commit(&mut self, statements: &[String], cx: &mut Context<Self>) -> bool {
+        if self.applying_changes || !self.editing_cells.is_empty() || statements.is_empty()
+            || self.preview_staged_sql().as_deref() != Ok(statements)
+        {
+            return false;
+        }
+        self.applying_changes = true;
+        self.set_loading(Some("Applying changes…".into()), cx);
+        true
+    }
+
+    pub fn finish_commit(&mut self, success: bool, cx: &mut Context<Self>) {
+        self.applying_changes = false;
+        self.set_loading(None, cx);
+        if success {
+            self.discard_staged(cx);
         }
     }
 
@@ -1202,12 +1262,14 @@ impl DataGridView {
     }
 
     pub fn begin_edit_at(&mut self, coord: CellCoord, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        let mut coords = self.selection.all_selected_cells(self.result.columns.len());
-        if !coords.contains(&coord) {
-            self.selection.select_single_cell(coord);
-            coords = vec![coord];
+        if self.applying_changes {
+            return;
         }
+        self.context_menu = None;
+        if !self.selection.is_cell_selected(coord) {
+            self.selection.select_single_cell(coord);
+        }
+        let coords = self.selection.all_selected_cells(self.result.columns.len());
 
         let raw_val = self
             .effective_cell_value(coord.row, coord.col)
@@ -1251,10 +1313,20 @@ impl DataGridView {
         cx.notify();
     }
 
+    fn select_matching(&mut self, anchor: CellCoord, cx: &mut Context<Self>) {
+        if let Some(selection) = GridSelection::select_matching_values(anchor, &self.display_rows, |row| self.effective_cell_value(row, anchor.col)) {
+            self.selection = selection;
+            self.context_menu = None;
+            self.emit_inspect(anchor, false, cx);
+            cx.notify();
+        }
+    }
+
     pub fn begin_edit_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let coords = self.selection.all_selected_cells(self.result.columns.len());
-        if let Some(first) = self.selection.active.or_else(|| coords.first().copied()) {
-            self.begin_edit_at(first, window, cx);
+        let first = self.selection.active.filter(|c| self.selection.is_cell_selected(*c))
+            .or_else(|| self.selection.sample_cells(self.result.columns.len(), 1).1.first().copied());
+        if let Some(coord) = first {
+            self.begin_edit_at(coord, window, cx);
         }
     }
 
@@ -1280,6 +1352,9 @@ impl DataGridView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.applying_changes {
+            return;
+        }
         let initial_text = self.editing_initial_text.take();
         if self.editing_cells.is_empty() {
             return;
@@ -1393,6 +1468,9 @@ impl DataGridView {
         set_null: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.applying_changes {
+            return;
+        }
         let Some(meta) = self.result.columns.get(coord.col) else {
             return;
         };
@@ -1444,6 +1522,9 @@ impl DataGridView {
     }
 
     pub fn set_selected_cells_null(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         self.editing_initial_text = None;
         let coords = if !self.editing_cells.is_empty() {
             std::mem::take(&mut self.editing_cells)
@@ -1526,16 +1607,19 @@ impl DataGridView {
     }
 
     fn selected_row_indices(&self) -> Vec<usize> {
-        let mut rows: Vec<usize> = self.selection.selected_rows.iter().copied().collect();
-        if rows.is_empty() {
-            for coord in self.selection.all_selected_cells(self.result.columns.len()) {
-                if !rows.contains(&coord.row) {
-                    rows.push(coord.row);
-                }
+        if !self.selection.selected_rows.is_empty() {
+            return self.selection.selected_rows.iter().copied().collect();
+        }
+        let mut rows: BTreeSet<_> = self.selection.sparse_cells.iter().map(|c| c.row).collect();
+        for range in &self.selection.ranges {
+            let (start, end, _, _) = range.normalized();
+            if let Some(allowed) = &range.allowed_rows {
+                rows.extend(allowed.range(start..=end).copied());
+            } else {
+                rows.extend(start..=end);
             }
         }
-        rows.sort_unstable();
-        rows
+        rows.into_iter().collect()
     }
 
     /// Distinct non-null cell values for `col_name` across all selected rows (or cells).
@@ -2011,7 +2095,10 @@ impl DataGridView {
     }
 
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        if self.applying_changes {
+            return;
+        }
+        let Some(text) = cx.read_clipboard_text() else {
             return;
         };
         let start = self
@@ -2026,6 +2113,9 @@ impl DataGridView {
     }
 
     pub fn stage_add_row(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         if self.result.columns.is_empty() {
             return;
         }
@@ -2035,6 +2125,9 @@ impl DataGridView {
     }
 
     pub fn stage_delete_selected_rows(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         let rows = self.selected_row_indices();
         if !rows.is_empty() {
             self.staged.stage_delete_rows(&rows);
@@ -2044,6 +2137,9 @@ impl DataGridView {
     }
 
     pub fn undo_staged(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         if self.staged.undo() {
             self.rebuild_display_rows(cx);
             if let Some(c) = self.selection.active {
@@ -2054,6 +2150,9 @@ impl DataGridView {
     }
 
     pub fn discard_staged(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         self.staged.clear();
         self.editing_anchor = None;
         self.editing_cell_bounds = None;
@@ -2066,6 +2165,9 @@ impl DataGridView {
     }
 
     pub fn request_commit(&mut self, cx: &mut Context<Self>) {
+        if self.applying_changes {
+            return;
+        }
         match self.preview_staged_sql() {
             Ok(stmts) if !stmts.is_empty() => {
                 cx.emit(DataGridEvent::CommitSql(stmts));
@@ -2530,6 +2632,13 @@ impl DataGridView {
         }
         if shortcut_matches(cx, "grid_paste", &ev.keystroke) {
             self.paste_tsv_into_selection(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "grid_select_matching", &ev.keystroke) {
+            if let Some(anchor) = self.selection.active {
+                self.select_matching(anchor, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -3163,6 +3272,13 @@ impl DataGridView {
                         Box::new(move |this, window, cx| this.begin_edit_at(cm.coord, window, cx)),
                     ))
                     .child(item_row(
+                        "ctx-select-matching",
+                        "Select Matching Values in Column".into(),
+                        shortcut_label(cx, "grid_select_matching"),
+                        false,
+                        Box::new(move |this, _, cx| this.select_matching(cm.coord, cx)),
+                    ))
+                    .child(item_row(
                         "ctx-null",
                         "Set Cell(s) to NULL".into(),
                         shortcut_label(cx, "grid_set_null"),
@@ -3735,7 +3851,7 @@ impl DataGridView {
                         this.pending_multi_sel = None;
                         this.selection.toggle_cell(coord);
                     } else {
-                        let multi = this.selection.all_selected_cells(col_count).len() > 1;
+                        let multi = this.selection.sample_cells(col_count, 0).0 > 1;
                         if multi && this.selection.is_cell_selected(coord) {
                             this.pending_multi_sel = Some((coord, this.selection.clone()));
                         } else {
@@ -4584,7 +4700,7 @@ impl Render for DataGridView {
         let col_count = self.result.columns.len();
         let vis_row_count = self.display_rows.len();
         let has_staged = !self.staged.is_empty();
-        let has_selection = !self.selection.all_selected_cells(col_count).is_empty();
+        let has_selection = self.selection.sample_cells(col_count, 0).0 > 0;
         let row_h = px(self.row_height);
         let total_data_w: f32 = self.col_widths.iter().sum::<f32>().max(120.0);
         let grid_entity = cx.entity().clone();
@@ -4769,6 +4885,10 @@ impl Render for DataGridView {
                 if self.pinned_data_cols > 0 {
                     ctx_tooltip.push_str(&format!("\nPinned first {} data column(s)", self.pinned_data_cols));
                 }
+                if let Some(message) = self.result.warnings.first() {
+                    ctx_tooltip.push('\n');
+                    ctx_tooltip.push_str(message);
+                }
                 let filter_badge = if self.loading_more {
                     Some("Fetching...".to_string())
                 } else if filter_has_text || !self.filter_enabled {
@@ -4820,6 +4940,11 @@ impl Render for DataGridView {
                                         ),
                                 ),
                         )
+                        .when_some(self.result.warnings.first().cloned(), |strip, message| {
+                            strip.child(div().id("grid-partial").text_xs().text_color(theme.warning)
+                                .child("Partial result")
+                                .tooltip(move |w, cx| ui_components::tooltip::Tooltip::new(message.clone()).build(w, cx)))
+                        })
                         .when(self.show_where_bar && has_where_source, |strip| {
                             strip
                                 .child(
@@ -5033,8 +5158,7 @@ impl Render for DataGridView {
                         }),
                 )
             })
-            // 2. Icon-First Responsive DataGrid Toolbar — adaptive to Toolbar Label Mode
-            .child(
+            .when(col_count > 0 || has_staged, |grid| grid.child(
                 h_flex()
                     .w_full()
                     .flex_wrap()
@@ -5703,7 +5827,7 @@ impl Render for DataGridView {
                                 )
                             })
                     }),
-            )
+            ))
             .when(col_count == 0, |this| {
                 this.child(
                     v_flex()
@@ -5715,16 +5839,15 @@ impl Render for DataGridView {
                             div()
                                 .text_sm()
                                 .text_color(theme.text_secondary)
-                                .child("No result rows loaded yet"),
+                                .child("Run a query to see results"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.text_muted)
                                 .child(format!(
-                                    "Run SQL ({}), Search Everywhere ({}), or click a table.",
+                                    "Press {} or open a table",
                                     shortcut_label(cx, "run_query"),
-                                    shortcut_label(cx, "search_everywhere"),
                                 )),
                         ),
                 )
@@ -6052,6 +6175,8 @@ impl Render for DataGridView {
 
                             let need_more = range.end + 36 >= view.display_rows.len()
                                 && view.result.has_more
+                                && view.staged.inserted_rows.is_empty()
+                                && !view.filter_enabled_with_text(cx)
                                 && !view.loading_more
                                 && (existing_rows + view.staged.inserted_rows.len()) < MAX_PROGRESSIVE_ROWS;
 
@@ -6607,6 +6732,8 @@ impl Render for DataGridView {
 
                             let need_more = r_vis_end + 16 >= view.display_rows.len()
                                 && view.result.has_more
+                                && view.staged.inserted_rows.is_empty()
+                                && !view.filter_enabled_with_text(cx)
                                 && !view.loading_more
                                 && (existing_rows + view.staged.inserted_rows.len()) < MAX_PROGRESSIVE_ROWS;
 

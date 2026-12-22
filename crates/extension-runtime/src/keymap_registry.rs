@@ -30,6 +30,48 @@ pub struct ShortcutDescriptor {
 
 pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
     ShortcutDescriptor {
+        id: "grid_select_matching",
+        label: "Select matching values in this column",
+        category: ShortcutCategory::DataGrid,
+        default_binding: "Mod+Alt+a",
+    },
+    ShortcutDescriptor {
+        id: "focus_inspector",
+        label: "Focus inspector",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+i",
+    },
+    ShortcutDescriptor {
+        id: "shortcuts_help",
+        label: "Keyboard shortcuts",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Shift+/",
+    },
+    ShortcutDescriptor {
+        id: "connection_sessions",
+        label: "Manage connection sessions",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Alt+c",
+    },
+    ShortcutDescriptor {
+        id: "schema_diagram",
+        label: "Schema diagram",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Alt+d",
+    },
+    ShortcutDescriptor {
+        id: "keyboard_layout",
+        label: "Choose keyboard layout",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Alt+k",
+    },
+    ShortcutDescriptor {
+        id: "marketplace",
+        label: "Marketplace · Drivers and themes",
+        category: ShortcutCategory::General,
+        default_binding: "Mod+Alt+m",
+    },
+    ShortcutDescriptor {
         id: "search_everywhere",
         label: "Search Everywhere",
         category: ShortcutCategory::General,
@@ -534,6 +576,7 @@ fn pretty_key_token(norm: &str) -> String {
 #[serde(default)]
 pub struct KeymapConfig {
     pub bindings: BTreeMap<String, String>,
+    pub preset: String,
 }
 
 impl Default for KeymapConfig {
@@ -542,17 +585,55 @@ impl Default for KeymapConfig {
         for desc in SHORTCUT_DESCRIPTORS {
             bindings.insert(desc.id.to_string(), desc.default_binding.to_string());
         }
-        Self { bindings }
+        Self { bindings, preset: "Kosh".into() }
+    }
+}
+
+fn preset_binding(preset: &str, desc: &ShortcutDescriptor) -> &'static str {
+    match (preset, desc.id) {
+        ("VS Code", "search_everywhere") => "Mod+Shift+p",
+        ("VS Code", "search_panel_tabs") => "Mod+k",
+        ("VS Code", "format_sql") => "Shift+Alt+f",
+        ("VS Code", "duplicate_line") => "Shift+Alt+Down",
+        ("VS Code", "focus_panel_down") if !cfg!(target_os = "macos") => "Mod+Shift+Alt+Down",
+        ("DataGrip", "search_everywhere") => "Mod+Shift+a",
+        ("DataGrip", "quick_open") => "Mod+Shift+o",
+        ("DataGrip", "open_connection_modal") => "Mod+Alt+n",
+        ("DataGrip", "format_sql") => "Mod+Alt+l",
+        ("DBeaver", "run_all_query") => "Alt+x",
+        ("DBeaver", "open_connection_modal") => "Mod+Shift+d",
+        ("DBeaver", "format_sql") => "Mod+Shift+f",
+        _ => desc.default_binding,
     }
 }
 
 impl KeymapConfig {
+    /// Show the binding that switching layouts would actually install.
+    pub fn preview_shortcut(&self, preset: &str, action_id: &str) -> String {
+        let current = self.binding(action_id);
+        let raw = SHORTCUT_DESCRIPTORS.iter()
+            .find(|desc| desc.id == action_id && current == preset_binding(&self.preset, desc))
+            .map_or(current, |desc| preset_binding(preset, desc));
+        ParsedShortcut::parse(raw)
+            .map(|key| key.display_label())
+            .unwrap_or_else(|| raw.to_owned())
+    }
+
+    pub fn apply_preset(&mut self, preset: &str) {
+        for desc in SHORTCUT_DESCRIPTORS {
+            if self.binding(desc.id) == preset_binding(&self.preset, desc) {
+                self.set_binding(desc.id, preset_binding(preset, desc));
+            }
+        }
+        self.preset = preset.into();
+    }
+
     /// Ensure every known shortcut descriptor has an entry (preserving user overrides).
     pub fn ensure_defaults(&mut self) {
         for desc in SHORTCUT_DESCRIPTORS {
             self.bindings
                 .entry(desc.id.to_string())
-                .or_insert_with(|| desc.default_binding.to_string());
+                .or_insert_with(|| preset_binding(&self.preset, desc).to_string());
         }
     }
 
@@ -587,7 +668,7 @@ impl KeymapConfig {
                 && is_reserved_grid_nav_key(&p.key)
             {
                 self.bindings
-                    .insert(desc.id.to_string(), desc.default_binding.to_string());
+                    .insert(desc.id.to_string(), preset_binding(&self.preset, desc).to_string());
                 changed = true;
             }
         }
@@ -597,7 +678,7 @@ impl KeymapConfig {
     pub fn reset_default(&mut self, action_id: &str) {
         if let Some(desc) = SHORTCUT_DESCRIPTORS.iter().find(|d| d.id == action_id) {
             self.bindings
-                .insert(desc.id.to_string(), desc.default_binding.to_string());
+                .insert(desc.id.to_string(), preset_binding(&self.preset, desc).to_string());
         }
     }
 
@@ -700,6 +781,43 @@ pub fn canonical_from_event_with_ctrl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_change_preserves_manual_bindings() {
+        let mut keys = KeymapConfig::default();
+        keys.set_binding("run_query", "F8");
+        for name in ["VS Code", "DataGrip", "DBeaver", "Kosh"] {
+            keys.apply_preset(name);
+            assert_eq!(keys.binding("run_query"), "F8");
+            for desc in SHORTCUT_DESCRIPTORS {
+                assert!(ParsedShortcut::parse(keys.binding(desc.id)).is_some(), "{}",desc.id);
+            }
+        }
+        assert_eq!(keys.binding("quick_open"), "Mod+p");
+    }
+
+    #[test]
+    fn layout_preview_matches_applied_shortcuts_including_overrides() {
+        let mut keys = KeymapConfig::default();
+        keys.set_binding("run_all_query", "F8");
+        for layout in ["VS Code", "DataGrip", "DBeaver", "Kosh"] {
+            let mut applied = keys.clone();
+            applied.apply_preset(layout);
+            for desc in SHORTCUT_DESCRIPTORS {
+                assert_eq!(keys.preview_shortcut(layout, desc.id), applied.display_for(desc.id));
+            }
+            assert_eq!(applied.display_for("run_all_query"), "F8");
+            keys = applied;
+        }
+    }
+
+    #[test]
+    fn duplicate_line_and_panel_navigation_are_distinct() {
+        let mut keys = KeymapConfig::default();
+        keys.apply_preset("VS Code");
+        assert!(keys.matches_action_with_ctrl("duplicate_line", "down", false, false, true, true));
+        assert!(!keys.matches_action_with_ctrl("focus_panel_down", "down", false, false, true, true));
+    }
 
     #[test]
     fn sanitize_resets_bare_arrow_key_collision() {

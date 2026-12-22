@@ -70,7 +70,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::Plan => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let has_plan = self
                     .tabs
                     .get(self.active_tab_idx)
@@ -217,7 +217,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::SqlDiff => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let (stmts, diff_err, staged_count, target_tbl) =
                     match self.tabs.get(self.active_tab_idx) {
                         Some(t) => match &t.grid {
@@ -251,7 +251,10 @@ impl KoshWorkspace {
                     .tabs
                     .get(self.active_tab_idx)
                     .and_then(|t| t.grid.clone());
-                let stmts_exec = stmts.clone();
+                let statement_count = stmts.len();
+                let commit = self.tabs.get(self.active_tab_idx)
+                    .filter(|_| !stmts.is_empty())
+                    .map(|tab| GridCommit::new(tab, stmts));
                 let txt_copy = txt.clone();
                 let tbl_suffix = target_tbl
                     .as_ref()
@@ -291,10 +294,10 @@ impl KoshWorkspace {
                                             } else {
                                                 theme.text_secondary
                                             })
-                                            .child(if !stmts.is_empty() {
+                                            .child(if statement_count != 0 {
                                                 format!(
                                                     "{} pending statement(s){tbl_suffix}",
-                                                    stmts.len()
+                                                    statement_count
                                                 )
                                             } else if staged_count > 0 {
                                                 format!("{staged_count} staged edit(s){tbl_suffix}")
@@ -323,7 +326,7 @@ impl KoshWorkspace {
                                 h_flex()
                                     .gap_1()
                                     .items_center()
-                                    .when(!stmts.is_empty(), |bar| {
+                                    .when(commit.is_some(), |bar| {
                                         bar.child(
                                             Button::new("diff-copy-btn")
                                                 .ghost()
@@ -366,7 +369,7 @@ impl KoshWorkspace {
                                                     })),
                                             )
                                         })
-                                        .when(!stmts.is_empty(), |bar| {
+                                        .when_some(commit, |bar, stmts_exec| {
                                             bar.child(
                                                 Button::new("diff-commit-btn")
                                                     .primary()
@@ -417,7 +420,7 @@ impl KoshWorkspace {
             }
             WorkspaceSection::History => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let limit = self.prefs.max_history_entries;
                 let hist_q = self.history_filter_input.read(cx).value().trim().to_ascii_lowercase();
                 let filtered_indices: std::sync::Arc<Vec<usize>> = std::sync::Arc::new(
@@ -796,7 +799,7 @@ impl KoshWorkspace {
             WorkspaceSection::Inspector => self.render_inspector_panel(&theme, window, cx).into_any_element(),
             WorkspaceSection::Ddl => {
                 let btn_sz = adaptive_control_size(&self.prefs);
-                let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                 let ddl_val = self.ddl_editor.read(cx).value().to_string();
                 let ddl_q = self.ddl_filter_input.read(cx).value().trim().to_ascii_lowercase();
                 let mono = cx.theme().mono_font_family.clone();
@@ -1043,9 +1046,6 @@ impl KoshWorkspace {
                     .into_any_element()
             }
             WorkspaceSection::Customize => {
-                if self.customize_tab == CustomizeTab::Fonts {
-                    self.ensure_all_fonts_registered(cx);
-                }
                 self.render_customize_panel(&theme, window, cx).into_any_element()
             }
             WorkspaceSection::Tools => self.render_tools_and_extensions_panel(&theme, window, cx).into_any_element(),
@@ -1076,24 +1076,16 @@ impl KoshWorkspace {
                         .filter(|d| !d.is_empty())
                 })
         });
-        let breadcrumb = active_tab
-            .map(|t| {
-                let conn_name = t
-                    .connection_id
-                    .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| "Unbound".to_string());
-                match &self.active_table_context {
-                    Some((_, Some(sc), tbl)) => format!("{conn_name}  >  {sc}  >  {tbl}"),
-                    Some((_, None, tbl)) => format!("{conn_name}  >  {tbl}"),
-                    None => format!("{conn_name}  >  {}", t.title),
-                }
-            })
-            .unwrap_or_else(|| "SQL Console".to_string());
+        let breadcrumb = self.active_table_context.as_ref()
+            .filter(|(connection, _, _)| Some(*connection) == active_conn_id)
+            .map(|(_, schema, table)| match schema {
+                Some(schema) if !schema.is_empty() => format!("{schema}  ›  {table}"),
+                _ => table.clone(),
+            });
 
         let tabs_count = self.tabs.len();
         let active_tab_idx = self.active_tab_idx;
-        let console_pill_r = r_pill(cx);
+        let console_pill_r = r_xs(cx);
 
         v_flex()
             .size_full()
@@ -1104,7 +1096,7 @@ impl KoshWorkspace {
             .child(
                 h_flex()
                     .w_full()
-                    .min_h(rems(2.1))
+                    .min_h(rems(1.85))
                     .py_0p5()
                     .px_2()
                     .gap_2()
@@ -1170,8 +1162,8 @@ impl KoshWorkspace {
                                     .h(px(22.0))
                                     .flex_shrink_0()
                                     .items_center()
-                                    .px_2p5()
-                                    .gap_1p5()
+                                    .px_1p5()
+                                    .gap_1()
                                     .rounded(console_pill_r)
                                     .border_1()
                                     .border_color(pill_border)
@@ -1272,7 +1264,7 @@ impl KoshWorkspace {
                             })),
                     )
                     .child({
-                        let show_btn_text = self.prefs.toolbar_label_mode != "icons";
+                        let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
                         let is_running = active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id));
                         let is_dirty = active_tab.is_some_and(|t| t.dirty);
                         h_flex()
@@ -1429,15 +1421,15 @@ impl KoshWorkspace {
                                         })),
                                 )
                             })
-                            .child(
+                            .when_some(breadcrumb, |bar, label| bar.child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_xs()
                                     .text_color(theme.text_muted)
-                                    .child(breadcrumb),
-                            ),
+                                    .child(label),
+                            )),
                     )
                     .child(
                         Button::new("console-shortcuts-info-btn")
@@ -1603,7 +1595,7 @@ impl KoshWorkspace {
                                                 .label("Reconnect")
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     if let Some(cid) = err_conn_id {
-                                                        this.connect_profile(cid, true, window, cx);
+                                                        this.connect_profile(cid, false, window, cx);
                                                     }
                                                 })),
                                         )

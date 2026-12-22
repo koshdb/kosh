@@ -18,7 +18,7 @@ use std::borrow::Cow;
 #[include = "application-icon.png"]
 pub struct Assets;
 
-/// Curated UTF-8 monospace fonts bundled in the binary (Zed's Lilex first + normal non-bloated editions).
+/// Monospace families available to the SQL editor and grid.
 pub const BUNDLED_MONO_FONTS: &[&str] = &[
     "Lilex",
     "JetBrains Mono",
@@ -30,11 +30,15 @@ pub const BUNDLED_MONO_FONTS: &[&str] = &[
     "Space Mono",
 ];
 
-/// Curated UI sans-serif & native interface fonts supported in Kosh (Zed's IBM Plex Sans first).
+/// Interface families, including the platform UI font.
 pub const BUNDLED_UI_FONTS: &[&str] = &["IBM Plex Sans", "Inter", ".SystemUIFont", "Ubuntu"];
 
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+// Registration belongs to this GPUI text system, including when a new
+// application reuses the process during testing.
+#[derive(Default)]
+struct RegisteredFonts(Vec<&'static str>);
+
+impl gpui::Global for RegisteredFonts {}
 
 impl Assets {
     /// Map a bundled UI or monospace font family name to its embedded TTF file prefix.
@@ -71,23 +75,23 @@ impl Assets {
             .collect()
     }
 
-    /// Register a single bundled font family once with the GPUI text system.
-    pub fn ensure_font_family_registered(family: &str, cx: &mut gpui::App) {
-        static LOADED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-        let trimmed = family.trim();
-        if Self::font_prefix(trimmed).is_none() {
-            return;
+    /// Only use a family for rendering after the text system accepts its faces.
+    pub fn ensure_font_family_registered(family: &str, cx: &mut gpui::App) -> bool {
+        if family == ".SystemUIFont" {
+            return true;
         }
-        let cache = LOADED.get_or_init(|| Mutex::new(HashSet::new()));
-        if let Ok(mut guard) = cache.lock() {
-            if guard.contains(trimmed) {
-                return;
-            }
-            let fonts = Self::bundled_fonts_for_family(trimmed);
-            if !fonts.is_empty() && cx.text_system().add_fonts(fonts).is_ok() {
-                guard.insert(trimmed.to_string());
-            }
+        let Some(prefix) = Self::font_prefix(family) else {
+            return false;
+        };
+        if cx.try_global::<RegisteredFonts>().is_some_and(|loaded| loaded.0.contains(&prefix)) {
+            return true;
         }
+        let fonts = Self::bundled_fonts_for_family(family);
+        if fonts.is_empty() || cx.text_system().add_fonts(fonts).is_err() {
+            return false;
+        }
+        cx.default_global::<RegisteredFonts>().0.push(prefix);
+        true
     }
 
     /// Return raw bytes of all bundled cross-platform UTF-8 TTF fonts.

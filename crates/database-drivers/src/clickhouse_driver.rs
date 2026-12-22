@@ -6,10 +6,9 @@ use parking_lot::RwLock;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
 use database_domain::{
     CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, TlsMode, Value,
+    GridData, QueryResult, SchemaInfo, TableInfo, TableKind, TableRef, Value,
 };
 
 use crate::session_manager::{
@@ -53,7 +52,7 @@ impl ClickHouseSession {
         {
             uri.clone()
         } else {
-            let scheme = if matches!(profile.tls_mode, TlsMode::Require | TlsMode::VerifyFull) {
+            let scheme = if profile.tls_mode.requires_tls() {
                 "https"
             } else {
                 "http"
@@ -61,6 +60,10 @@ impl ClickHouseSession {
             format!("{scheme}://{}:{}", profile.host, profile.effective_port())
         };
 
+        anyhow::ensure!(
+            !profile.tls_mode.requires_tls() || url.starts_with("https://"),
+            "This ClickHouse profile requires an https:// URL"
+        );
         let mut client = Client::default()
             .with_url(url)
             .with_setting("max_execution_time", query_timeout.as_secs().to_string());
@@ -271,56 +274,26 @@ impl DatabaseSession for ClickHouseSession {
                 continue;
             }
 
+            // Consume complete HTTP chunks. An AsyncRead adapter may return
+            // Pending between the JSON header and data in a single read.
+            // The HTTP setting caps the final result after aggregation and
+            // respects a smaller SQL LIMIT. One lookahead row drives has_more.
             let mut reader = client
                 .query(trimmed)
-                .fetch_bytes("JSONCompact")?;
-            let mut buf = Vec::new();
-            tokio::time::timeout(self.query_timeout, reader.read_to_end(&mut buf))
-                .await
-                .context("ClickHouse response body read timed out")??;
-
-            let parsed: serde_json::Value =
-                serde_json::from_slice(&buf).context("Failed parsing ClickHouse JSONCompact response")?;
-
-            let meta = parsed
-                .get("meta")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let columns: Vec<ColumnMeta> = meta
-                .iter()
-                .map(|m| {
-                    ColumnMeta::simple(
-                        m.get("name").and_then(|v| v.as_str()).unwrap_or("col"),
-                        m.get("type").and_then(|v| v.as_str()).unwrap_or("String"),
-                    )
-                })
-                .collect();
-
-            let data = parsed
-                .get("data")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let has_more = data.len() > max_rows;
-            let mut grid = GridData::with_capacity(columns.len(), data.len().min(max_rows));
-            for row_val in data.into_iter().take(max_rows) {
-                if let Some(arr) = row_val.as_array() {
-                    let vals = arr
-                        .iter()
-                        .enumerate()
-                        .map(|(i, v)| {
-                            let ty = columns
-                                .get(i)
-                                .map(|c| c.data_type.as_str())
-                                .unwrap_or("String");
-                            json_to_value_typed(v, ty)
-                        })
-                        .collect();
-                    grid.push_row(vals);
+                .with_setting("limit", max_rows.saturating_add(1).to_string())
+                .fetch_bytes("JSONCompactEachRowWithNamesAndTypes")?;
+            let mut preview = JsonPreview::default();
+            tokio::time::timeout(self.query_timeout, async {
+                while let Some(chunk) = reader.next().await? {
+                    preview.feed(&chunk, max_rows)?;
                 }
-            }
-
+                anyhow::Ok(())
+            })
+            .await
+            .context("ClickHouse response body read timed out")??;
+            preview.finish(max_rows)?;
+            let JsonPreview { columns, grid, more, truncated, budget, .. } = preview;
+            let partial = truncated || budget.full();
             last_result = Some(QueryResult {
                 columns,
                 grid,
@@ -328,9 +301,9 @@ impl DatabaseSession for ClickHouseSession {
                 execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
                 total_estimated_rows: None,
                 page_offset: 0,
-                has_more,
+                has_more: more && !partial,
                 source_table: None,
-                warnings: Vec::new(),
+                warnings: if partial { vec![database_domain::PREVIEW_NOTICE.into()] } else { Vec::new() },
                 messages: Vec::new(),
                 explain_plan: None,
             });
@@ -427,6 +400,74 @@ impl DatabaseSession for ClickHouseSession {
     }
 }
 
+// The first two JSON lines describe column names and types. Decode one
+// complete row at a time, even when an HTTP chunk splits a UTF-8 sequence.
+#[derive(Default)]
+struct JsonPreview {
+    line: Vec<u8>,
+    names: Option<Vec<String>>,
+    columns: Vec<ColumnMeta>,
+    grid: GridData,
+    budget: database_domain::PreviewBudget,
+    truncated: bool,
+    more: bool,
+}
+
+impl JsonPreview {
+    fn feed(&mut self, bytes: &[u8], max_rows: usize) -> Result<()> {
+        for part in bytes.split_inclusive(|&b| b == b'\n') {
+            if self.truncated || self.budget.full() || self.more {
+                return Ok(());
+            }
+            if part.len() > database_domain::PREVIEW_BYTES - self.line.len() {
+                anyhow::ensure!(!self.columns.is_empty(), "ClickHouse column metadata exceeds 4 MiB");
+                self.truncated = true;
+                self.line.clear();
+                return Ok(());
+            }
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                self.row(max_rows)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn row(&mut self, max_rows: usize) -> Result<()> {
+        if self.line.iter().all(u8::is_ascii_whitespace) {
+            self.line.clear();
+            return Ok(());
+        }
+        if let Some(names) = self.names.take() {
+            let types: Vec<String> = serde_json::from_slice(&self.line)?;
+            anyhow::ensure!(types.len() == names.len() && !names.is_empty(), "Invalid ClickHouse headers");
+            self.columns = names.into_iter().zip(types).map(|(name, ty)| ColumnMeta::simple(&name, &ty)).collect();
+            self.grid = GridData::new(self.columns.len());
+        } else if self.columns.is_empty() {
+            self.names = Some(serde_json::from_slice(&self.line)?);
+        } else if self.grid.row_count >= max_rows {
+            self.more = true;
+        } else {
+            let values: Vec<serde_json::Value> = serde_json::from_slice(&self.line)?;
+            anyhow::ensure!(values.len() == self.columns.len(), "Unexpected ClickHouse row width");
+            let row = values.iter().zip(&self.columns)
+                .map(|(value, col)| json_to_value_typed(value, &col.data_type))
+                .collect();
+            self.budget.push(&mut self.grid, row);
+        }
+        self.line.clear();
+        Ok(())
+    }
+
+    fn finish(&mut self, max_rows: usize) -> Result<()> {
+        if !self.line.is_empty() {
+            self.row(max_rows)?;
+        }
+        anyhow::ensure!(!self.columns.is_empty(), "Missing ClickHouse column headers");
+        Ok(())
+    }
+}
+
 fn json_to_value_typed(v: &serde_json::Value, ch_type: &str) -> Value {
     let lower = ch_type.to_ascii_lowercase();
     match v {
@@ -481,5 +522,42 @@ fn json_to_value_typed(v: &serde_json::Value, ch_type: &str) -> Value {
             ))
         }
         other => Value::Json(std::sync::Arc::from(other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn strict_transport_rejects_http_before_connecting() {
+        let mut profile = ConnectionProfile::new("fixture", EngineKind::ClickHouse);
+        profile.tls_mode = database_domain::TlsMode::Require;
+        profile.uri = Some("http://127.0.0.1:1".into());
+        let err = ClickHouseSession::connect(&profile).await.err().expect("HTTP rejected");
+        assert!(err.to_string().contains("requires"));
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn split_rows_retain_the_prefix_and_stop_at_the_first_oversized_value() -> Result<()> {
+        let mut preview = JsonPreview::default();
+        let input = "[\"name\"]\n[\"String\"]\n[\"café\"]\n";
+        for byte in input.as_bytes() {
+            preview.feed(std::slice::from_ref(byte), 20)?;
+        }
+        for _ in 0..65 {
+            preview.feed(&[b'x'; 65536], 20)?;
+        }
+        preview.feed(b"\n[\"tail\"]\n", 20)?;
+        preview.finish(20)?;
+        assert!(preview.truncated);
+        assert_eq!(preview.grid.row_count, 1);
+        assert!(preview.grid.approx_mem_bytes() <= database_domain::PREVIEW_BYTES);
+        Ok(())
     }
 }
