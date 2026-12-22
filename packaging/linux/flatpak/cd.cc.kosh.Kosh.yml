@@ -30,6 +30,8 @@ modules:
       - install -Dm644 packaging/assets/kosh.svg /app/share/icons/hicolor/scalable/apps/cd.cc.kosh.Kosh.svg
       - install -Dm644 packaging/assets/kosh-256.png /app/share/icons/hicolor/256x256/apps/cd.cc.kosh.Kosh.png
     sources:
-      - type: dir
-        path: ../../..
+      - type: git
+        url: https://github.com/koshdb/kosh.git
+        tag: v0.6.1
+        commit: '031dc08eb6de24b5c81a295f4677e30ae0204718'
       - cargo-sources.json

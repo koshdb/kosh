@@ -10,7 +10,7 @@ Use the [latest public release](https://github.com/koshdb/kosh/releases/latest) 
 | Fedora | RPM for x86-64 or aarch64 | Open the local RPM with the system package installer |
 | Other Linux distributions | AppImage or tar archive for x86-64 or aarch64 | Mark the downloaded AppImage executable before launching it |
 
-On some Linux hosts the 0.5.7 AppImage opens a blank window. See the [AppImageHub test](https://github.com/AppImage/appimage.github.io/pull/13787) for the current status. The development build adds an X11 software renderer. See [Workbench](Workbench.md#linux-rendering) for troubleshooting.
+On some Linux hosts the 0.5.7 AppImage opens a blank window. See the [AppImageHub test](https://github.com/AppImage/appimage.github.io/pull/13787) for the current status. Version 0.6.1 includes an X11 software renderer. See [Workbench](Workbench.md#linux-rendering) for troubleshooting.
 
 ## Other channels
 
