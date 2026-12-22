@@ -127,6 +127,7 @@ impl KoshWorkspace {
                     .w_full()
                     .flex_wrap()
                     .px_2()
+                    .pl(cx.theme().panel_grip_inset().max(px(8.)))
                     .py_1()
                     .gap_1()
                     .border_b_1()

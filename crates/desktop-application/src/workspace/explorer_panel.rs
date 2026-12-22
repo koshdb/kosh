@@ -360,6 +360,7 @@ impl KoshWorkspace {
         let mut row_pos: HashMap<String, usize> = HashMap::new();
 
         for prof in &self.profiles {
+            if self.prefs.active_project.is_some() && prof.folder != self.prefs.active_project {continue;}
             if prof.hidden && !self.show_hidden_connections {
                 continue;
             }
@@ -520,10 +521,14 @@ impl KoshWorkspace {
             .rounded_br(cx.theme().panel_radius)
             .bg(gpui::transparent_black())
             .overflow_hidden()
+            .when_some(self.prefs.active_project.clone(),|pane,project|pane.child(
+                Button::new("project-current").ml(cx.theme().panel_grip_inset()).compact().ghost().icon(IconName::FolderOpen)
+                    .label(project).tooltip("Switch project").on_click(cx.listener(|this,_,w,cx|this.show_sidebar(super::Sidebar::Projects,w,cx)))))
             .child(
                 h_flex()
                     .id("exp-toolbar-scroll")
                     .px_1p5()
+                    .pl(cx.theme().panel_grip_inset().max(px(6.)))
                     .py_1()
                     .gap_1()
                     .overflow_x_scroll()

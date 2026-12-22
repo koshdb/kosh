@@ -100,6 +100,7 @@ pub(crate) struct QueryTab {
     pub(crate) database_name: Option<String>,
     pub(crate) table_context: Option<(Uuid, Option<String>, String)>,
     pub(crate) active_table_where: Option<String>,
+    pub(crate) view: crate::data_grid::TableView,
     pub(crate) result_generation: u64,
     pub(crate) origin: Option<ResultOrigin>,
     pub(crate) minimized: bool,
@@ -131,6 +132,7 @@ impl QueryTab {
             database_name: None,
             table_context: None,
             active_table_where: None,
+            view: Default::default(),
             result_generation: 0,
             origin: None,
             minimized: false,
@@ -158,6 +160,7 @@ impl QueryTab {
         tab.database_name = saved.database_name;
         tab.table_context = saved.table_context;
         tab.active_table_where = saved.active_table_where;
+        tab.view = saved.view;
         tab.file_path = saved.file_path;
         tab.saved_query_id = saved.saved_query_id;
         tab.minimized = saved.minimized;
@@ -226,6 +229,8 @@ pub(crate) enum SearchMode {
 
 #[derive(Clone)]
 pub(crate) enum SearchAction {
+    Sidebar(super::Sidebar),
+    TableView(bool),
     ActivateConsoleTab(Uuid, usize),
     ActivatePanelTab(EntityId, usize, String),
     OpenFile(PathBuf),

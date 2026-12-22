@@ -57,8 +57,9 @@ impl KoshWorkspace {
     ) -> gpui::AnyElement {
         let theme = self.theme.clone();
         match section {
-            WorkspaceSection::Explorer => self.render_explorer_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::Explorer => self.sidebar_body(window,cx),
             WorkspaceSection::QueryEditor => self.render_editor_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::DataGrid if self.browsing() => self.table_panel(window, cx),
             WorkspaceSection::DataGrid => {
                 if let Some(tab) = self.tabs.get(self.active_tab_idx)
                     && let Some(grid) = &tab.grid
@@ -99,6 +100,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -271,6 +273,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -460,6 +463,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -827,6 +831,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -1099,6 +1104,7 @@ impl KoshWorkspace {
                     .min_h(rems(1.85))
                     .py_0p5()
                     .px_2()
+                    .pl(cx.theme().panel_grip_inset().max(px(8.)))
                     .gap_2()
                     .items_center()
                     .justify_between()
@@ -1271,6 +1277,18 @@ impl KoshWorkspace {
                             .gap_1()
                             .flex_shrink_0()
                             .items_center()
+                            .when(active_tab.is_some_and(|t| t.table_context.is_some()), |row| {
+                                row.child(
+                                    Button::new("open-table-view")
+                                        .ghost()
+                                        .compact()
+                                        .with_size(btn_sz)
+                                        .icon(IconName::Table2)
+                                        .when(show_btn_text, |b| b.label("Table"))
+                                        .tooltip("Switch this tab to table view")
+                                        .on_click(cx.listener(|this, _, w, cx| this.show_table(true, w, cx))),
+                                )
+                            })
                             .child(
                                 Button::new("run-query-btn")
                                     .primary()
@@ -1289,7 +1307,7 @@ impl KoshWorkspace {
                                         shortcut_label(cx, "run_all_query"),
                                     ))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run_active_query(window, cx);
+                                        this.run_editor_query(false, window, cx);
                                     })),
                             )
                             .child(

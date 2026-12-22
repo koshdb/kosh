@@ -48,7 +48,7 @@ exercise_keyboard() {
                 # Password, Environment and TLS to the read-only switch.
                 xdotool key --clearmodifiers --delay 160 Tab Tab Tab Tab Tab Tab Tab Tab
                 # Toggle once in this offline fixture and check the saved value.
-                xdotool key --clearmodifiers --delay 160 space Tab Right
+                xdotool key --clearmodifiers --delay 160 space Tab
                 key=Left
                 ;;
             saved) key=shift+Return ;;
@@ -77,7 +77,7 @@ exercise_keyboard() {
         fi
         previous="$output/$name.png"
     done
-    grep -Eq '"server_connection_limit"[[:space:]]*:[[:space:]]*"1"' "$XDG_CONFIG_HOME/kosh/connections.json"
+    grep -Eq '"browser_idle_secs"[[:space:]]*:[[:space:]]*"30"' "$XDG_CONFIG_HOME/kosh/connections.json"
     grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
     test ! -e "$XDG_CONFIG_HOME/kosh/history.json" || ! grep -q 'Inventory' "$XDG_CONFIG_HOME/kosh/history.json"
 }

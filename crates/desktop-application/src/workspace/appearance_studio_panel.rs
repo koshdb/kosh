@@ -265,6 +265,7 @@ impl KoshWorkspace {
             let btn_sz = adaptive_control_size(&self.prefs);
             let layout_presets = h_flex().flex_wrap().gap_1().children(
                 [
+                    ("table-workspace", "Table workspace"),
                     ("datagrip-studio", "DataGrip Studio"),
                     ("vscode-minimal", "VS Code Minimal"),
                     ("side-by-side", "Side-by-Side"),
@@ -341,19 +342,19 @@ impl KoshWorkspace {
                         .text_xs()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_primary)
-                        .child("Single-Tab Panel Header"),
+                        .child("Panel controls"),
                 )
                 .child(
                     div()
                         .text_size(rems(0.74))
                         .text_color(theme.text_muted)
-                        .child("Hide bulky 32px top bar on single-tab panels while preserving top-edge drag & minimize"),
+                        .child("Hover the corner grip for the panel name. Click or press Shift+F10 for actions. Drag to move."),
                 )
                 .child(
                     h_flex().flex_wrap().gap_1().children(
                         [
-                            ("slim", "Slim Grip (8px)"),
-                            ("compact", "Compact (22px)"),
+                            ("slim", "Corner grip"),
+                            ("compact", "Compact tabs"),
                             ("always", "Full Header"),
                         ]
                         .into_iter()
@@ -695,6 +696,29 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let table_toggle = self.toggle_setting_row(
+                    "sw-table-view",
+                    "Open Tables in Table View",
+                    "Show filters and paging in the results dock for new tables. Switch an open tab with Table or SQL.",
+                    self.prefs.open_tables_in_browser,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.open_tables_in_browser = *checked;
+                        this.apply_preferences(cx);
+                    }),
+                );
+                let activity_toggle = self.toggle_setting_row(
+                    "sw-activity-bar",
+                    "Show Activity Bar",
+                    "Add Explorer, projects and extensions on the left. Your panel shelf stays in its configured position.",
+                    self.prefs.show_activity_bar,
+                    theme,
+                    cx.listener(|this, checked, _, cx| {
+                        this.prefs.show_activity_bar = *checked;
+                        if !*checked { this.sidebar = super::Sidebar::Explorer; }
+                        this.apply_preferences(cx);
+                    }),
+                );
                 let link_active_toggle = self.toggle_setting_row(
                     "sw-link-active-only",
                     "Active-Only Panel Linking",
@@ -746,6 +770,8 @@ impl KoshWorkspace {
                     .child(focus_toggle)
                     .child(cursor_toggle)
                     .child(explorer_toggle)
+                    .child(table_toggle)
+                    .child(activity_toggle)
                     .child(link_active_toggle)
                     .child(link_explorer_toggle)
                     .child(auto_insp_toggle)
@@ -2064,6 +2090,7 @@ impl KoshWorkspace {
                 v_flex()
                     .w_full()
                     .p_1p5()
+                    .pl(cx.theme().panel_grip_inset().max(px(6.)))
                     .gap_1()
                     .border_b_1()
                     .border_color(theme.border)

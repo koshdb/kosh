@@ -118,7 +118,6 @@ pub struct ConnectionModalState {
     pub env_focus: FocusHandle,
     pub tls_focus: FocusHandle,
     pub ro_focus: FocusHandle,
-    pub limit_focus: FocusHandle,
     pub offline_focus: FocusHandle,
     pub resource_focus: FocusHandle,
     pub save_focus: FocusHandle,
@@ -168,7 +167,6 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
-            limit_focus: cx.focus_handle(),
             offline_focus: cx.focus_handle(),
             resource_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
@@ -230,7 +228,6 @@ impl ConnectionModalState {
             env_focus: cx.focus_handle(),
             tls_focus: cx.focus_handle(),
             ro_focus: cx.focus_handle(),
-            limit_focus: cx.focus_handle(),
             offline_focus: cx.focus_handle(),
             resource_focus: cx.focus_handle(),
             save_focus: cx.focus_handle(),
@@ -257,10 +254,7 @@ impl ConnectionModalState {
         list.push(self.env_focus.clone());
         list.push(self.tls_focus.clone());
         list.push(self.ro_focus.clone());
-        if self.has_limit_control(cx) {
-            list.push(self.limit_focus.clone());
-        }
-        if self.has_idle_control() || self.has_process_control(cx) {
+        if self.has_idle_control(cx) || self.has_process_control(cx) {
             list.push(self.resource_focus.clone());
         }
         list.push(self.offline_focus.clone());
@@ -327,9 +321,9 @@ impl ConnectionModalState {
         (30, "30 sec"), (120, "2 min"), (300, "5 min"), (0, "Never"),
     ];
 
-    pub fn has_limit_control(&self, cx: &gpui::App) -> bool {
+    pub fn has_idle_control(&self, cx: &gpui::App) -> bool {
         match self.engine {
-            EngineKind::MongoDb | EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::External(_) => false,
+            EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::External(_) => false,
             EngineKind::LibSql => {
                 let uri = self.uri_input.read(cx).value();
                 let file = self.file_input.read(cx).value();
@@ -338,28 +332,6 @@ impl ConnectionModalState {
             }
             _ => true,
         }
-    }
-
-    pub fn single_session(&self) -> bool {
-        database_drivers::session_manager::profile_limit(
-            &self.engine,
-            self.preserved_options.get("server_connection_limit").map(String::as_str),
-        ) == 1
-    }
-
-    pub fn set_single_session(&mut self, single: bool) {
-        if single {
-            self.preserved_options.insert("server_connection_limit".into(), "1".into());
-        } else if matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb) {
-            self.preserved_options.insert("server_connection_limit".into(), "2".into());
-        } else {
-            self.preserved_options.remove("server_connection_limit");
-        }
-    }
-
-    pub fn has_idle_control(&self) -> bool {
-        matches!(self.engine, EngineKind::MySql | EngineKind::MariaDb | EngineKind::PostgreSql
-            | EngineKind::Redis | EngineKind::Valkey)
     }
 
     pub fn has_process_control(&self, cx: &gpui::App) -> bool {
@@ -462,6 +434,9 @@ impl ConnectionModalState {
         p.folder = self.preserved_folder.clone();
         p.hidden = self.preserved_hidden;
         p.options = self.preserved_options.clone();
+        if !matches!(p.engine, EngineKind::External(_)) {
+            p.options.remove("server_connection_limit");
+        }
         if let Some((page, timeout)) = self.preserved_limits {
             p.max_rows_per_page = page;
             p.query_timeout_secs = timeout;

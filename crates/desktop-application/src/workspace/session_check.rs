@@ -262,8 +262,7 @@ pub fn measure_session() {
                 lock.try_lock().unwrap();
                 ws.open_edit_connection_modal(id, window, cx);
                 let modal = ws.connection_modal.as_mut().unwrap();
-                assert!(modal.has_process_control(cx) && !modal.has_idle_control());
-                assert!(!modal.has_limit_control(cx));
+                assert!(modal.has_process_control(cx) && !modal.has_idle_control(cx));
                 assert_eq!(modal.sqlite_isolated(), isolated);
                 modal.set_sqlite_isolated(true);
                 assert_eq!(modal.build_profile(cx).options["sqlite_isolated"], "true");
@@ -274,14 +273,12 @@ pub fn measure_session() {
                 });
                 modal.apply_uri(window, cx);
                 assert_eq!(modal.engine, EngineKind::Redis);
-                assert!(modal.has_idle_control() && !modal.has_process_control(cx));
-                assert!(modal.has_limit_control(cx) && !modal.single_session());
-                modal.set_single_session(true);
+                assert!(modal.has_idle_control(cx) && !modal.has_process_control(cx));
+                modal.preserved_options.insert("server_connection_limit".into(), "2".into());
+                let legacy = modal.build_profile(cx);
+                assert!(!legacy.options.contains_key("server_connection_limit"));
                 let limit = database_drivers::session_manager::server_connection_limit;
-                assert_eq!(limit(&modal.build_profile(cx)), Some(1));
-                modal.set_single_session(false);
-                assert_eq!(limit(&modal.build_profile(cx)), Some(2));
-                modal.set_single_session(true);
+                assert_eq!(limit(&legacy), Some(1));
                 modal.cycle_idle(1);
                 assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "300");
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::Require);
@@ -292,8 +289,8 @@ pub fn measure_session() {
                 let changed = modal.build_profile(cx);
                 assert!(changed.uri.is_none() && changed.password.is_empty());
                 assert!(changed.options.is_empty() && changed.file_path.is_none());
-                assert!(modal.has_idle_control());
-                assert!(!modal.single_session());
+                assert!(modal.has_idle_control(cx));
+                assert_eq!(limit(&changed), Some(1));
                 assert_eq!(modal.idle_seconds(), 120);
                 modal.cycle_idle(-1);
                 assert_eq!(modal.build_profile(cx).options["browser_idle_secs"], "30");
@@ -320,10 +317,10 @@ pub fn measure_session() {
                 if matches!(key, "right" | "left") {
                     this.update_in(cx, |ws, window, cx| {
                         let modal = ws.connection_modal.as_ref().unwrap();
-                        assert!(modal.limit_focus.is_focused(window));
-                        assert_eq!(modal.single_session(), key == "right");
+                        assert!(modal.resource_focus.is_focused(window));
+                        assert_eq!(modal.idle_seconds(), if key == "right" { 120 } else { 300 });
                         let limit = database_drivers::session_manager::server_connection_limit;
-                        assert_eq!(limit(&modal.build_profile(cx)), Some(if key == "right" { 1 } else { 2 }));
+                        assert_eq!(limit(&modal.build_profile(cx)), Some(1));
                     }).unwrap();
                 }
                 cx.update(|window, cx| {

@@ -188,6 +188,8 @@ pub(crate) struct PersistedConsoleTab {
     pub(crate) table_context: Option<(Uuid, Option<String>, String)>,
     #[serde(default)]
     pub(crate) active_table_where: Option<String>,
+    #[serde(default)]
+    pub(crate) view: crate::data_grid::TableView,
     pub(crate) engine: EngineKind,
     #[serde(default)]
     pub(crate) file_path: Option<PathBuf>,
@@ -844,6 +846,7 @@ mod tests {
             database_name: None,
             table_context: None,
             active_table_where: None,
+            view: Default::default(),
             engine: EngineKind::Sqlite,
             file_path: None,
             saved_query_id: None,
@@ -974,6 +977,7 @@ mod tests {
             database_name: Some("app".to_string()),
             table_context: Some((cid, Some("app".to_string()), "users".to_string())),
             active_table_where: Some("status = 'active'".to_string()),
+            view: Default::default(),
             engine: EngineKind::MySql,
             file_path: None,
             saved_query_id: None,

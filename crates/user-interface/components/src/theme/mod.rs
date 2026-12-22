@@ -109,6 +109,15 @@ impl DerefMut for Theme {
 impl Global for Theme {}
 
 impl Theme {
+    /// Panels with custom padding reserve this much room on their first row
+    /// only. Rows below the grip can use the entire panel width.
+    pub fn panel_grip_inset(&self) -> Pixels {
+        match self.single_tab_header_mode.as_ref() {
+            "slim" | "edge-grip" => px(19.),
+            _ => px(0.),
+        }
+    }
+
     /// Returns the global theme reference
     #[inline(always)]
     pub fn global(cx: &App) -> &Theme {

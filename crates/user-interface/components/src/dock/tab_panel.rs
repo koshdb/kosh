@@ -13,7 +13,7 @@ use crate::{
     button::{Button, ButtonVariants as _},
     dock::PanelInfo,
     h_flex,
-    menu::PopupMenu,
+    menu::{PopupMenu, PopupMenuItem},
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -143,6 +143,8 @@ pub struct TabPanel {
     in_tiles: bool,
     /// True when the pointer is hovering the slim top drag bezel in single-tab edge-grip mode.
     single_header_hovered: bool,
+    panel_menu: Option<Entity<PopupMenu>>,
+    menu_subscription: Option<gpui::Subscription>,
 }
 
 impl Panel for TabPanel {
@@ -244,6 +246,8 @@ impl TabPanel {
             closable: true,
             in_tiles: false,
             single_header_hovered: false,
+            panel_menu: None,
+            menu_subscription: None,
         }
     }
 
@@ -794,6 +798,108 @@ impl TabPanel {
             .map(|d| d.read(cx).is_tab_panel_focused(cx.entity().entity_id()))
             .unwrap_or(false);
         dock_focused || self.focus_handle(cx).contains_focused(window, cx)
+    }
+
+    fn open_panel_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.active_panel(cx) else { return };
+        if self.panel_menu.take().is_some() {
+            self.menu_subscription = None;
+            self.focus_active_panel(window, cx);
+            cx.notify();
+            return;
+        }
+        let title = active.tab_name(cx).unwrap_or_else(|| active.panel_name(cx).into());
+        let name = SharedString::from(active.panel_name(cx));
+        let dock = self.dock_area.clone();
+        let zoomed = self.zoomed;
+        let zoomable = self.zoomable(cx).is_some();
+        let closable = self.closable(cx);
+        let can_hide = !zoomed && (self.panels.len() > 1 || dock.upgrade().is_some_and(|d|
+            d.read(cx).has_other_panels(cx.entity().entity_id(), cx)));
+        let target = cx.weak_entity();
+        let items: Vec<_> = self.panels.iter().enumerate()
+            .filter(|(_, panel)| panel.visible(cx))
+            .map(|(ix, panel)| (ix, panel.tab_name(cx).unwrap_or_else(|| panel.panel_name(cx).into())))
+            .collect();
+        let current = self.active_ix;
+        let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let mut menu = menu.min_w(px(198.)).scrollable(true).max_h(px(440.));
+            if items.len() == 1 {
+                menu = menu.label(title);
+            }
+            if items.len() > 1 {
+                for (ix, text) in items {
+                    let panel = target.clone();
+                    menu = menu.item(PopupMenuItem::new(text).checked(current == ix)
+                        .on_click(move |_, window, cx| {
+                            let _ = panel.update(cx, |view, cx| {
+                                view.select_tab_ix(ix, window, cx);
+                                view.focus_active_panel(window, cx);
+                            });
+                        }));
+                }
+                menu = menu.separator();
+            }
+            if zoomable {
+                let panel = target.clone();
+                menu = menu.item(PopupMenuItem::new(if zoomed { "Restore size" } else { "Maximize" })
+                    .on_click(move |_, w, cx| {
+                        let _ = panel.update(cx, |v, cx| v.on_action_toggle_zoom(&ToggleZoom, w, cx));
+                    }));
+            }
+            if can_hide {
+                menu = menu.item(PopupMenuItem::new("Minimize to shelf").on_click(move |_, _, cx| {
+                    let _ = dock.update(cx, |_, cx| cx.emit(DockEvent::MinimizePanel(name.clone())));
+                }));
+            }
+            if closable {
+                menu = menu.item(PopupMenuItem::new("Close").on_click(move |_, w, cx| {
+                    let _ = target.update(cx, |v, cx| v.on_action_close_panel(&ClosePanel, w, cx));
+                }));
+            }
+            active.dropdown_menu(menu, window, cx)
+        });
+        popup.focus_handle(cx).focus(window);
+        self.menu_subscription = Some(cx.subscribe_in(&popup, window, |this, menu, _: &DismissEvent, window, cx| {
+            if menu.focus_handle(cx).contains_focused(window, cx) {
+                this.focus_active_panel(window, cx);
+            }
+            this.panel_menu = None;
+            this.menu_subscription = None;
+            cx.notify();
+        }));
+        self.panel_menu = Some(popup);
+        cx.notify();
+    }
+
+    fn render_panel_grip(&self, state: &TabState, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(panel) = state.active_panel.clone() else { return div().into_any_element() };
+        let title = panel.tab_name(cx).unwrap_or_else(|| panel.panel_name(cx).into());
+        let hint = if state.draggable { "Drag to move" } else { "Panel actions" };
+        let label = format!("{title} · {hint} · Shift+F10");
+        let color = cx.theme().tab_foreground;
+        let hover = cx.theme().primary.opacity(0.18);
+        let owner = cx.entity();
+        let dot = || div().size(px(2.5)).rounded_full().bg(color);
+        let dots = || h_flex().gap(px(2.5)).child(dot()).child(dot());
+        v_flex()
+            .id("panel-grip")
+            .absolute().top(px(1.)).left(px(1.))
+            .w(px(17.)).h(px(24.)).items_center().justify_center().gap(px(2.5))
+            .rounded(cx.theme().radius_xs())
+            .occlude()
+            .hover(move |s| s.bg(hover))
+            .cursor_pointer()
+            .child(dots()).child(dots()).child(dots())
+            .tooltip(move |window, cx| crate::tooltip::Tooltip::new(label.clone()).build(window, cx))
+            .on_click(cx.listener(|view, _, w, cx| view.open_panel_menu(w, cx)))
+            .when(state.draggable, |grip| {
+                grip.cursor_grab().on_drag(DragPanel::new(panel, owner), |drag, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| drag.clone())
+                })
+            })
+            .into_any_element()
     }
 
     fn render_title_bar(
@@ -1796,6 +1902,8 @@ impl Render for TabPanel {
             active_panel,
         };
 
+        let grip = !self.collapsed && state.active_panel.is_some()
+            && cx.theme().panel_grip_inset() > px(0.);
         let panel_gap = cx.theme().panel_gap;
         let panel_radius = cx.theme().panel_radius;
         let border_col = cx.theme().border;
@@ -1870,8 +1978,25 @@ impl Render for TabPanel {
                 .absolute()
                 .size_full()
             })
-            .child(self.render_title_bar(&state, window, cx))
+            .when(!grip, |root| root.child(self.render_title_bar(&state, window, cx)))
+            .when(grip, |root| {
+                root.when(self.inner_padding(cx), |r| r.pl(cx.theme().panel_grip_inset()))
+                    .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                            view.open_panel_menu(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
             .child(self.render_active_panel(&state, window, cx))
+            .when(grip, |root| root.child(self.render_panel_grip(&state, cx)))
+            .when_some(self.panel_menu.clone(), |root, menu| {
+                let origin = self.last_bounds.map(|b| b.origin).unwrap_or_default();
+                root.child(gpui::deferred(gpui::anchored()
+                    .position(origin + gpui::point(px(18.), px(4.)))
+                    .snap_to_window_with_margin(px(6.))
+                    .child(div().occlude().child(menu))).with_priority(2))
+            })
             .when(state.droppable && !self.collapsed, |this| {
                 this.child(self.render_panel_drop_overlays(drop_group, cx))
             })

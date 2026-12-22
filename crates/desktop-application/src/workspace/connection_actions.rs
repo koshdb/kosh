@@ -159,8 +159,8 @@ impl KoshWorkspace {
                                         this.status_notice = "Connected. Tab changed, so the query was cancelled.".into();
                                     }
                                 }
-                                super::PendingOperation::Filter(tab, clause) => {
-                                    this.apply_table_where_filter(tab, clause, window, cx);
+                                super::PendingOperation::Filter(tab, clause, view) => {
+                                    this.apply_table_request(tab, clause, view, window, cx);
                                 }
                                 super::PendingOperation::Table(schema, name) => {
                                     if let Some(table) = arc_cat.find_table(schema.as_deref(), &name) {
@@ -321,6 +321,38 @@ impl KoshWorkspace {
     }
 
     pub(super) fn end_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_session(id, false, window, cx);
+    }
+
+    pub(super) fn reconnect_session(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // An edited grid belongs to its exact session. A new connection must never
+        // silently inherit those edits or start a query that was waiting to run.
+        let busy = self.connecting_ids.contains_key(&id) || self.pending_operations.contains_key(&id)
+            || self.tabs.iter().any(|tab| {
+                let matches = tab.connection_id == Some(id)
+                    || tab.origin.as_ref().is_some_and(|origin| origin.profile == id)
+                    || tab.table_context.as_ref().is_some_and(|t| t.0 == id);
+                matches && (self.loading_tabs.contains(&tab.id) || self.paging_tabs.contains(&tab.id)
+                    || tab.grid.as_ref().is_some_and(|g| {
+                        let grid = g.read(cx);
+                        grid.applying_changes() || grid.staged_change_count() > 0
+                    }))
+            });
+        if busy || !self.manager.is_connected(id) {
+            let message = if busy {
+                "Finish active work and resolve pending grid edits before reconnecting."
+            } else {
+                "This session has already closed. Connect again from Sessions."
+            };
+            self.status_notice = message.into();
+            push_simple_toast("session-busy", ToastLevel::Warning, "Reconnect", message, window, cx);
+            cx.notify();
+            return;
+        }
+        self.finish_session(id, true, window, cx);
+    }
+
+    fn finish_session(&mut self, id: Uuid, reconnect: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.closing_ids.insert(id) {
             return;
         }
@@ -328,12 +360,18 @@ impl KoshWorkspace {
             .map_or_else(|| "session".to_string(), |p| p.name.clone());
         let task = self.disconnect_profile(id);
         self.expanded_nodes.remove(&format!("conn:{id}"));
-        let notice = format!("Disconnecting {name}…");
+        let notice = if reconnect { format!("Reconnecting {name}…") } else { format!("Disconnecting {name}…") };
         self.status_notice = notice.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.closing_ids.remove(&id);
+                if reconnect && result.is_ok() && this.profiles.iter().any(|p| p.id == id) {
+                    this.connect_profile(id, false, window, cx);
+                    this.refresh_sessions(window, cx);
+                    cx.notify();
+                    return;
+                }
                 this.refresh_sessions(window, cx);
                 this.sample_memory();
                 let (level, message) = match result {
@@ -351,7 +389,7 @@ impl KoshWorkspace {
         }).detach();
     }
 
-    fn persist_profiles(&mut self, profiles: Vec<database_domain::ConnectionProfile>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn persist_profiles(&mut self, profiles: Vec<database_domain::ConnectionProfile>, cx: &mut Context<Self>) -> bool {
         let result = if self.profile_load_failed {
             Err(PROFILE_LOAD_ERROR.to_string())
         } else {
