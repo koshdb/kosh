@@ -78,8 +78,7 @@ impl Popover {
         T: Selectable + IntoElement + 'static,
     {
         self.trigger = Some(Box::new(|is_open, _, _| {
-            let selected = trigger.is_selected();
-            trigger.selected(selected || is_open).into_any_element()
+            if is_open { trigger.popover_open() } else { trigger }.into_any_element()
         }));
         self
     }

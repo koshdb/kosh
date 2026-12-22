@@ -379,6 +379,11 @@ pub trait Selectable: Sized {
     /// Returns true if the element is selected.
     fn is_selected(&self) -> bool;
 
+    /// Mark an open popover trigger without changing its normal selection.
+    fn popover_open(self) -> Self {
+        self.selected(true)
+    }
+
     /// Set is the element mouse right clicked, default do nothing.
     fn secondary_selected(self, _: bool) -> Self {
         self

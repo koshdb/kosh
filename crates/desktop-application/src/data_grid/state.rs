@@ -111,6 +111,7 @@ pub enum DataGridEvent {
         values: Vec<Value>,
     },
     RefreshRequested,
+    OpenTableSql,
     PageRequested(i32),
     TableRequested(super::TableView),
     TableMode(bool),

@@ -1523,9 +1523,13 @@ impl KoshWorkspace {
             return;
         }
         self.tabs[ix].minimized = false;
-        self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
         self.activate_console_tab(ix, true, window, cx);
-        cx.notify();
+        let target = if self.browsing() {
+            WorkspaceSection::DataGrid
+        } else {
+            WorkspaceSection::QueryEditor
+        };
+        self.restore_dock_panel(target, window, cx);
     }
 
     pub fn reveal_section(&mut self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {

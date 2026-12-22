@@ -18,21 +18,41 @@ printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.jso
 cat > "$XDG_CONFIG_HOME/kosh/connections.json" <<'JSON'
 [{"id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","name":"Inventory","engine":{"kind":"MySql"},"host":"127.0.0.1","port":3306,"database":"inventory","username":"reader","tls_mode":"Prefer","read_only":true,"environment":"Local","max_rows_per_page":150,"query_timeout_secs":20,"options":{}}]
 JSON
+if [[ ${2:-} == restored ]]; then
+    # A restored table renders inside its dock before the first interaction.
+    # The SQL document is a sibling in the same workspace, not a dock tab.
+    cat > "$XDG_CONFIG_HOME/kosh/console_tabs.json" <<'JSON'
+{"active_idx":0,"tabs":[
+  {"id":"061107cf-a17a-4f88-9e44-d89bf83859c4","title":"Orders","engine":{"kind":"MySql"},
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","database_name":"inventory",
+   "table_context":["78fd9b4b-3406-4e8c-a5a2-520246670bb7","inventory","orders"],
+   "view":{"browser":true,"pages":true,"size":100}},
+  {"id":"e00bd699-1389-4090-90ac-222205a9c6d2","title":"Query","engine":{"kind":"MySql"},
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","sql":"SELECT 1","saved_snapshot":"SELECT 1"}
+]}
+JSON
+fi
 start_window "$HOME/launch.log" "$1"
 trap 'stop_window; tail -c 8192 "$HOME/launch.log"; rm -rf "$HOME"' EXIT
 # Capture only the isolated fixture in CI. Compare each result to the preceding
 # state so a live window with an unresponsive keyboard cannot pass.
 exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
+    local frames=(layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved)
+    if [[ ${2:-} == restored ]]; then
+        frames=(table panel-menu dismissed sql)
+    fi
     mkdir -p "$output"
     xdotool windowfocus --sync "$window"
     xdotool windowsize --sync "$window" 720 480
     xdotool mousemove 1000 720
     sleep 1
-    for name in layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved; do
+    for name in "${frames[@]}"; do
         case "$name" in
-            layout) key="" ;;
-            workspace|closed) key=Escape ;;
+            layout|table) key="" ;;
+            workspace|closed|dismissed) key=Escape ;;
+            panel-menu) key=shift+F10 ;;
+            sql) key=ctrl+Tab ;;
             drivers) key=ctrl+alt+m ;;
             extensions) key=e ;;
             themes) key=t ;;
@@ -77,8 +97,17 @@ exercise_keyboard() {
         fi
         previous="$output/$name.png"
     done
-    grep -Eq '"browser_idle_secs"[[:space:]]*:[[:space:]]*"30"' "$XDG_CONFIG_HOME/kosh/connections.json"
-    grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
+    if [[ ${2:-} == restored ]]; then
+        # Allow for the debounced session save. A change of dock alone cannot pass.
+        for _ in {1..30}; do
+            grep -Eq '"active_idx"[[:space:]]*:[[:space:]]*1' "$XDG_CONFIG_HOME/kosh/console_tabs.json" && break
+            sleep 0.1
+        done
+        grep -Eq '"active_idx"[[:space:]]*:[[:space:]]*1' "$XDG_CONFIG_HOME/kosh/console_tabs.json"
+    else
+        grep -Eq '"browser_idle_secs"[[:space:]]*:[[:space:]]*"30"' "$XDG_CONFIG_HOME/kosh/connections.json"
+        grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
+    fi
     test ! -e "$XDG_CONFIG_HOME/kosh/history.json" || ! grep -q 'Inventory' "$XDG_CONFIG_HOME/kosh/history.json"
 }
 
@@ -102,7 +131,7 @@ for _ in {1..30}; do
             if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
                 mkdir -p "$KOSH_UI_CAPTURE_DIR"
                 cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/startup.png"
-                exercise_keyboard "$KOSH_UI_CAPTURE_DIR"
+                exercise_keyboard "$KOSH_UI_CAPTURE_DIR" "${2:-}"
             fi
             if [[ "${KOSH_RENDERER:-auto}" == auto ]]; then
                 # XKillClient severs just this fixture's server connection.

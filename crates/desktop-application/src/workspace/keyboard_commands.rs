@@ -26,6 +26,24 @@ use super::state::*;
 
 use super::{KoshWorkspace,Page};
 
+fn adjacent_tab(current: usize, count: usize, reverse: bool, visible: impl Fn(usize) -> bool) -> Option<usize> {
+    (1..count)
+        .map(|step| (current + if reverse { count - step } else { step }) % count)
+        .find(|&ix| visible(ix))
+}
+
+#[test]
+fn cycle_only_visible_documents() {
+    let visible = |index| index != 1;
+    assert_eq!(adjacent_tab(0, 3, false, visible), Some(2));
+    assert_eq!(adjacent_tab(0, 3, true, visible), Some(2));
+    assert_eq!(adjacent_tab(2, 3, false, visible), Some(0));
+    assert_eq!(adjacent_tab(2, 3, true, visible), Some(0));
+    assert_eq!(adjacent_tab(0, 2, false, visible), None);
+    assert_eq!(adjacent_tab(0, 1, false, visible), None);
+    assert_eq!(adjacent_tab(0, 0, false, visible), None);
+}
+
 // Score each candidate as it arrives. Large catalogs never retain a full copy
 // of all formatted table, routine and profile labels during a keystroke.
 struct SearchResults<'a> {
@@ -80,7 +98,7 @@ impl KoshWorkspace {
     }
 
     pub(super) fn is_focus_handle_mounted_and_active(&self, fh: &FocusHandle, cx: &App) -> bool {
-        if *fh == self.focus_handle || *fh == self.market_input.focus_handle(cx) || *fh == self.project_input.focus_handle(cx) {
+        if *fh == self.focus_handle {
             return true;
         }
         let dock = self.dock_area.read(cx);
@@ -108,8 +126,8 @@ impl KoshWorkspace {
                 return true;
             }
         }
-        if *fh == self.explorer_filter.read(cx).focus_handle(cx)
-            && dock.is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx)
+        if dock.is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx)
+            && self.section_focus_handle(WorkspaceSection::Explorer, cx).as_ref() == Some(fh)
         {
             return true;
         }
@@ -796,13 +814,6 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.browsing()
-            && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
-            && let Some(grid) = &self.tabs[self.active_tab_idx].grid
-        {
-            grid.update(cx, |g, cx| g.focus_where(window, cx));
-            return;
-        }
         if self.tool_input.read(cx).focus_handle(cx).is_focused(window) {
             self.tool_input.update(cx, |ed, cx| ed.open_search(window, cx));
             return;
@@ -829,7 +840,7 @@ impl KoshWorkspace {
             if let Some(grid_ent) = &tab.grid
                 && grid_ent.read(cx).focus_handle(cx).contains_focused(window, cx)
             {
-                grid_ent.update(cx, |g, cx| g.focus_filter(window, cx));
+                grid_ent.update(cx, |g, cx| g.focus_find(window, cx));
                 return;
             }
         }
@@ -841,7 +852,9 @@ impl KoshWorkspace {
             .unwrap_or(WorkspaceSection::QueryEditor);
         match section {
             WorkspaceSection::Explorer => {
-                self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
+                if let Some(input) = self.section_focus_handle(WorkspaceSection::Explorer, cx) {
+                    input.focus(window);
+                }
             }
             WorkspaceSection::QueryEditor => {
                 self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
@@ -856,7 +869,7 @@ impl KoshWorkspace {
                 if let Some(tab) = self.tabs.get(self.active_tab_idx)
                     && let Some(grid_ent) = &tab.grid
                 {
-                    grid_ent.update(cx, |g, cx| g.focus_filter(window, cx));
+                    grid_ent.update(cx, |g, cx| g.focus_find(window, cx));
                 }
             }
             WorkspaceSection::Plan => {
@@ -1351,8 +1364,7 @@ impl KoshWorkspace {
             return;
         }
         if shortcut_matches(cx, "focus_explorer", &ev.keystroke) {
-            self.reveal_section(WorkspaceSection::Explorer, window, cx);
-            self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
+            self.show_sidebar(super::navigation::Sidebar::Explorer, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1397,22 +1409,20 @@ impl KoshWorkspace {
             let reverse = (ctrl_tab && mods.shift)
                 || (opt_tab && key == "left")
                 || shortcut_matches(cx, "prev_tab", &ev.keystroke);
-            let handled_dock_tabs = self
-                .dock_area
-                .update(cx, |d, cx| d.switch_tab_in_focused_panel(reverse, window, cx))
-                .map(|n| n > 1)
-                .unwrap_or(false);
-            if !handled_dock_tabs && self.tabs.len() > 1 {
-                let next_ix = if reverse {
-                    if self.active_tab_idx == 0 {
-                        self.tabs.len() - 1
-                    } else {
-                        self.active_tab_idx - 1
-                    }
-                } else {
-                    (self.active_tab_idx + 1) % self.tabs.len()
-                };
-                self.activate_console_tab(next_ix, true, window, cx);
+            // The document bar is the visible tab list inside SQL and Table.
+            // Cycling their hidden dock siblings would leave the previous SQL active.
+            let focused = self.dock_area.read(cx).active_panel_name(window, cx);
+            let documents = matches!(
+                focused.as_deref().and_then(WorkspaceSection::from_panel_id_name),
+                Some(WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid)
+            );
+            let dock_switched = !documents && self.dock_area
+                .update(cx, |dock, cx| dock.switch_tab_in_focused_panel(reverse, window, cx))
+                .is_some_and(|count| count > 1);
+            if !dock_switched
+                && let Some(ix) = adjacent_tab(self.active_tab_idx, self.tabs.len(), reverse, |i| !self.tabs[i].minimized)
+            {
+                self.restore_or_focus_console_tab(ix, window, cx);
             }
             cx.stop_propagation();
             return;

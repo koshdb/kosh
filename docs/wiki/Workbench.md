@@ -1,4 +1,4 @@
-# Workbench 0.6.2
+# Workbench
 
 [Download Kosh](https://kosh.cc.cd/download) · [Driver catalog](https://kosh.cc.cd/drivers/) · [Extensions and themes](https://kosh.cc.cd/extensions/)
 
@@ -6,7 +6,9 @@
 
 The Table workspace opens tables in the results dock. Use the left bar to switch between Explorer, Projects and Extensions. Select the active icon again to collapse its sidebar. Drag the divider to resize the sidebar. SQL, History, Inspector, DDL, SQL Diff, Plan, Tools and Settings stay docked. Hover the six dots at the upper left of a panel to see its name. Click the grip or press **Shift+F10** to select a panel, maximize it or minimize it to the shelf. Drag the grip toward an edge to split the workspace or to the middle of a panel to group them. To keep the traditional tab bars, select **Compact tabs** or **Full Header** in **Settings → Panel controls**.
 
-Choose **SQL** on a table tab to open the editor and the full grid toolbar. Choose **Table** in the editor to switch back. Switching views shares the same result and session. To keep the editor and grid visible together, choose a split layout in Settings. **Open Tables in Table View** controls new table tabs. **Show Activity Bar** is independent of the panel shelf. Existing dock layouts and per-tab choices are restored on launch.
+With **Corner grip**, a single document has no tab row. Open another document to see the tab strip. Use **Ctrl+Tab** and **Ctrl+Shift+Tab** in the editor or grid to cycle through visible documents. In a split view the editor and table share one strip.
+
+Select the table name next to **WHERE**, the **SQL** icon in the left bar, or **… → Open SQL editor** for the editor and full grid toolbar. Choose **Table** in the editor to switch back. **… → Refresh current page** reruns the applied filter at the same offset. Switching views shares the same result and session. To keep the editor and grid visible together, choose a split layout in Settings. **Open Tables in Table View** controls new table tabs. **Show Activity Bar** is independent of the panel shelf. Existing dock layouts and per-tab choices are restored on launch.
 
 Type a condition such as `id > 900000` in **WHERE** and press Enter. Click a column header to cycle between ascending, descending and unsorted results. Click the displayed row range and enter a row number to jump within filtered results. The first result is row 1. Use **…** for page size, recent filters, scrolling or the full grid toolbar. Large offsets can take time on the server. Use an indexed filter to narrow the range first.
 

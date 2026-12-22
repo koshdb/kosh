@@ -387,6 +387,12 @@ impl Selectable for Button {
     fn is_selected(&self) -> bool {
         self.selected
     }
+
+    fn popover_open(mut self) -> Self {
+        // A hint on the trigger would cover the first menu item.
+        self.tooltip = None;
+        self.selected(true)
+    }
 }
 
 impl Sizable for Button {

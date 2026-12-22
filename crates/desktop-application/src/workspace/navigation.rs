@@ -228,14 +228,8 @@ impl KoshWorkspace {
             .p_2()
             .gap_1()
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .pl(cx.theme().panel_grip_inset())
-                    .child("Projects"),
-            )
-            .child(
                 h_flex()
+                    .pl(cx.theme().panel_grip_inset())
                     .gap_1()
                     .child(
                         div()
@@ -337,13 +331,13 @@ impl KoshWorkspace {
             .p_2()
             .child(
                 h_flex()
-                    .justify_between()
+                    .pl(cx.theme().panel_grip_inset())
+                    .gap_1()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .pl(cx.theme().panel_grip_inset())
-                            .child("Extensions"),
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.market_input).cleanable(true)),
                     )
                     .child(
                         Button::new("all-packages")
@@ -355,8 +349,7 @@ impl KoshWorkspace {
                                 this.open_sheet(Page::Extensions, w, cx)
                             })),
                     ),
-            )
-            .child(Input::new(&self.market_input).cleanable(true));
+            );
         for (group, (label, filter)) in [
             ("Installed", MarketFilter::Installed),
             ("Available", MarketFilter::Available),
@@ -421,6 +414,16 @@ impl KoshWorkspace {
         }
     }
 
+    pub(super) fn show_document_tabs(&self, cx: &App) -> bool {
+        cx.theme().panel_grip_inset() == px(0.)
+            || self
+                .tabs
+                .iter()
+                .filter(|tab| !tab.minimized)
+                .nth(1)
+                .is_some()
+    }
+
     pub(super) fn table_panel(
         &self,
         window: &mut Window,
@@ -433,9 +436,14 @@ impl KoshWorkspace {
         let theme = &self.theme;
         // A split editor already carries this exact tab list.
         let editor_visible = self
-            .dock_area
-            .read(cx)
-            .is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx);
+            .dock_panels
+            .get(WorkspaceSection::QueryEditor.panel_id_name())
+            .is_some_and(|editor| {
+                self.dock_area
+                    .read(cx)
+                    .is_panel_selected(editor.panel_id(cx), cx)
+            });
+        let show_tabs = !editor_visible && self.show_document_tabs(cx);
         let mut tabs = h_flex()
             .id("table-tabs")
             .flex_1()
@@ -446,7 +454,7 @@ impl KoshWorkspace {
             .tabs
             .iter()
             .enumerate()
-            .filter(|(_, t)| !editor_visible && !t.minimized)
+            .filter(|(_, t)| show_tabs && !t.minimized)
         {
             let active = index == self.active_tab_idx;
             tabs = tabs.child(
@@ -461,7 +469,7 @@ impl KoshWorkspace {
                     .label(t.title.clone())
                     .when(active, |b| b.primary())
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.activate_console_tab(index, true, w, cx)
+                        this.restore_or_focus_console_tab(index, w, cx)
                     })),
             );
         }
@@ -470,7 +478,7 @@ impl KoshWorkspace {
             .min_w_0()
             .overflow_hidden()
             .bg(theme.bg_surface)
-            .when(!editor_visible, |panel| {
+            .when(show_tabs, |panel| {
                 panel.child(
                     h_flex()
                         .w_full()
@@ -480,16 +488,6 @@ impl KoshWorkspace {
                         .py_1()
                         .bg(theme.bg_header)
                         .child(tabs)
-                        .child(
-                            Button::new("browser-run")
-                                .compact()
-                                .ghost()
-                                .icon(IconName::Play)
-                                .tooltip("Refresh with current filter")
-                                .on_click(
-                                    cx.listener(|this, _, w, cx| this.refresh_table_view(w, cx)),
-                                ),
-                        )
                         .child(
                             Button::new("browser-history")
                                 .compact()
@@ -524,9 +522,9 @@ impl KoshWorkspace {
                         .gap_2()
                         .child(
                             div().text_sm().child(
-                                tab.last_error
-                                    .clone()
-                                    .unwrap_or_else(|| "Table view restored".into()),
+                                tab.last_error.clone().unwrap_or_else(|| {
+                                    format!("{} · Table view restored", tab.title)
+                                }),
                             ),
                         )
                         .when_some(tab.active_table_where.clone(), |el, s| {

@@ -476,6 +476,16 @@ impl DataGridView {
         cx.notify();
     }
 
+    pub fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = &self.selection_document {
+            doc.update(cx, |ed, cx| ed.open_search(window, cx));
+        } else if self.table_view.as_ref().is_some_and(|v| v.browser) {
+            self.focus_where(window, cx);
+        } else {
+            self.focus_filter(window, cx);
+        }
+    }
+
     pub fn focus_where(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.show_where_bar {
             self.show_where_bar = true;
@@ -4953,6 +4963,7 @@ impl Render for DataGridView {
             // 1. Active Connection / Table Context + Schema-Aware WHERE Filter Strip
             .when(col_count > 0 || self.context_label.is_some() || has_where_source, |root| {
                 let ge_where_bounds = cx.entity().clone();
+                let browsing = self.table_view.as_ref().is_some_and(|v| v.browser);
                 let mut ctx_tooltip = format!("{context_text}\n{} visible / {} loaded row(s) · {} col(s)", vis_row_count, total_raw_rows, col_count);
                 if let Some((sc, asc)) = self.sort_col
                     && let Some(meta) = self.result.columns.get(sc)
@@ -4996,7 +5007,14 @@ impl Render for DataGridView {
                                 .ghost()
                                 .compact()
                                 .with_size(btn_sz)
-                                .tooltip(ctx_tooltip)
+                                .tooltip(if browsing {
+                                    format!("Open SQL editor · {ctx_tooltip}")
+                                } else {
+                                    ctx_tooltip
+                                })
+                                .when(browsing, |button| button.on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(DataGridEvent::OpenTableSql);
+                                })))
                                 .child(
                                     h_flex()
                                         .gap_1()
@@ -5004,7 +5022,7 @@ impl Render for DataGridView {
                                         .max_w(px(280.0))
                                         .min_w_0()
                                         .child(
-                                            Icon::new(IconName::Database)
+                                            Icon::new(if browsing { IconName::SquareTerminal } else { IconName::Database })
                                                 .size(px(12.0))
                                                 .text_color(theme.accent),
                                         )

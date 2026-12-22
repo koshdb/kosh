@@ -801,6 +801,15 @@ impl DockArea {
         })
     }
 
+    /// Compare identities without reading sibling panel entities. A panel
+    /// may ask this during its own render, while its entity is borrowed.
+    pub fn is_panel_selected(&self, id: EntityId, cx: &App) -> bool {
+        self.all_tab_panels(cx).into_iter().any(|tab| {
+            let tab = tab.read(cx);
+            tab.panels.get(tab.active_ix).is_some_and(|panel| panel.panel_id(cx) == id)
+        })
+    }
+
     /// Remove the panel named `name` from whichever dock container owns it, returning its previous placement.
     pub fn remove_panel_by_name(
         &mut self,

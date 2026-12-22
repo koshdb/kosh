@@ -7,6 +7,8 @@ KOSH_UI_CAPTURE_DIR="$output/auto" \
     xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "$1"
 KOSH_RENDERER=vulkan KOSH_UI_CAPTURE_DIR="$output/vulkan" \
     xvfb-run -a -s "-screen 0 1280x800x24" bash scripts/test_linux_window.sh "$1"
+KOSH_UI_CAPTURE_DIR="$output/restored" \
+    xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash scripts/test_linux_window.sh "$1" restored
 
 # The footer includes live RAM readings. Compare the rest of each compact frame.
 for name in layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved; do

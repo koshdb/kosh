@@ -823,7 +823,9 @@ impl TabPanel {
             .collect();
         let current = self.active_ix;
         let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
-            let mut menu = menu.min_w(px(198.)).scrollable(true).max_h(px(440.));
+            let available = (window.viewport_size().height - px(20.)).min(px(440.));
+            let scroll = window.rem_size() * (items.len() + 4) as f32 * 2.25 > available;
+            let mut menu = menu.min_w(px(198.)).scrollable(scroll).max_h(available);
             if items.len() == 1 {
                 menu = menu.label(title);
             }
@@ -891,7 +893,9 @@ impl TabPanel {
             .hover(move |s| s.bg(hover))
             .cursor_pointer()
             .child(dots()).child(dots()).child(dots())
-            .tooltip(move |window, cx| crate::tooltip::Tooltip::new(label.clone()).build(window, cx))
+            .when(self.panel_menu.is_none(), |grip| {
+                grip.tooltip(move |window, cx| crate::tooltip::Tooltip::new(label.clone()).build(window, cx))
+            })
             .on_click(cx.listener(|view, _, w, cx| view.open_panel_menu(w, cx)))
             .when(state.draggable, |grip| {
                 grip.cursor_grab().on_drag(DragPanel::new(panel, owner), |drag, _, _, cx| {

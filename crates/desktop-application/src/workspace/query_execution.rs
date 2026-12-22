@@ -283,6 +283,11 @@ impl KoshWorkspace {
                         cx,
                     );
                 }
+                DataGridEvent::OpenTableSql => {
+                    if this.tabs.get(this.active_tab_idx).is_some_and(|tab| tab.id == tab_id) {
+                        this.show_table(false, window, cx);
+                    }
+                }
                 DataGridEvent::RefreshRequested => {
                     if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
                         && tab.table_context.is_some()

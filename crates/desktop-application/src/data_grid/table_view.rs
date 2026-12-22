@@ -196,11 +196,33 @@ impl DataGridView {
                     .with_size(btn)
                     .icon(IconName::Ellipsis)
                     .tooltip("Page size, loading, history and grid tools")
-                    .dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
+                    .dropdown_menu_with_anchor(Corner::TopRight, move |menu, window, _| {
                         let first = grid.clone();
+                        let refresh = grid.clone();
+                        let editor = grid.clone();
                         let mode = grid.clone();
                         let tools = grid.clone();
                         let mut menu = menu
+                            .scrollable(true)
+                            .max_h((window.viewport_size().height - px(20.)).min(px(420.)))
+                            .when(options.browser, |menu| {
+                                menu.item(PopupMenuItem::new("Open SQL editor").on_click(
+                                    move |_, _, cx| {
+                                        editor.update(cx, |_, cx| {
+                                            cx.emit(DataGridEvent::OpenTableSql)
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Refresh current page")
+                                        .disabled(locked)
+                                        .on_click(move |_, _, cx| {
+                                            refresh.update(cx, |_, cx| {
+                                                cx.emit(DataGridEvent::RefreshRequested)
+                                            });
+                                        }),
+                                )
+                            })
                             .item(PopupMenuItem::new("Grid tools").checked(extended).on_click(
                                 move |_, _, cx| {
                                     tools.update(cx, |g, cx| {
