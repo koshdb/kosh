@@ -12,7 +12,7 @@ Kosh is an open-source desktop database client for macOS, Windows and Linux. Bro
 
 The standard installer includes one driver for MySQL and MariaDB. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
 
-Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. Set the connection limit to one or two profiles per server. [See how limits work](docs/wiki/Workbench.md#control-server-load).
+Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. MySQL and MariaDB default to one profile per server in each running copy of Kosh. Choose two in the connection settings if you need a separate session. [See how limits work](docs/wiki/Workbench.md#control-server-load).
 
 [Release notes](https://github.com/koshdb/kosh/releases/tag/v0.6.1) · [Checksums](https://github.com/koshdb/kosh/releases/download/v0.6.1/SHA256SUMS.txt) · [Documentation](docs/wiki/Home.md) · [Discussions](https://github.com/koshdb/kosh/discussions) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 

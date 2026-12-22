@@ -48,7 +48,7 @@ exercise_keyboard() {
                 # Password, Environment and TLS to the read-only switch.
                 xdotool key --clearmodifiers --delay 160 Tab Tab Tab Tab Tab Tab Tab Tab
                 # Toggle once in this offline fixture and check the saved value.
-                xdotool key --clearmodifiers --delay 160 space Tab
+                xdotool key --clearmodifiers --delay 160 space Tab Right
                 key=Left
                 ;;
             saved) key=shift+Return ;;

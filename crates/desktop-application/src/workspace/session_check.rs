@@ -314,14 +314,16 @@ pub fn measure_session() {
             }).unwrap();
             // Use the full action dispatcher. Direct calls to cycle_modal_focus
             // cannot catch a global Tab binding stealing focus from the form.
-            let keys = ["shift-tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "left", "shift-enter"];
+            let keys = ["shift-tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "tab", "right", "left", "shift-enter"];
             for key in keys {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                if key == "left" {
-                    this.update_in(cx, |ws, window, _| {
+                if matches!(key, "right" | "left") {
+                    this.update_in(cx, |ws, window, cx| {
                         let modal = ws.connection_modal.as_ref().unwrap();
                         assert!(modal.limit_focus.is_focused(window));
-                        assert!(!modal.single_session());
+                        assert_eq!(modal.single_session(), key == "right");
+                        let limit = database_drivers::session_manager::server_connection_limit;
+                        assert_eq!(limit(&modal.build_profile(cx)), Some(if key == "right" { 1 } else { 2 }));
                     }).unwrap();
                 }
                 cx.update(|window, cx| {

@@ -63,6 +63,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.6.2" date="2026-12-22">
+      <description>
+        <p>MySQL and MariaDB share one session per server by default. New logins pause when the server is full. Restored layouts keep their keyboard shortcuts.</p>
+      </description>
+    </release>
+    <release version="0.6.1" date="2026-12-22">
+      <description>
+        <p>Manage shared sessions, install database drivers and browse the marketplace. Linux gains an X11 software renderer.</p>
+      </description>
+    </release>
     <release version="0.5.7" date="2026-12-17">
       <description>
         <p>Restore tabs offline, reuse sessions across schema refreshes and release idle MySQL and MariaDB browsing connections. Cached results now share memory until edited.</p>

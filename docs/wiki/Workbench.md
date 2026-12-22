@@ -1,4 +1,4 @@
-# Workbench 0.6.1
+# Workbench 0.6.2
 
 [Download Kosh](https://kosh.cc.cd/download) · [Driver catalog](https://kosh.cc.cd/drivers/) · [Extensions and themes](https://kosh.cc.cd/extensions/)
 
@@ -26,7 +26,11 @@ Commit or roll back pending edits before disconnecting. Cancelling the prompt ke
 | Busy | The driver is handling another operation |
 | Unavailable | Check the server and driver before reconnecting |
 
-**Profiles per server** defaults to two. Choose one or two with the arrow keys. The lowest requested or active limit applies to profiles using the same host and port in this instance. Each profile uses one slot regardless of tab count. Login and disconnect also reserve a slot. A profile with its idle socket released keeps its slot so it can safely reconnect. If another profile needs the slot, disconnect the first one.
+**Profiles per server** defaults to one for MySQL and MariaDB. Use the arrow keys to select two on both profiles only if you need two independent sessions. Other configurable engines default to two. The lowest requested or active limit applies to profiles using the same host and port in this instance. Each profile uses one slot regardless of tab count. Login and disconnect also reserve a slot. A profile with its idle socket released keeps its slot so it can safely reconnect. If another profile needs the slot, disconnect the first one.
+
+If MySQL rejects a login because the server is full (1040), Kosh pauses new logins to that address for 15 seconds. An account limit (1203 or 1226 for max_user_connections) pauses only that account. Open sessions remain available. Retry manually when a slot is free. After a connection loss, check whether your last statement took effect before running it again.
+
+Three people running Kosh can still use three connections. A shared account or a busy application server can exhaust its quota even when each person uses just one. Compare active sessions, the account quota and the server connection limit with your database administrator.
 
 MongoDB admits one profile per address to leave room for monitoring. The count measures reserved profiles. DNS aliases, additional replica members, HTTP transport pools, separate app instances and third-party drivers can have their own sockets. Local SQLite, DuckDB and file-based libSQL do not consume server slots.
 

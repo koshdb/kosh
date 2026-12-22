@@ -909,19 +909,25 @@ impl KoshWorkspace {
                         record_diag_error("query", format!("Query failed ({}): {msg}", engine.display_name()), None);
                         this.status_notice = format!("Query error: {msg}");
                         let ws_ent = cx.entity().clone();
+                        let manage = matches!(engine, EngineKind::MySql | EngineKind::MariaDb)
+                            && (msg.contains("New logins paused") || msg.contains("MySQL connection lost"));
                         let missing_db = msg.contains("1046")
                             || msg.to_ascii_lowercase().contains("no database selected");
                         push_action_toast(
                             ActionToast {
                                 id: "query-err",
                                 level: ToastLevel::Error,
-                                title: if missing_db {
+                                title: if manage {
+                                    "Session unavailable"
+                                } else if missing_db {
                                     "No Database Selected"
                                 } else {
                                     "Query Failed"
                                 },
                                 message: msg.chars().take(220).collect(),
-                                action_label: if missing_db {
+                                action_label: if manage {
+                                    "Manage sessions"
+                                } else if missing_db {
                                     "Open Explorer"
                                 } else {
                                     "View History"
@@ -929,6 +935,10 @@ impl KoshWorkspace {
                             },
                             move |window, cx| {
                                 ws_ent.update(cx, |this, cx| {
+                                    if manage {
+                                        this.open_sheet(super::Page::Sessions, window, cx);
+                                        return;
+                                    }
                                     this.reveal_section(
                                         if missing_db {
                                             WorkspaceSection::Explorer
