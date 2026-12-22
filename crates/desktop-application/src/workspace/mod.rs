@@ -1014,6 +1014,9 @@ impl KoshWorkspace {
             ws.focus_handle.focus(window);
         } else if offer_keys && first_launch && !ws.has_modal_open() {
             ws.open_sheet(Page::Keys, window, cx);
+        } else if restored_dock && !ws.has_modal_open() {
+            // A saved layout restores panel positions but has no live focus handles.
+            ws.ensure_valid_workspace_focus(window.focused(cx), window, cx);
         }
         if auto_check_on_launch {
             ws.schedule_background_update_check(window, cx);
