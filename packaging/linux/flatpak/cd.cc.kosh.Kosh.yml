@@ -32,6 +32,6 @@ modules:
     sources:
       - type: git
         url: https://github.com/koshdb/kosh.git
-        tag: v0.6.1
-        commit: '031dc08eb6de24b5c81a295f4677e30ae0204718'
+        tag: v0.6.2
+        commit: '55d7c2e20879775515096f43177c08a6c509bb2b'
       - cargo-sources.json
