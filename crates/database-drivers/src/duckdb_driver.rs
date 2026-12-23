@@ -1,16 +1,16 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use compact_str::ToCompactString;
+use database_domain::{
+    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind, GridData,
+    QueryResult, RoutineInfo, RoutineKind, SchemaInfo, SequenceInfo, TableInfo, TableKind,
+    TableRef, Value,
+};
 use duckdb::{AccessMode, Config, Connection, types::ValueRef};
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
-use database_domain::{
-    CatalogSnapshot, ColumnInfo, ColumnMeta, ConnectionProfile, DatabaseInfo, EngineKind,
-    GridData, QueryResult, RoutineInfo, RoutineKind, SchemaInfo, SequenceInfo, TableInfo,
-    TableKind, TableRef, Value,
-};
 
 use crate::session_manager::{DatabaseSession, ObjectKind, split_sql_statements};
 
@@ -297,7 +297,9 @@ impl DatabaseSession for DuckDbSession {
                         prepared => prepared?,
                     }
                 }
-                "EXPLAIN" | "SUMMARIZE" | "DESCRIBE" | "SHOW" | "PRAGMA" => guard.prepare(trimmed)?,
+                "EXPLAIN" | "SUMMARIZE" | "DESCRIBE" | "SHOW" | "PRAGMA" => {
+                    guard.prepare(trimmed)?
+                }
                 _ if read_only => anyhow::bail!("Connection is in Read-Only mode."),
                 _ => guard.prepare(trimmed)?,
             };
@@ -419,8 +421,16 @@ impl DatabaseSession for DuckDbSession {
         {
             let mut out = Vec::new();
             for r in 0..res.grid.row_count {
-                let k = res.grid.get(r, 0).map(Value::display_full).unwrap_or_default();
-                let v = res.grid.get(r, 1).map(Value::display_full).unwrap_or_default();
+                let k = res
+                    .grid
+                    .get(r, 0)
+                    .map(Value::display_full)
+                    .unwrap_or_default();
+                let v = res
+                    .grid
+                    .get(r, 1)
+                    .map(Value::display_full)
+                    .unwrap_or_default();
                 if !k.is_empty() {
                     out.push(format!("=== {k} ==="));
                 }
@@ -500,16 +510,22 @@ fn decode_duckdb_value(v: ValueRef<'_>) -> Value {
         ValueRef::Float(f) => Value::F64(f as f64),
         ValueRef::Double(f) => Value::F64(f),
         ValueRef::Decimal(d) => Value::Decimal(d.to_compact_string()),
-        ValueRef::Timestamp(unit, val) => Value::DateTime(format_duckdb_timestamp(unit, val).to_compact_string()),
+        ValueRef::Timestamp(unit, val) => {
+            Value::DateTime(format_duckdb_timestamp(unit, val).to_compact_string())
+        }
         ValueRef::Date32(days) => {
             let base = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
             let date = base + chrono::Duration::days(days as i64);
             Value::DateTime(date.format("%Y-%m-%d").to_compact_string())
         }
-        ValueRef::Time64(unit, val) => Value::DateTime(format_duckdb_time(unit, val).to_compact_string()),
-        ValueRef::Interval { months, days, nanos } => {
-            Value::DateTime(format_duckdb_interval(months, days, nanos).to_compact_string())
+        ValueRef::Time64(unit, val) => {
+            Value::DateTime(format_duckdb_time(unit, val).to_compact_string())
         }
+        ValueRef::Interval {
+            months,
+            days,
+            nanos,
+        } => Value::DateTime(format_duckdb_interval(months, days, nanos).to_compact_string()),
         ValueRef::Geometry(wkb) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(wkb)
             .map(|wkt| Value::Text(wkt.to_compact_string()))
             .unwrap_or_else(|| Value::Bytes(Arc::from(wkb))),
@@ -525,7 +541,8 @@ fn decode_duckdb_value(v: ValueRef<'_>) -> Value {
                 && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
             {
                 Value::Json(Arc::from(s.as_ref()))
-            } else if let Some(wkt) = crate::spatial_and_type_codecs::decode_hex_wkb_to_wkt(trimmed) {
+            } else if let Some(wkt) = crate::spatial_and_type_codecs::decode_hex_wkb_to_wkt(trimmed)
+            {
                 Value::Text(wkt.to_compact_string())
             } else {
                 Value::Text(s.to_compact_string())
@@ -635,7 +652,10 @@ fn format_duckdb_interval(months: i32, days: i32, nanos: i64) -> String {
             parts.push(format!("{sign}{h:02}:{m:02}:{s:02}"));
         } else {
             let frac = format!("{sub_micros:06}");
-            parts.push(format!("{sign}{h:02}:{m:02}:{s:02}.{}", frac.trim_end_matches('0')));
+            parts.push(format!(
+                "{sign}{h:02}:{m:02}:{s:02}.{}",
+                frac.trim_end_matches('0')
+            ));
         }
     }
     parts.join(" ")
@@ -665,12 +685,18 @@ fn duckdb_owned_to_json(val: &duckdb::types::Value) -> serde_json::Value {
         DVal::Timestamp(u, v) => serde_json::Value::String(format_duckdb_timestamp(*u, *v)),
         DVal::Date32(d) => {
             let base = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
-            serde_json::Value::String((base + chrono::Duration::days(*d as i64)).format("%Y-%m-%d").to_string())
+            serde_json::Value::String(
+                (base + chrono::Duration::days(*d as i64))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+            )
         }
         DVal::Time64(u, v) => serde_json::Value::String(format_duckdb_time(*u, *v)),
-        DVal::Interval { months, days, nanos } => {
-            serde_json::Value::String(format_duckdb_interval(*months, *days, *nanos))
-        }
+        DVal::Interval {
+            months,
+            days,
+            nanos,
+        } => serde_json::Value::String(format_duckdb_interval(*months, *days, *nanos)),
         DVal::Text(s) | DVal::Enum(s) => serde_json::Value::String(s.clone()),
         DVal::Geometry(wkb) => crate::spatial_and_type_codecs::decode_wkb_to_wkt(wkb)
             .map(serde_json::Value::String)

@@ -1,0 +1,47 @@
+id = "query-recipes"
+name = "Query Recipes"
+version = "1.0.0"
+author = "Unstring"
+description = "SQL templates for unmatched records, common table expressions, ranking and running totals."
+kind = "dialect_pack"
+enabled = true
+
+[[snippets]]
+dialect = "sql"
+trigger = "missing_match"
+label = "Find unmatched rows"
+body = """SELECT parent.id
+FROM parent
+WHERE NOT EXISTS (
+  SELECT 1 FROM child WHERE child.parent_id = parent.id
+);"""
+
+[[snippets]]
+dialect = "sql"
+trigger = "with_totals"
+label = "Summarize with a common table expression"
+body = """WITH totals AS (
+  SELECT customer_id, SUM(amount) AS total
+  FROM orders
+  GROUP BY customer_id
+)
+SELECT customer_id, total FROM totals ORDER BY total DESC;"""
+
+[[snippets]]
+dialect = "sql"
+trigger = "rank_rows"
+label = "Rank within each group"
+body = """SELECT id, category, amount,
+  DENSE_RANK() OVER (PARTITION BY category ORDER BY amount DESC) AS position_in_group
+FROM sales;"""
+
+[[snippets]]
+dialect = "sql"
+trigger = "running_total"
+label = "Running total by account"
+body = """SELECT account_id, posted_at, amount,
+  SUM(amount) OVER (
+    PARTITION BY account_id ORDER BY posted_at, id
+    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+  ) AS running_total
+FROM ledger;"""

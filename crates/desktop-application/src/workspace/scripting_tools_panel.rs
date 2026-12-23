@@ -64,6 +64,7 @@ impl KoshWorkspace {
                     .w_full()
                     .flex_wrap()
                     .p_1p5()
+                    .pl(cx.theme().panel_grip_inset().max(px(8.)))
                     .gap_1()
                     .justify_between()
                     .items_center()
@@ -903,6 +904,9 @@ impl KoshWorkspace {
                     self.sync_completion_context();
                     self.apply_preferences(cx);
                     self.status_notice = format!("Installed extension: {} v{}", m.name, m.version);
+                    if m.enabled && m.theme_file.is_some() && !self.has_modal_open() {
+                        self.choose_installed_theme(&m.id, window, cx);
+                    }
                 }
                 Err(err) => {
                     self.status_notice = format!("Extension install failed: {err:#}");
@@ -935,6 +939,9 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                         this.status_notice =
                             format!("Installed extension: {} v{}", m.name, m.version);
+                        if m.enabled && m.theme_file.is_some() && !this.has_modal_open() {
+                            this.choose_installed_theme(&m.id, window, cx);
+                        }
                     }
                     Err(err) => {
                         let msg = format!("{err:#}");

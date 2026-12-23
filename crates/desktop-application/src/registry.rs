@@ -65,6 +65,12 @@ fn parse(bytes: &[u8]) -> Result<Vec<Listing<'_>>> {
             (owner == "koshdb") == (e.owner_id == 366121442),
             "Reserved publisher"
         );
+        if owner == "koshdb" {
+            ensure!(
+                e.repository == format!("{prefix}{}-{name}", e.kind),
+                "Official source must match its kind and package ID"
+            );
+        }
     }
     Ok(index.entries)
 }
@@ -81,7 +87,11 @@ mod tests {
         let pins = include_str!("../../../components.lock");
         let list = listings().unwrap();
         for entry in list.iter().filter(|e| e.id.starts_with("koshdb/")) {
-            let repo = format!("{}s", entry.kind);
+            let repo = format!(
+                "{}-{}",
+                entry.kind,
+                entry.id.strip_prefix("koshdb/").unwrap()
+            );
             assert_eq!(
                 entry.repository,
                 format!("https://github.com/koshdb/{repo}")
@@ -105,24 +115,26 @@ mod tests {
         }
         assert!(list.iter().any(|e| e.id == "koshdb/sql-essentials"));
         assert!(list.iter().any(|e| e.id == "koshdb/themes"));
+        assert!(list.iter().any(|e| e.id == "koshdb/query-recipes"));
+        assert!(list.iter().any(|e| e.id == "koshdb/kosh-tools"));
     }
 
     #[test]
     fn sources_reject_mismatched_owners_and_executable_urls() {
         let original = include_str!("../../../packaging/registry/index.json");
+        let listing = listings()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == "koshdb/mysql")
+            .unwrap();
         for url in [
+            "https://github.com/koshdb/driver-redis",
+            "https://github.com/koshdb/plugin-mysql",
             "https://github.com/other/repo",
             "file:///tmp/repo",
             "https://github.com/koshdb/repo?redirect=x",
         ] {
-            assert!(
-                parse(
-                    original
-                        .replace("https://github.com/koshdb/drivers", url)
-                        .as_bytes()
-                )
-                .is_err()
-            );
+            assert!(parse(original.replace(listing.repository, url).as_bytes()).is_err());
         }
     }
 }

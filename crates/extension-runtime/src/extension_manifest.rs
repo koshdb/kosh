@@ -200,10 +200,17 @@ pub struct UiPreferences {
     pub include_beta_updates: bool,
     #[serde(default = "default_shelf_position")]
     pub tab_shelf_position: String,
+    pub projects: Vec<String>,
+    pub active_project: Option<String>,
     #[serde(default)]
     pub shelf_include_console_tabs: bool,
     #[serde(default = "default_single_tab_header_mode")]
     pub single_tab_header_mode: String,
+    /// Default for new table tabs. Restored tabs retain their own layout.
+    #[serde(default = "default_true")]
+    pub open_tables_in_browser: bool,
+    #[serde(default = "default_true")]
+    pub show_activity_bar: bool,
     #[serde(default = "default_true")]
     pub link_active_panels_only: bool,
     #[serde(default = "default_true")]
@@ -366,7 +373,7 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             active_theme_id: "modern-dark".to_string(),
-            layout_preset: "vscode-minimal".to_string(),
+            layout_preset: "table-workspace".to_string(),
             ui_font_family: "IBM Plex Sans".to_string(),
             mono_font_family: "Lilex".to_string(),
             ui_font_size: 14.0,
@@ -396,8 +403,12 @@ impl Default for UiPreferences {
             update_interval_hours: 6,
             include_beta_updates: true,
             tab_shelf_position: default_shelf_position(),
+            projects: Vec::new(),
+            active_project: None,
             shelf_include_console_tabs: false,
             single_tab_header_mode: default_single_tab_header_mode(),
+            open_tables_in_browser: true,
+            show_activity_bar: true,
             link_active_panels_only: true,
             link_explorer_to_active_tab: true,
             auto_reveal_inspector_on_click: false,
@@ -486,3 +497,27 @@ kosh::register_command(#{
     sql_template: "EXPLAIN (ANALYZE, BUFFERS)\nSELECT * FROM customers WHERE tier = 'enterprise';"
 });
 "##;
+
+#[cfg(test)]
+mod table_layout_tests {
+    use super::UiPreferences;
+
+    #[test]
+    fn table_workspace_is_default_without_overriding_saved_layouts() {
+        let prefs: UiPreferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.open_tables_in_browser && prefs.show_activity_bar);
+        assert_eq!(prefs.layout_preset, "table-workspace");
+        for preset in ["vscode-minimal", "datagrip-studio", "dba-split", "side-by-side"] {
+            let mut saved: UiPreferences =
+                serde_json::from_value(serde_json::json!({ "layout_preset": preset })).unwrap();
+            assert_eq!(saved.layout_preset, preset);
+            assert!(saved.open_tables_in_browser && saved.show_activity_bar);
+            saved.open_tables_in_browser = false;
+            saved.show_activity_bar = false;
+            let restored: UiPreferences =
+                serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
+            assert!(!restored.open_tables_in_browser && !restored.show_activity_bar);
+            assert_eq!(restored.layout_preset, preset);
+        }
+    }
+}

@@ -1,0 +1,8 @@
+id = "glacier"
+name = "Glacier"
+version = "1.0.0"
+author = "Unstring"
+description = "Frosted blue with indigo selections and copper highlights."
+kind = "theme"
+enabled = true
+theme_file = "theme.json"

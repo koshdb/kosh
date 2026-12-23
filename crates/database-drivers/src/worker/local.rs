@@ -1,6 +1,6 @@
 //! Private mode of the packaged SQLite driver. Each channel owns a separate
 //! connection. Independent queries run on SQLite's blocking threads.
-use super::Driver;
+use super::{Connector, Driver};
 use anyhow::{Context, Result, ensure};
 use database_domain::EngineKind;
 use driver_plugin_sdk::{DriverRpcRequest, RpcEnvelope, encode_reply, read_frame};
@@ -13,7 +13,7 @@ struct Channel {
     busy: Arc<Mutex<()>>,
 }
 
-pub(super) async fn serve() -> Result<()> {
+pub(super) async fn serve(connect: Connector) -> Result<()> {
     let mut input = BufReader::new(tokio::io::stdin());
     let output = Arc::new(Mutex::new(tokio::io::stdout()));
     let mut sessions = HashMap::<u64, Arc<Channel>>::new();
@@ -23,7 +23,7 @@ pub(super) async fn serve() -> Result<()> {
         let session = match &envelope.request {
             DriverRpcRequest::Connect { profile } => {
                 ensure!(
-                    database_drivers::external_driver_process::package_engine(profile) == &EngineKind::Sqlite,
+                    crate::external_driver_process::package_engine(profile) == &EngineKind::Sqlite,
                     "Expected a local SQLite file"
                 );
                 ensure!(
@@ -31,10 +31,7 @@ pub(super) async fn serve() -> Result<()> {
                     "Invalid SQLite channel"
                 );
                 let current = Arc::new(Channel {
-                    driver: Driver {
-                        local_sqlite: true,
-                        ..Default::default()
-                    },
+                    driver: Driver::new(connect),
                     busy: Arc::default(),
                 });
                 sessions.insert(key, current.clone());

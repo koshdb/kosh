@@ -62,6 +62,8 @@ mod connection_actions;
 mod explorer_panel;
 mod inspector_panel;
 mod memory;
+mod navigation;
+use navigation::Sidebar;
 #[cfg(feature = "session-check")]
 pub(crate) mod session_check;
 mod keyboard_commands;
@@ -82,7 +84,7 @@ use state::*;
 enum PendingOperation {
     Query(Uuid, String, bool),
     Table(Option<String>, String),
-    Filter(Uuid, String),
+    Filter(Uuid, String, crate::data_grid::TableView),
 }
 
 pub struct KoshWorkspace {
@@ -110,6 +112,9 @@ pub struct KoshWorkspace {
     pub(crate) connecting_ids: HashMap<Uuid, Uuid>,
     closing_ids: HashSet<Uuid>,
     pub(crate) expanded_nodes: HashSet<String>,
+    sidebar: Sidebar,
+    project_input: Entity<InputState>,
+    market_input: Entity<InputState>,
     pub(crate) explorer_filter: Entity<InputState>,
     pub(crate) explorer_scroll: UniformListScrollHandle,
     pub(crate) history_scroll: UniformListScrollHandle,
@@ -205,6 +210,8 @@ pub struct KoshWorkspace {
     pub(crate) search_scroll: ScrollHandle,
     pub(crate) search_selected_idx: usize,
     pub(crate) cached_search_results: Vec<SearchCandidate>,
+    search_task: Option<gpui::Task<()>>,
+    search_enter_pending: bool,
     pub(crate) show_hidden_connections: bool,
     pub(crate) hovered_connection_id: Option<Uuid>,
     pub(crate) show_shortcuts_modal: bool,
@@ -542,6 +549,11 @@ impl KoshWorkspace {
                 }));
                 inp
             };
+        let project_input = make_filter_input("New project", &mut subs, window, cx);
+        let market_input = make_filter_input("Find extensions", &mut subs, window, cx);
+        subs.push(cx.subscribe_in(&project_input,window,|this,_,event:&InputEvent,window,cx|{
+            if matches!(event, InputEvent::PressEnter { .. }) { this.add_project(window,cx); }
+        }));
         let history_filter_input = make_filter_input(
             "Filter query history (SQL, engine, error)...",
             &mut subs,
@@ -583,11 +595,11 @@ impl KoshWorkspace {
                 cx.notify();
             }
         }));
-        subs.push(cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, _, cx| {
+        subs.push(cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.search_selected_idx = 0;
                 this.search_scroll.set_offset(Point::default());
-                this.refresh_search_results(cx);
+                this.refresh_search_results(window, cx);
                 cx.notify();
             }
         }));
@@ -890,6 +902,9 @@ impl KoshWorkspace {
             connecting_ids: HashMap::new(),
             closing_ids: HashSet::new(),
             expanded_nodes: HashSet::new(),
+            sidebar: Sidebar::Explorer,
+            project_input,
+            market_input,
             explorer_filter,
             explorer_scroll: UniformListScrollHandle::new(),
             history_scroll: UniformListScrollHandle::new(),
@@ -972,6 +987,8 @@ impl KoshWorkspace {
             search_scroll: ScrollHandle::new(),
             search_selected_idx: 0,
             cached_search_results: Vec::new(),
+            search_task: None,
+            search_enter_pending: false,
             show_hidden_connections: false,
             hovered_connection_id: None,
             show_shortcuts_modal: false,
@@ -1014,6 +1031,12 @@ impl KoshWorkspace {
             ws.focus_handle.focus(window);
         } else if offer_keys && first_launch && !ws.has_modal_open() {
             ws.open_sheet(Page::Keys, window, cx);
+        } else if ws.browsing() && !ws.has_modal_open() {
+            if !restored_dock {
+                ws.reveal_section(WorkspaceSection::DataGrid, window, cx);
+            } else {
+                ws.ensure_valid_workspace_focus(window.focused(cx), window, cx);
+            }
         } else if restored_dock && !ws.has_modal_open() {
             // A saved layout restores panel positions but has no live focus handles.
             ws.ensure_valid_workspace_focus(window.focused(cx), window, cx);
@@ -1055,6 +1078,33 @@ impl KoshWorkspace {
             area.clear_edge_docks(cx);
             let weak = cx.entity().downgrade();
             match preset {
+                "table-workspace" => {
+                    // One live grid in its own dock tab. Every tool remains
+                    // movable and participates in normal layout persistence.
+                    let center = DockItem::tabs(
+                        [
+                            WorkspaceSection::DataGrid,
+                            WorkspaceSection::QueryEditor,
+                            WorkspaceSection::History,
+                            WorkspaceSection::Inspector,
+                            WorkspaceSection::Ddl,
+                            WorkspaceSection::SqlDiff,
+                            WorkspaceSection::Plan,
+                            WorkspaceSection::Tools,
+                            WorkspaceSection::Customize,
+                        ].into_iter().map(p).collect(),
+                        &weak, window, cx,
+                    );
+                    // Tab panels need a split parent to support docking by drag.
+                    let stack = DockItem::h_split(vec![center], &weak, window, cx);
+                    area.set_center(stack, window, cx);
+                    let sidebar = DockItem::tabs(vec![ex.clone()], &weak, window, cx);
+                    let width = f32::from(window.viewport_size().width);
+                    area.set_left_dock(
+                        sidebar, Some(px((width * 0.20).clamp(196., 288.))),
+                        width >= 640., window, cx,
+                    );
+                }
                 "vscode-minimal" => {
                     let center_right = DockItem::v_split(
                         vec![
@@ -1281,6 +1331,7 @@ impl KoshWorkspace {
                     database_name: t.database_name.clone(),
                     table_context: t.table_context.clone(),
                     active_table_where: t.active_table_where.clone(),
+                    view: t.view.clone(),
                     engine: t.engine.clone(),
                     file_path: t.file_path.clone(),
                     saved_query_id: t.saved_query_id,
@@ -1327,9 +1378,11 @@ impl KoshWorkspace {
     pub fn switch_layout_preset(&mut self, preset: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.layout_preset = preset.to_string();
         Self::apply_layout_to_dock_area(&self.dock_area, &self.dock_panels, preset, window, cx);
-        self.dock_area.update(cx, |area, cx| {
-            area.focus_panel_by_name(WorkspaceSection::QueryEditor.panel_id_name(), window, cx);
+        self.minimized_dock_panels.retain(|(name, _)| {
+            !self.dock_area.read(cx).is_panel_open(name, cx)
         });
+        let section = if self.browsing() { WorkspaceSection::DataGrid } else { WorkspaceSection::QueryEditor };
+        self.reveal_section(section, window, cx);
         let _ = self.extensions.save_preferences(&self.prefs);
         self.persist_workspace_layout_now(Some(window), cx);
         self.status_notice = format!("Workspace layout: {preset}");
@@ -1392,44 +1445,11 @@ impl KoshWorkspace {
             self.minimized_dock_panels
                 .push((panel_name.to_string(), placement));
             let label = WorkspaceSection::from_panel_id_name(panel_name)
-                .map(|s| s.title_label())
-                .unwrap_or(panel_name);
-            self.status_notice = format!("Minimized {label} to Tab Shelf (click icon to restore).");
+                .map(|section| self.panel_dynamic_title(section, cx))
+                .unwrap_or_else(|| panel_name.to_owned());
+            self.status_notice = format!("Minimized {label}. Search for Restore in Quick Open.");
             self.schedule_layout_save(window, cx);
             cx.notify();
-        }
-    }
-
-    pub(crate) fn restore_dock_panel(
-        &mut self,
-        section: WorkspaceSection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = section.panel_id_name();
-        if let Some(pos) = self.minimized_dock_panels.iter().position(|(n, _)| n == name) {
-            let (_, placement) = self.minimized_dock_panels.remove(pos);
-            let panel = self.dock_panels.get(name).cloned();
-            let siblings = Self::preferred_siblings_for(section);
-            self.dock_area.update(cx, |area, cx| {
-                if !area.focus_panel_by_name(name, window, cx)
-                    && let Some(panel) = panel
-                {
-                    match placement {
-                        DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom => {
-                            area.add_panel(panel, placement, None, window, cx);
-                        }
-                        DockPlacement::Center => {
-                            area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
-                        }
-                    }
-                    area.focus_panel_by_name(name, window, cx);
-                }
-            });
-            self.schedule_layout_save(window, cx);
-            cx.notify();
-        } else {
-            self.reveal_section(section, window, cx);
         }
     }
 
@@ -1455,7 +1475,7 @@ impl KoshWorkspace {
         {
             self.activate_console_tab(next_ix, false, window, cx);
         }
-        self.status_notice = format!("Minimized '{title}' to Tab Shelf.");
+        self.status_notice = format!("Minimized '{title}'. Search for Restore in Quick Open.");
         self.schedule_console_save(window, cx);
         cx.notify();
     }
@@ -1469,56 +1489,88 @@ impl KoshWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
-        self.tabs[ix].minimized = false;
-        self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
         self.activate_console_tab(ix, true, window, cx);
-        cx.notify();
+        let target = if self.browsing() {
+            WorkspaceSection::DataGrid
+        } else {
+            WorkspaceSection::QueryEditor
+        };
+        self.reveal_section(target, window, cx);
     }
 
-    pub fn reveal_section(&self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {
-        let name = section.panel_id_name();
-        let panel = self.dock_panels.get(name).cloned();
-        let siblings = Self::preferred_siblings_for(section);
-        self.dock_area.update(cx, |area, cx| {
-            if !area.focus_panel_by_name(name, window, cx)
-                && let Some(panel) = panel
-            {
-                area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
-                area.focus_panel_by_name(name, window, cx);
-            }
-        });
-        if matches!(section, WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid)
-            && let Some(h) = self.section_focus_handle(section, cx)
-        {
-            h.focus(window);
-        }
+    pub fn reveal_section(&mut self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_section(section, true, window, cx);
     }
 
     pub fn reveal_section_preserving_focus(
-        &self,
+        &mut self,
         section: WorkspaceSection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_section(section, false, window, cx);
+    }
+
+    fn show_section(
+        &mut self,
+        section: WorkspaceSection,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old_focus = window.focused(cx);
         let name = section.panel_id_name();
         let panel = self.dock_panels.get(name).cloned();
         let siblings = Self::preferred_siblings_for(section);
-        let prev_focus = window.focused(cx);
+        let previous = self.minimized_dock_panels.iter().position(|(id, _)| id == name)
+            .map(|ix| self.minimized_dock_panels.remove(ix).1);
         self.dock_area.update(cx, |area, cx| {
-            if !area.reveal_panel_preserving_focus(name, window, cx)
-                && let Some(panel) = panel
+            let placement = area.find_panel_placement(name, cx);
+            if let Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) = placement
+                && !area.is_dock_open(edge, cx)
             {
-                area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
+                area.toggle_dock(edge, window, cx);
+            }
+            if placement.is_none() && let Some(panel) = panel {
+                match previous {
+                    Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) => {
+                        area.add_panel(panel, edge, None, window, cx);
+                        if !area.is_dock_open(edge, cx) {
+                            area.toggle_dock(edge, window, cx);
+                        }
+                    }
+                    _ => area.add_panel_with_preferred_siblings(panel, siblings, window, cx),
+                }
+            }
+            if focus {
+                area.focus_panel_by_name(name, window, cx);
+            } else {
                 area.reveal_panel_preserving_focus(name, window, cx);
             }
         });
-        if let Some(prev) = prev_focus {
-            window.focus(&prev);
+        if previous.is_some() {
+            self.status_notice = format!("Restored {}.", self.panel_dynamic_title(section, cx));
+            self.schedule_layout_save(window, cx);
+            cx.notify();
+        }
+        let target = if focus { self.section_focus_handle(section, cx) } else { old_focus };
+        if let Some(handle) = target {
+            handle.focus(window);
         }
     }
 
     pub fn section_focus_handle(&self, section: WorkspaceSection, cx: &App) -> Option<FocusHandle> {
         match section {
+            WorkspaceSection::Explorer => Some(match self.sidebar {
+                Sidebar::Explorer => self.explorer_filter.focus_handle(cx),
+                Sidebar::Projects => self.project_input.focus_handle(cx),
+                Sidebar::Marketplace => self.market_input.focus_handle(cx),
+            }),
+            WorkspaceSection::History => Some(self.history_filter_input.focus_handle(cx)),
+            WorkspaceSection::Customize => Some(self.customize_filter_input.focus_handle(cx)),
+            WorkspaceSection::Plan => Some(self.plan_filter_input.focus_handle(cx)),
+            WorkspaceSection::SqlDiff => Some(self.diff_filter_input.focus_handle(cx)),
+            WorkspaceSection::Tools => Some(self.tools_filter_input.focus_handle(cx)),
             WorkspaceSection::QueryEditor => self
                 .tabs
                 .get(self.active_tab_idx)
@@ -1529,7 +1581,6 @@ impl KoshWorkspace {
                 .and_then(|t| t.grid.as_ref().map(|g| g.focus_handle(cx))),
             WorkspaceSection::Inspector => Some(self.inspector_input.focus_handle(cx)),
             WorkspaceSection::Ddl => Some(self.ddl_editor.focus_handle(cx)),
-            _ => None,
         }
     }
 
@@ -1547,6 +1598,12 @@ impl KoshWorkspace {
                     "SQL Diff".to_string()
                 }
             }
+            WorkspaceSection::DataGrid if self.browsing() => "Table".to_string(),
+            WorkspaceSection::Explorer => match self.sidebar {
+                Sidebar::Projects => "Projects",
+                Sidebar::Marketplace => "Extensions",
+                Sidebar::Explorer => "Explorer",
+            }.to_string(),
             WorkspaceSection::History => format!("History ({})", self.history.len()),
             _ => section.title_label().to_string(),
         }
@@ -1566,7 +1623,7 @@ impl KoshWorkspace {
 
         let panel_buttons = WorkspaceSection::all_sections().iter().copied().map(|sec| {
             let pid = sec.panel_id_name();
-            let title = sec.title_label();
+            let title = self.panel_dynamic_title(sec, cx);
             let is_minimized = dock_ref.find_panel_placement(pid, cx).is_none();
             let is_active = active_panel.as_deref() == Some(pid);
             let tooltip_txt = if is_minimized {
@@ -1608,7 +1665,7 @@ impl KoshWorkspace {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
-                        this.restore_dock_panel(sec, window, cx);
+                        this.reveal_section(sec, window, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -1620,7 +1677,7 @@ impl KoshWorkspace {
                             .find_panel_placement(sec.panel_id_name(), cx)
                             .is_none();
                         if currently_minimized {
-                            this.restore_dock_panel(sec, window, cx);
+                            this.reveal_section(sec, window, cx);
                         } else {
                             this.minimize_dock_panel(sec.panel_id_name(), window, cx);
                         }
@@ -1862,8 +1919,9 @@ impl Render for KoshWorkspace {
             !self.minimized_dock_panels.is_empty() || self.tabs.iter().any(|t| t.minimized);
         let shelf_pos = self.prefs.tab_shelf_position.as_str();
         let show_shelf_top = shelf_pos == "top";
-        let show_shelf_left =
-            shelf_pos == "left" || (shelf_pos == "auto" && has_minimized_for_shelf);
+        let show_rail = self.prefs.show_activity_bar;
+        let automatic_shelf = shelf_pos == "auto" && has_minimized_for_shelf;
+        let show_shelf_left = shelf_pos == "left" || (automatic_shelf && !show_rail);
         let show_shelf_right = shelf_pos == "right";
         let show_shelf_bottom = shelf_pos == "bottom";
 
@@ -2046,7 +2104,7 @@ impl Render for KoshWorkspace {
                     .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, win, cx));
             }))
             .on_action(cx.listener(|this, _: &RevealExplorer, win, cx| {
-                this.reveal_section(WorkspaceSection::Explorer, win, cx);
+                this.show_sidebar(Sidebar::Explorer, win, cx);
             }))
             .on_action(cx.listener(|this, _: &RevealEditor, win, cx| {
                 this.reveal_section(WorkspaceSection::QueryEditor, win, cx);
@@ -2394,6 +2452,7 @@ impl Render for KoshWorkspace {
                                         ))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let next = match this.prefs.layout_preset.as_str() {
+                                                "dba-split" => "table-workspace",
                                                 "datagrip-studio" => "vscode-minimal",
                                                 "vscode-minimal" => "side-by-side",
                                                 "side-by-side" => "dba-split",
@@ -2436,6 +2495,10 @@ impl Render for KoshWorkspace {
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
+                    .py(chrome_gap)
+                    .px(chrome_gap)
+                    .gap(chrome_gap)
+                    .when(show_rail, |row| row.child(self.rail(automatic_shelf, cx)))
                     .when(show_shelf_left, |row| {
                         row.child(self.render_tab_shelf(&theme, true, window, cx))
                     })

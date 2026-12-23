@@ -1,6 +1,20 @@
-# Workbench 0.6.2
+# Workbench
 
 [Download Kosh](https://kosh.cc.cd/download) · [Driver catalog](https://kosh.cc.cd/drivers/) · [Extensions and themes](https://kosh.cc.cd/extensions/)
+
+## Choose a workspace
+
+The Table workspace opens tables in the results dock. Use the left bar to switch between Explorer, Projects and Extensions. Select the active icon again to collapse its sidebar. Drag the divider to resize the sidebar. SQL, History, Inspector, DDL, SQL Diff, Plan, Tools and Settings stay docked. Hover the six dots at the upper left of a panel to see its name. Click the grip or press **Shift+F10** to select a panel, maximize it or minimize it to the shelf. Drag the grip toward an edge to split the workspace or to the middle of a panel to group them. To keep the traditional tab bars, select **Compact tabs** or **Full Header** in **Settings → Panel controls**.
+
+When the shelf is set to **Auto**, minimized panels and tabs appear under **Restore** in the left bar. If the left bar is off, a shelf appears when you minimize something. You can also use **Quick Open** and search for “Restore” followed by a panel or tab name. Selecting a different panel while maximized brings back the split when needed.
+
+With **Corner grip**, a single document has no tab row. Open another document to see the tab strip. Use **Ctrl+Tab** and **Ctrl+Shift+Tab** in the editor or grid to cycle through visible documents. In a split view the editor and table share one strip.
+
+Select the table name next to **WHERE**, the **SQL** icon in the left bar, or **… → Open SQL editor** for the editor and full grid toolbar. Choose **Table** in the editor to switch back. **… → Refresh current page** reruns the applied filter at the same offset. Switching views shares the same result and session. To keep the editor and grid visible together, choose a split layout in Settings. **Open Tables in Table View** controls new table tabs. **Show Activity Bar** is independent of the panel shelf. Existing dock layouts and per-tab choices are restored on launch.
+
+Type a condition such as `id > 900000` in **WHERE** and press Enter. Click a column header to cycle between ascending, descending and unsorted results. Click the displayed row range and enter a row number to jump within filtered results. The first result is row 1. Use **…** for page size, recent filters, scrolling or the full grid toolbar. Large offsets can take time on the server. Use an indexed filter to narrow the range first.
+
+Restoring a tab does not run SQL or contact the database. Choose **Load rows** to reload a saved table. Review pending changes before switching filters or pages.
 
 ## Start with a connection
 
@@ -26,19 +40,19 @@ Commit or roll back pending edits before disconnecting. Cancelling the prompt ke
 | Busy | The driver is handling another operation |
 | Unavailable | Check the server and driver before reconnecting |
 
-**Profiles per server** defaults to one for MySQL and MariaDB. Use the arrow keys to select two on both profiles only if you need two independent sessions. Other configurable engines default to two. The lowest requested or active limit applies to profiles using the same host and port in this instance. Each profile uses one slot regardless of tab count. Login and disconnect also reserve a slot. A profile with its idle socket released keeps its slot so it can safely reconnect. If another profile needs the slot, disconnect the first one.
+Kosh reserves **one session per address** in a running instance. All tabs on a profile share its session. A second profile using the same host and port must wait until you disconnect the first, even if it specifies another user or database. Older two-session settings no longer override this rule. Login, idle release and disconnect all keep the slot reserved until the profile closes.
 
 If MySQL rejects a login because the server is full (1040), Kosh pauses new logins to that address for 15 seconds. An account limit (1203 or 1226 for max_user_connections) pauses only that account. Open sessions remain available. Retry manually when a slot is free. After a connection loss, check whether your last statement took effect before running it again.
 
 Three people running Kosh can still use three connections. A shared account or a busy application server can exhaust its quota even when each person uses just one. Compare active sessions, the account quota and the server connection limit with your database administrator.
 
-MongoDB admits one profile per address to leave room for monitoring. The count measures reserved profiles. DNS aliases, additional replica members, HTTP transport pools, separate app instances and third-party drivers can have their own sockets. Local SQLite, DuckDB and file-based libSQL do not consume server slots.
+MongoDB also uses a monitoring socket. The count measures reserved profiles. DNS aliases, additional replica members, HTTP transport pools, separate app instances and third-party drivers can have their own sockets. SQLite, DuckDB and local libSQL reserve one slot per configured file path. Private in-memory databases are independent.
 
 ### Credentials and transport
 
 Use **Parse URI** or press Enter in the URI field to fill the connection form. A saved URI takes precedence over a manually entered host and port. Clear the URI to use individual fields. Changing database engines clears the URI, password, file path and driver options. Masked fields accept paste and block copy and cut.
 
-MySQL, MariaDB, PostgreSQL, Redis and Valkey release an idle browsing connection after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
+MySQL, MariaDB, PostgreSQL, Redis, Valkey, MongoDB, ClickHouse, SQL Server and remote libSQL release idle browsing connections after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
 
 Local and development SQLite profiles share one driver process in groups of up to four. Local libSQL files also use this SQLite package when they have no URI, credentials or custom driver options. Remote libSQL connections use the libSQL package. Every profile has a separate connection, even for in-memory databases. A worker crash disconnects that group. Kosh does not replay queries. For a separate process, select **Dedicated** under **SQLite process** with the mouse or the right arrow. Choose this mode for `ATTACH` and global SQLite settings. The left arrow switches back to **Shared**. Staging, production, URI profiles and community drivers always run separately.
 

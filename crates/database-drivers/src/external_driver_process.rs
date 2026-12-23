@@ -235,9 +235,8 @@ impl DatabaseSession for ExternalProcessSession {
                 }
             }
         }
-        // Never send a new method to a community executable. The verified
-        // PostgreSQL and Redis packages report socket release from local state.
-        if !matches!(self.engine, EngineKind::PostgreSql | EngineKind::Redis | EngineKind::Valkey) {
+        // Activity only reads local state on verified network workers.
+        if matches!(self.engine, EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::External(_)) {
             return Ready;
         }
         match self.exchange(&mut transport, DriverRpcRequest::Activity).await {

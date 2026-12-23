@@ -60,6 +60,33 @@ pub fn package(engine: &EngineKind) -> Option<&'static Package> {
         .get(family)
 }
 
+pub async fn import_driver(
+    root: &Path,
+    source: &Path,
+    repair: Option<&EngineKind>,
+) -> Result<&'static str> {
+    let filename = source.file_name().and_then(|s| s.to_str());
+    let (engine, pkg) = EngineKind::all_builtin()
+        .iter()
+        .find_map(|engine| {
+            let pkg = package(engine)?;
+            (Some(pkg.asset.as_str()) == filename).then_some((engine, pkg))
+        })
+        .with_context(|| {
+            format!("Choose an unrenamed driver for Kosh {VERSION} and this platform")
+        })?;
+    if let Some(expected) = repair {
+        ensure!(
+            package(expected).is_some_and(|p| std::ptr::eq(p, pkg)),
+            "Choose the matching driver for {}",
+            expected.display_name()
+        );
+    }
+    pkg.install_file(root, source, repair.is_some()).await?;
+    pkg.prepare(root, engine, false).await?;
+    Ok(engine.display_name())
+}
+
 impl Package {
     pub fn size_label(&self) -> String {
         format!("{:.1} MiB", self.bytes as f64 / 1048576.0)
@@ -153,6 +180,28 @@ impl Package {
             }
             Err(err) => Err(err.error.into()),
         }
+    }
+
+    // A local file must pass the same staged size and digest checks as HTTPS.
+    // Resolve its destination only from the bundled index, never a user path.
+    async fn install_file(&self, root: &Path, source: &Path, repair: bool) -> Result<()> {
+        use std::io::Read;
+        let _guard = self.installing.lock().await;
+        let metadata = source.symlink_metadata()?;
+        ensure!(metadata.is_file(), "Select a regular driver file");
+        ensure!(
+            (1..=MAX_PACKAGE_BYTES).contains(&self.bytes) && metadata.len() == self.bytes,
+            "Unexpected driver size. Check your Kosh version and platform."
+        );
+        let mut input = fs::File::open(source)?;
+        let mut buffer = [0; 32768];
+        let chunks = std::iter::from_fn(|| match input.read(&mut buffer) {
+            Ok(0) => None,
+            Ok(n) => Some(Ok(buffer[..n].to_vec())),
+            Err(e) => Some(Err(e.into())),
+        });
+        self.install_stream(&self.path(root), repair, futures::stream::iter(chunks))
+            .await
     }
 
     // Called only after explicit confirmation. Keep the previous file in
@@ -262,6 +311,45 @@ mod tests {
             assert!(package.verify(&root.join("link")).is_err());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn offline_install_rejects_links_wrong_bytes_and_implicit_replacement() -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let source = root.join("source");
+        let package = Package {
+            installing: Default::default(),
+            asset: "binary".into(),
+            bytes: 4,
+            sha256: hex::encode(Sha256::digest(b"good")),
+        };
+        let dest = package.path(root);
+        for bytes in ["bad", "fake", "larger"] {
+            fs::write(&source, bytes)?;
+            assert!(package.install_file(root, &source, false).await.is_err());
+            assert!(!dest.exists());
+        }
+        fs::write(&source, "good")?;
+        assert!(import_driver(root, &source, None).await.is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&source, &link)?;
+            assert!(package.install_file(root, &link, false).await.is_err());
+        }
+        package.install_file(root, &source, false).await?;
+        package.verify(&dest)?;
+        fs::write(&dest, "fake")?;
+        assert!(package.install_file(root, &source, false).await.is_err());
+        assert_eq!(fs::read(&dest)?, b"fake");
+        fs::write(&source, "oops")?;
+        assert!(package.install_file(root, &source, true).await.is_err());
+        assert_eq!(fs::read(&dest)?, b"fake");
+        fs::write(&source, "good")?;
+        package.install_file(root, &source, true).await?;
+        package.verify(&dest)
     }
 
     #[tokio::test]
@@ -386,18 +474,7 @@ mod tests {
                     pkg.prepare(root, &engine, true).await?;
                 }
             } else {
-                let mut input = fs::File::open(source.join(&pkg.asset))?;
-                let mut buffer = [0; 32768];
-                let chunks = std::iter::from_fn(|| {
-                    use std::io::Read;
-                    match input.read(&mut buffer) {
-                        Ok(0) => None,
-                        Ok(n) => Some(Ok(buffer[..n].to_vec())),
-                        Err(e) => Some(Err(e.into())),
-                    }
-                });
-                pkg.install_stream(&pkg.path(root), false, futures::stream::iter(chunks))
-                    .await?;
+                import_driver(root, &source.join(&pkg.asset), None).await?;
             }
             let driver = pkg.prepare(root, &engine, false).await?;
             assert_eq!(driver.id, engine.id());

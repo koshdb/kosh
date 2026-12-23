@@ -742,7 +742,7 @@ impl DockArea {
     /// Return the static `panel_name` of whichever panel currently holds keyboard focus,
     /// falling back to the last focused `TabPanel`'s active panel.
     pub fn active_panel_name(&self, window: &Window, cx: &App) -> Option<String> {
-        let panels = self.all_tab_panels(cx);
+        let panels = self.visible_tab_panels(cx);
         let focused_tp = panels
             .iter()
             .find(|tp| tp.read(cx).focus_handle(cx).contains_focused(window, cx))
@@ -794,10 +794,19 @@ impl DockArea {
 
     /// Return `true` only if `name` is docked inside an open dock AND is currently the selected active tab of its `TabPanel`.
     pub fn is_panel_active_and_open(&self, name: &str, cx: &App) -> bool {
-        self.all_tab_panels(cx).into_iter().any(|tp| {
+        self.visible_tab_panels(cx).into_iter().any(|tp| {
             tp.read(cx)
                 .active_panel(cx)
                 .is_some_and(|p| p.panel_name(cx) == name)
+        })
+    }
+
+    /// Compare identities without reading sibling panel entities. A panel
+    /// may ask this during its own render, while its entity is borrowed.
+    pub fn is_panel_selected(&self, id: EntityId, cx: &App) -> bool {
+        self.visible_tab_panels(cx).into_iter().any(|tab| {
+            let tab = tab.read(cx);
+            tab.panels.get(tab.active_ix).is_some_and(|panel| panel.panel_id(cx) == id)
         })
     }
 
@@ -847,7 +856,7 @@ impl DockArea {
             None => 0,
         };
         let target = panels[next_idx].clone();
-        self.focused_tab_panel = Some(target.entity_id());
+        self.focus_group(target.entity_id(), window, cx);
         target.read(cx).focus_active_panel(window, cx);
         cx.notify();
     }
@@ -906,7 +915,7 @@ impl DockArea {
 
             if let Some((_, target_ix)) = best {
                 let target = panels[target_ix].clone();
-                self.focused_tab_panel = Some(target.entity_id());
+                self.focus_group(target.entity_id(), window, cx);
                 target.read(cx).focus_active_panel(window, cx);
                 cx.notify();
                 return;
@@ -1011,7 +1020,7 @@ impl DockArea {
             return false;
         }
         let target_ix = tab_ix.min(len - 1);
-        self.focused_tab_panel = Some(tp.entity_id());
+        self.focus_group(tp.entity_id(), window, cx);
         tp.update(cx, |tp, cx| {
             tp.set_active_ix(target_ix, window, cx);
             tp.focus_active_panel(window, cx);
@@ -1057,7 +1066,7 @@ impl DockArea {
                 .iter()
                 .rposition(|p| p.panel_name(cx) == name);
             if let Some(ix) = match_ix {
-                self.focused_tab_panel = Some(tp.entity_id());
+                self.focus_group(tp.entity_id(), window, cx);
                 tp.update(cx, |tp, cx| {
                     tp.set_active_ix(ix, window, cx);
                     tp.focus_active_panel(window, cx);
@@ -1076,7 +1085,7 @@ impl DockArea {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<usize> {
-        let panels = self.all_tab_panels(cx);
+        let panels = self.visible_tab_panels(cx);
         let tp = self
             .focused_tab_panel
             .and_then(|fid| panels.iter().find(|p| p.entity_id() == fid))
@@ -1092,7 +1101,7 @@ impl DockArea {
 
     /// Jump directly to tab index `ix` inside the currently focused `TabPanel` (e.g. Cmd+1..9).
     pub fn select_tab_in_focused_panel(&self, ix: usize, window: &mut Window, cx: &mut App) -> bool {
-        let panels = self.all_tab_panels(cx);
+        let panels = self.visible_tab_panels(cx);
         let Some(tp) = self
             .focused_tab_panel
             .and_then(|fid| panels.iter().find(|p| p.entity_id() == fid))
@@ -1394,7 +1403,7 @@ impl DockArea {
             });
             if let Some(ix) = existing_ix {
                 tp.update(cx, |tp, cx| tp.set_active_ix(ix, window, cx));
-                self.focused_tab_panel = Some(tp.entity_id());
+                self.focus_group(tp.entity_id(), window, cx);
                 cx.notify();
                 return;
             }
@@ -1467,7 +1476,7 @@ impl DockArea {
             });
             if let Some(ix) = existing_ix {
                 tp.update(cx, |tp, cx| tp.set_active_ix(ix, window, cx));
-                self.focused_tab_panel = Some(tp.entity_id());
+                self.focus_group(tp.entity_id(), window, cx);
                 cx.notify();
                 return;
             }
@@ -1480,7 +1489,7 @@ impl DockArea {
                 .any(|p| preferred_siblings.contains(&p.panel_name(cx)))
         }) {
             target_tp.update(cx, |tp, cx| tp.add_panel(panel, window, cx));
-            self.focused_tab_panel = Some(target_tp.entity_id());
+            self.focus_group(target_tp.entity_id(), window, cx);
             cx.notify();
             return;
         }
@@ -1500,7 +1509,7 @@ impl DockArea {
         })
         {
             fallback_tp.update(cx, |tp, cx| tp.add_panel(panel, window, cx));
-            self.focused_tab_panel = Some(fallback_tp.entity_id());
+            self.focus_group(fallback_tp.entity_id(), window, cx);
             cx.notify();
             return;
         }
@@ -1702,6 +1711,24 @@ impl DockArea {
         self.id.clone()
     }
 
+    // Keep hidden groups in the layout, but never route commands or count
+    // shared document strips through a group behind a maximized one.
+    fn visible_tab_panels(&self, cx: &App) -> Vec<Entity<TabPanel>> {
+        if let Some(zoom) = self.zoom_view.clone()
+            && let Ok(panel) = zoom.downcast::<TabPanel>()
+        {
+            return vec![panel];
+        }
+        self.all_tab_panels(cx)
+    }
+
+    fn focus_group(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.zoom_view.as_ref().is_some_and(|view| view.entity_id() != id) {
+            self.set_zoomed_out(window, cx);
+        }
+        self.focused_tab_panel = Some(id);
+    }
+
     pub fn set_zoomed_in<P: Panel>(
         &mut self,
         panel: Entity<P>,
@@ -1712,9 +1739,13 @@ impl DockArea {
         cx.notify();
     }
 
-    pub fn set_zoomed_out(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.zoom_view = None;
-        cx.notify();
+    pub fn set_zoomed_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.zoom_view.take() {
+            if let Ok(group) = view.downcast::<TabPanel>() {
+                group.update(cx, |group, cx| group.set_zoomed(false, window, cx));
+            }
+            cx.notify();
+        }
     }
 
     fn render_items(&self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {

@@ -1,4 +1,7 @@
+mod marketplace;
 mod sessions;
+
+pub(super) use marketplace::MarketFilter;
 
 use super::schema_view::{Diagram, Relationship};
 use super::*;
@@ -12,6 +15,7 @@ pub(crate) enum Page {
     Sessions,
     Session(Uuid),
     Disconnect(Uuid),
+    Reconnect(Uuid),
     Keys,
     Drivers,
     Themes,
@@ -28,10 +32,12 @@ enum Choice {
     Connect(Uuid),
     Edit(Uuid),
     End(Uuid),
+    Reconnect(Uuid),
     Keys(&'static str),
     Driver(EngineKind),
     Theme(String),
-    Snippets(Option<bool>),
+    InstallPack(&'static marketplace::Pack),
+    TogglePack(String, bool),
     Source(String),
     Cancel,
 }
@@ -47,6 +53,7 @@ pub(super) struct Sheet {
     id: Uuid,
     pub(super) page: Page,
     selected: usize,
+    filter: MarketFilter,
     rows: Vec<Row>,
     graph: Option<Diagram>,
 }
@@ -58,14 +65,35 @@ impl Sheet {
 }
 
 impl KoshWorkspace {
+    pub(super) fn package_summaries(&self,page:Page,filter:MarketFilter)->Vec<(String,String,IconName)> {
+        self.market_rows(page,filter).into_iter().map(|r|(r.title,r.detail,r.icon)).collect()
+    }
+
+    pub(super) fn highlight_package(&mut self,page:Page,filter:MarketFilter,name:&str,window:&mut Window,cx:&mut Context<Self>){
+        self.open_marketplace(page,filter,window,cx);
+        if let Some(sheet)=&mut self.sheet && let Some(i)=sheet.rows.iter().position(|row|row.title==name) {
+            sheet.selected=i;
+        }
+    }
+
     pub(super) fn open_sheet(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_marketplace(page, MarketFilter::All, window, cx);
+    }
+
+    pub(super) fn open_marketplace(
+        &mut self,
+        page: Page,
+        filter: MarketFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.capture_previous_focus(window, cx);
         self.context_menu = None;
-        let root = self.extensions.config_dir();
         let rows = match page {
             Page::Sessions => self.session_rows(),
             Page::Session(id) => self.session_actions(id),
-            Page::Disconnect(id) => self.disconnect_choices(id),
+            Page::Disconnect(id) => self.disconnect_choices(id, false),
+            Page::Reconnect(id) => self.disconnect_choices(id, true),
             Page::Keys => [
                 ("VS Code", "Command palette", "search_everywhere"),
                 ("DataGrip", "Find action", "search_everywhere"),
@@ -80,73 +108,7 @@ impl KoshWorkspace {
                 action: Choice::Keys(name),
             })
             .collect(),
-            Page::Drivers => EngineKind::all_builtin()
-                .iter()
-                .map(|engine| {
-                    let detail = if is_builtin(engine) {
-                        "Included · New connection".into()
-                    } else if let Some(pkg) = package(engine) {
-                        if pkg.path(root).exists() {
-                            "Verify · New connection".into()
-                        } else {
-                            format!("Install · {}", pkg.size_label())
-                        }
-                    } else {
-                        "Unavailable in this build".into()
-                    };
-                    Row {
-                        title: engine.display_name().into(),
-                        detail,
-                        icon: engine_icon(engine),
-                        action: Choice::Driver(engine.clone()),
-                    }
-                })
-                .collect(),
-            Page::Extensions => {
-                let enabled = self
-                    .extensions
-                    .loaded_extensions()
-                    .iter()
-                    .find(|e| {
-                        e.manifest.id == "sql-essentials"
-                            && e.manifest.driver.is_none()
-                            && e.manifest.entry_script.is_none()
-                    })
-                    .map(|e| e.manifest.enabled);
-                vec![Row {
-                    title: "SQL Essentials".into(),
-                    detail: match enabled {
-                        None => "Install · 3 snippets",
-                        Some(true) => "Disable",
-                        Some(false) => "Enable",
-                    }
-                    .into(),
-                    icon: IconName::Braces,
-                    action: Choice::Snippets(enabled),
-                }]
-            }
-            Page::Themes => self
-                .extensions
-                .themes()
-                .into_iter()
-                .map(|t| Row {
-                    title: t.name,
-                    detail: if self.prefs.active_theme_id == t.id {
-                        "Current"
-                    } else if t.is_dark {
-                        "Apply dark theme"
-                    } else {
-                        "Apply light theme"
-                    }
-                    .into(),
-                    icon: if t.is_dark {
-                        IconName::Moon
-                    } else {
-                        IconName::Sun
-                    },
-                    action: Choice::Theme(t.id),
-                })
-                .collect(),
+            Page::Drivers | Page::Themes | Page::Extensions => self.market_rows(page, filter),
             Page::Sources => match crate::registry::listings() {
                 Ok(list) => list
                     .into_iter()
@@ -224,6 +186,7 @@ impl KoshWorkspace {
             graph,
             page,
             selected: 0,
+            filter,
             rows,
         });
         if page == Page::Sessions {
@@ -268,7 +231,13 @@ impl KoshWorkspace {
 
     fn page_size(window: &Window, page: Page) -> usize {
         let height: f32 = window.viewport_size().height.into();
-        let reserved = if page == Page::Diagram { 365.0 } else { 210.0 };
+        let reserved = if page == Page::Diagram {
+            365.0
+        } else if page.install_from_file() {
+            256.0
+        } else {
+            210.0
+        };
         (((height.min(700.0) - reserved) / 46.0) as usize).clamp(1, 9)
     }
 
@@ -277,11 +246,28 @@ impl KoshWorkspace {
         let size = Self::page_size(window, sheet.page);
         let last = sheet.len().saturating_sub(1);
         let index = sheet.selected;
+        let (page, filter) = (sheet.page, sheet.filter);
         match key {
+            "1" | "2" | "3" if page.is_market() => {
+                let filter = match key {
+                    "1" => MarketFilter::All,
+                    "2" => MarketFilter::Installed,
+                    _ => MarketFilter::Available,
+                };
+                self.open_marketplace(page, filter, window, cx);
+            }
+            "f" if page.install_from_file() => self.install_from_picker(window, cx),
+            "w" if page.is_market() => cx.open_url("https://kosh.cc.cd/marketplace/"),
+            "p" if page == Page::Sources => {
+                cx.open_url("https://github.com/koshdb/registry/blob/main/CONTRIBUTING.md")
+            }
             "down" | "tab" => sheet.selected = if index == last { 0 } else { index + 1 },
             "up" | "backtab" => sheet.selected = if index == 0 { last } else { index - 1 },
             "backspace" | "left"
-                if matches!(sheet.page, Page::Session(_) | Page::Disconnect(_)) =>
+                if matches!(
+                    sheet.page,
+                    Page::Session(_) | Page::Disconnect(_) | Page::Reconnect(_)
+                ) =>
             {
                 self.open_sheet(Page::Sessions, window, cx);
             }
@@ -301,13 +287,13 @@ impl KoshWorkspace {
                 self.open_sheet(Page::Sources, window, cx)
             }
             "e" if matches!(sheet.page, Page::Drivers | Page::Themes | Page::Sources) => {
-                self.open_sheet(Page::Extensions, window, cx)
+                self.open_marketplace(Page::Extensions, filter, window, cx)
             }
             "t" if matches!(sheet.page, Page::Drivers | Page::Extensions | Page::Sources) => {
-                self.open_sheet(Page::Themes, window, cx)
+                self.open_marketplace(Page::Themes, filter, window, cx)
             }
             "d" if matches!(sheet.page, Page::Themes | Page::Extensions | Page::Sources) => {
-                self.open_sheet(Page::Drivers, window, cx)
+                self.open_marketplace(Page::Drivers, filter, window, cx)
             }
             _ => {}
         }
@@ -322,6 +308,7 @@ impl KoshWorkspace {
             return;
         };
         let page = sheet.page;
+        let row_title = row.title.clone();
         let action = row.action.clone();
         if let Choice::Open(next) = action {
             self.open_sheet(next, window, cx);
@@ -336,23 +323,31 @@ impl KoshWorkspace {
             Choice::Edit(id) => self.open_edit_connection_modal(id, window, cx),
             Choice::Connect(id) => self.connect_profile(id, false, window, cx),
             Choice::End(id) => self.end_session(id, window, cx),
-            Choice::Snippets(enabled) => {
-                let result = if let Some(on) = enabled {
-                    self.extensions.set_extension_enabled("sql-essentials", !on)
-                } else {
-                    self.extensions.install_sql_essentials()
-                };
-                match result {
+            Choice::Reconnect(id) => self.reconnect_session(id, window, cx),
+            Choice::InstallPack(pack) => match pack.install(&self.extensions) {
+                Ok(()) => {
+                    self.sync_completion_context();
+                    self.status_notice = format!("{} installed", row_title);
+                    if page == Page::Themes {
+                        self.choose_installed_theme(pack.id, window, cx);
+                    }
+                }
+                Err(error) => self.status_notice = format!("{row_title} · {error:#}"),
+            },
+            Choice::TogglePack(id, enabled) => {
+                match self.extensions.set_extension_enabled(&id, enabled) {
                     Ok(()) => {
                         self.sync_completion_context();
-                        self.status_notice = if enabled == Some(true) {
-                            "SQL Essentials disabled"
-                        } else {
-                            "SQL Essentials ready"
+                        self.status_notice = format!(
+                            "{} {}",
+                            row_title,
+                            if enabled { "enabled" } else { "disabled" }
+                        );
+                        if page == Page::Themes && enabled {
+                            self.choose_installed_theme(&id, window, cx);
                         }
-                        .into();
                     }
-                    Err(err) => self.status_notice = format!("SQL Essentials · {err:#}"),
+                    Err(error) => self.status_notice = format!("{row_title} · {error:#}"),
                 }
             }
             Choice::Keys(name) => {
@@ -599,21 +594,25 @@ impl KoshWorkspace {
                 self.session_name(id),
                 "Disconnect this session? Uncommitted changes can roll back and temporary tables will be lost. Your SQL tabs stay open.",
             ),
+            Page::Reconnect(id) => (
+                self.session_name(id),
+                "Reconnect all tabs? Uncommitted transactions can roll back and temporary tables will be lost. Kosh will not rerun your SQL.",
+            ),
             Page::Keys => (
                 "Choose a keyboard layout",
                 "Start with a familiar set of shortcuts. Your manual changes are preserved.",
             ),
             Page::Drivers => (
                 "Marketplace  /  Drivers",
-                "Official native drivers run with your permissions. Kosh checks each download before use.",
+                "Native drivers run with your permissions. Files must match this Kosh version and platform.",
             ),
             Page::Extensions => (
                 "Marketplace  /  Extensions",
-                "Add completions for previewing rows, counting groups and finding duplicates. No database access is required.",
+                "Install SQL completions offline or choose a verified extension.toml file. No database access is required.",
             ),
             Page::Themes => (
                 "Marketplace  /  Themes",
-                "Choose a theme to apply it to this workspace.",
+                "Choose a theme to apply. Installing a new theme leaves your current colors unchanged.",
             ),
             Page::Sources => (
                 "Registry  /  Source code",
@@ -625,7 +624,7 @@ impl KoshWorkspace {
             ),
             Page::Repair(_) => (
                 "Driver verification failed",
-                "Replace the local file with a verified download from the official GitHub release?",
+                "Replace this driver with a verified download or select a matching file from the official release?",
             ),
             Page::Install(..) => (
                 "Install driver and connect?",
@@ -696,10 +695,61 @@ impl KoshWorkspace {
                     .text_color(theme.text_secondary)
                     .child(message),
             );
+        if sheet.page.install_from_file() {
+            let mut tools = h_flex().items_center().gap_1().flex_wrap();
+            if sheet.page.is_market() {
+                for (filter, label) in [
+                    (MarketFilter::All, "All · 1"),
+                    (MarketFilter::Installed, "Installed · 2"),
+                    (MarketFilter::Available, "Available · 3"),
+                ] {
+                    let page = sheet.page;
+                    let button = Button::new(label).xsmall().label(label);
+                    tools = tools.child(
+                        (if sheet.filter == filter {
+                            button.primary()
+                        } else {
+                            button.ghost()
+                        })
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.open_marketplace(page, filter, w, cx)
+                        })),
+                    );
+                }
+                tools = tools.child(div().flex_1()).child(
+                    Button::new("marketplace-web")
+                        .ghost()
+                        .xsmall()
+                        .label("Downloads · W")
+                        .on_click(|_, _, cx| cx.open_url("https://kosh.cc.cd/marketplace/")),
+                );
+            }
+            content = content.child(
+                tools.child(
+                    Button::new("marketplace-file")
+                        .outline()
+                        .xsmall()
+                        .label("From file · F")
+                        .on_click(cx.listener(|this, _, w, cx| this.install_from_picker(w, cx))),
+                ),
+            );
+        } else if sheet.page == Page::Sources {
+            content = content.child(
+                Button::new("marketplace-register")
+                    .outline()
+                    .xsmall()
+                    .label("Register a package · P")
+                    .on_click(|_, _, cx| {
+                        cx.open_url("https://github.com/koshdb/registry/blob/main/CONTRIBUTING.md")
+                    }),
+            );
+        }
         if count == 0 {
             content = content.child(div().py_4().text_sm().child(
                 if sheet.page == Page::Sessions {
                     "No profiles yet. Save a connection to manage it here."
+                } else if sheet.page.is_market() {
+                    "No packages in this view. Select All to see the full catalog."
                 } else {
                     "No tables loaded. Connect or refresh the schema."
                 },
@@ -738,7 +788,10 @@ impl KoshWorkspace {
                     )
                 };
             let selected = i == sheet.selected;
-            let tone = if matches!(sheet.rows.get(i).map(|r| &r.action), Some(Choice::End(_))) {
+            let tone = if matches!(
+                sheet.rows.get(i).map(|r| &r.action),
+                Some(Choice::End(_) | Choice::Reconnect(_))
+            ) {
                 theme.danger
             } else {
                 theme.accent
@@ -812,7 +865,12 @@ impl KoshWorkspace {
                             .filter(|(page, _)| *page != sheet.page)
                             .map(|(page, label)| {
                                 Button::new(label).outline().xsmall().label(label).on_click(
-                                    cx.listener(move |this, _, w, cx| this.open_sheet(page, w, cx)),
+                                    cx.listener({
+                                        let filter = sheet.filter;
+                                        move |this, _, w, cx| {
+                                            this.open_marketplace(page, filter, w, cx)
+                                        }
+                                    }),
                                 )
                             }),
                         )

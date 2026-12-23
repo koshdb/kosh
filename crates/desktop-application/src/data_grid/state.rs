@@ -111,7 +111,10 @@ pub enum DataGridEvent {
         values: Vec<Value>,
     },
     RefreshRequested,
+    OpenTableSql,
     PageRequested(i32),
+    TableRequested(super::TableView),
+    TableMode(bool),
     WhereSubmitted(String),
     LoadMoreRequested,
     TransposedChanged(bool),
@@ -255,6 +258,9 @@ pub(crate) fn validate_sql_where_clause(clause: &str) -> Result<(), &'static str
     let trimmed = clause.trim();
     if trimmed.is_empty() {
         return Ok(());
+    }
+    if database_drivers::split_sql_statements(trimmed).len() != 1 {
+        return Err("Enter one filter expression. Run separate statements in the SQL editor.");
     }
     let upper = trimmed.to_ascii_uppercase();
     for bad_prefix in [
@@ -829,6 +835,8 @@ mod where_validation_tests {
     fn rejects_leading_operator_fragments_while_allowing_valid_clauses() {
         assert!(validate_sql_where_clause("").is_ok());
         assert!(validate_sql_where_clause("id = 52").is_ok());
+        assert!(validate_sql_where_clause("name = 'a;b';").is_ok());
+        assert!(validate_sql_where_clause("id = 1; SELECT 2").is_err());
         assert!(validate_sql_where_clause("ORDER BY id DESC").is_ok());
         assert!(validate_sql_where_clause("= 52").is_err());
         assert!(validate_sql_where_clause("LIKE '%rating%'").is_err());

@@ -18,21 +18,53 @@ printf '{"auto_check_updates":false}\n' > "$XDG_CONFIG_HOME/kosh/preferences.jso
 cat > "$XDG_CONFIG_HOME/kosh/connections.json" <<'JSON'
 [{"id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","name":"Inventory","engine":{"kind":"MySql"},"host":"127.0.0.1","port":3306,"database":"inventory","username":"reader","tls_mode":"Prefer","read_only":true,"environment":"Local","max_rows_per_page":150,"query_timeout_secs":20,"options":{}}]
 JSON
+if [[ ${2:-} == restored ]]; then
+    # A restored table renders inside its dock before the first interaction.
+    # The SQL document is a sibling in the same workspace, not a dock tab.
+    cat > "$XDG_CONFIG_HOME/kosh/console_tabs.json" <<'JSON'
+{"active_idx":0,"tabs":[
+  {"id":"061107cf-a17a-4f88-9e44-d89bf83859c4","title":"Orders","engine":{"kind":"MySql"},
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","database_name":"inventory",
+   "table_context":["78fd9b4b-3406-4e8c-a5a2-520246670bb7","inventory","orders"],
+   "view":{"browser":true,"pages":true,"size":100}},
+  {"id":"e00bd699-1389-4090-90ac-222205a9c6d2","title":"Query","engine":{"kind":"MySql"},
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","sql":"SELECT 1","saved_snapshot":"SELECT 1"},
+  {"id":"ab99422a-3846-4423-a46e-8c9a1364c114","title":"Draft","engine":{"kind":"MySql"},
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","sql":"SELECT 42","minimized":true}
+]}
+JSON
+fi
 start_window "$HOME/launch.log" "$1"
 trap 'stop_window; tail -c 8192 "$HOME/launch.log"; rm -rf "$HOME"' EXIT
 # Capture only the isolated fixture in CI. Compare each result to the preceding
 # state so a live window with an unresponsive keyboard cannot pass.
 exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
+    local frames=(layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved)
+    if [[ ${2:-} == restored ]]; then
+        frames=(table panel-menu dismissed reopened minimized restored sql quick-open draft)
+    fi
     mkdir -p "$output"
     xdotool windowfocus --sync "$window"
     xdotool windowsize --sync "$window" 720 480
     xdotool mousemove 1000 720
     sleep 1
-    for name in layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved; do
+    for name in "${frames[@]}"; do
         case "$name" in
-            layout) key="" ;;
-            workspace|closed) key=Escape ;;
+            layout|table) key="" ;;
+            workspace|closed|dismissed) key=Escape ;;
+            panel-menu|reopened) key=shift+F10 ;;
+            minimized)
+                xdotool key --clearmodifiers --delay 150 Up
+                key=Return
+                ;;
+            restored) key=ctrl+2 ;;
+            sql) key=ctrl+Tab ;;
+            quick-open) key=ctrl+p ;;
+            draft)
+                xdotool type --clearmodifiers --delay 12 'Restore Draft'
+                key=Return
+                ;;
             drivers) key=ctrl+alt+m ;;
             extensions) key=e ;;
             themes) key=t ;;
@@ -48,7 +80,7 @@ exercise_keyboard() {
                 # Password, Environment and TLS to the read-only switch.
                 xdotool key --clearmodifiers --delay 160 Tab Tab Tab Tab Tab Tab Tab Tab
                 # Toggle once in this offline fixture and check the saved value.
-                xdotool key --clearmodifiers --delay 160 space Tab Right
+                xdotool key --clearmodifiers --delay 160 space Tab
                 key=Left
                 ;;
             saved) key=shift+Return ;;
@@ -76,9 +108,46 @@ exercise_keyboard() {
             fi
         fi
         previous="$output/$name.png"
+        if [[ $name == minimized || $name == restored ]]; then
+            # Check the saved placement as well as the rendered frame.
+            python3 - "$XDG_CONFIG_HOME/kosh/workspace_layout.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+expected = [["KoshDataGridPanel", "center"]] if sys.argv[2] == "minimized" else []
+for _ in range(30):
+    layout = Path(sys.argv[1])
+    if layout.exists() and json.loads(layout.read_bytes())["minimized_panels"] == expected:
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Unexpected dock state after {sys.argv[2]}")
+PY
+        fi
+        if [[ $name == sql || $name == draft ]]; then
+            # Wait for the debounced save. Check tab selection and unsaved text.
+            python3 - "$XDG_CONFIG_HOME/kosh/console_tabs.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+hidden = sys.argv[2] == "sql"
+for _ in range(30):
+    session = json.loads(Path(sys.argv[1]).read_bytes())
+    draft = session["tabs"][2]
+    if (session["active_idx"] == (1 if hidden else 2)
+            and draft.get("minimized", False) == hidden
+            and draft["sql"] == "SELECT 42"):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Unexpected tab state after {sys.argv[2]}")
+PY
+        fi
     done
-    grep -Eq '"server_connection_limit"[[:space:]]*:[[:space:]]*"1"' "$XDG_CONFIG_HOME/kosh/connections.json"
-    grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
+    if [[ ${2:-} != restored ]]; then
+        grep -Eq '"browser_idle_secs"[[:space:]]*:[[:space:]]*"30"' "$XDG_CONFIG_HOME/kosh/connections.json"
+        grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
+    fi
     test ! -e "$XDG_CONFIG_HOME/kosh/history.json" || ! grep -q 'Inventory' "$XDG_CONFIG_HOME/kosh/history.json"
 }
 
@@ -102,7 +171,7 @@ for _ in {1..30}; do
             if [[ -n "${KOSH_UI_CAPTURE_DIR:-}" ]]; then
                 mkdir -p "$KOSH_UI_CAPTURE_DIR"
                 cp "$HOME/window.png" "$KOSH_UI_CAPTURE_DIR/startup.png"
-                exercise_keyboard "$KOSH_UI_CAPTURE_DIR"
+                exercise_keyboard "$KOSH_UI_CAPTURE_DIR" "${2:-}"
             fi
             if [[ "${KOSH_RENDERER:-auto}" == auto ]]; then
                 # XKillClient severs just this fixture's server connection.

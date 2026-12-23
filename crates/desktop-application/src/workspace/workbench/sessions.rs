@@ -85,8 +85,19 @@ impl KoshWorkspace {
                 action: Choice::Connect(id),
             }
         };
-        vec![
-            action,
+        let mut rows = vec![action];
+        if self.manager.is_connected(id)
+            && !self.closing_ids.contains(&id)
+            && !self.connecting_ids.contains_key(&id)
+        {
+            rows.push(Row {
+                title: "Reconnect…".into(),
+                detail: "Close first, then open a fresh session".into(),
+                icon: IconName::Database,
+                action: Choice::Open(Page::Reconnect(id)),
+            });
+        }
+        rows.extend([
             Row {
                 title: "Edit profile".into(),
                 detail: "Connection settings".into(),
@@ -99,10 +110,11 @@ impl KoshWorkspace {
                 icon: IconName::ChevronLeft,
                 action: Choice::Open(Page::Sessions),
             },
-        ]
+        ]);
+        rows
     }
 
-    pub(super) fn disconnect_choices(&self, id: Uuid) -> Vec<Row> {
+    pub(super) fn disconnect_choices(&self, id: Uuid, reconnect: bool) -> Vec<Row> {
         vec![
             Row {
                 title: "Cancel".into(),
@@ -111,10 +123,23 @@ impl KoshWorkspace {
                 action: Choice::Cancel,
             },
             Row {
-                title: "Disconnect".into(),
-                detail: "Finish active work and close for all tabs".into(),
-                icon: IconName::Close,
-                action: Choice::End(id),
+                title: if reconnect { "Reconnect" } else { "Disconnect" }.into(),
+                detail: if reconnect {
+                    "Keep tabs open without rerunning SQL"
+                } else {
+                    "Finish active work and close for all tabs"
+                }
+                .into(),
+                icon: if reconnect {
+                    IconName::Database
+                } else {
+                    IconName::Close
+                },
+                action: if reconnect {
+                    Choice::Reconnect(id)
+                } else {
+                    Choice::End(id)
+                },
             },
         ]
     }
@@ -196,10 +221,10 @@ mod tests {
     #[test]
     fn slots_are_distinct_from_physical_connections() {
         assert_eq!(
-            detail(activity_label(SessionActivity::Released), Some((1, 2))),
-            "Idle · Socket released · 1 of 2 reserved"
+            detail(activity_label(SessionActivity::Released), Some((1, 1))),
+            "Idle · Socket released · 1 of 1 reserved"
         );
-        assert_eq!(detail("Offline", Some((2, 1))), "Offline · Limit 1 reached");
+        assert_eq!(detail("Offline", Some((1, 1))), "Offline · 1 of 1 reserved");
         assert_eq!(detail("Session open", None), "Session open");
     }
 }

@@ -12,7 +12,9 @@ Kosh is an open-source desktop database client for macOS, Windows and Linux. Bro
 
 The standard installer includes one driver for MySQL and MariaDB. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
 
-Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. MySQL and MariaDB default to one profile per server in each running copy of Kosh. Choose two in the connection settings if you need a separate session. [See how limits work](docs/wiki/Workbench.md#control-server-load).
+Use the upper-left grip to switch or move a docked panel. Press **Shift+F10** for panel actions. [See workspace settings](docs/wiki/Workbench.md#choose-a-workspace).
+
+Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. Each running copy of Kosh reserves one profile per server address or database file. Disconnect before switching profiles on the same address. [See how limits work](docs/wiki/Workbench.md#control-server-load).
 
 [Release notes](https://github.com/koshdb/kosh/releases/tag/v0.6.2) · [Checksums](https://github.com/koshdb/kosh/releases/download/v0.6.2/SHA256SUMS.txt) · [Documentation](docs/wiki/Home.md) · [Discussions](https://github.com/koshdb/kosh/discussions) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
@@ -52,13 +54,13 @@ All official binaries and source archives are verified via [`SHA256SUMS.txt`](ht
 | **macOS** | **Homebrew Cask Tap** | `koshdb/tap/kosh` | **Live** | `brew install --cask koshdb/tap/kosh` | [koshdb/homebrew-tap](https://github.com/koshdb/homebrew-tap) · [Casks/kosh.rb](packaging/macos/kosh.rb) |
 | **macOS** | **Universal DMG / PKG / tar.gz** | `Kosh.app` | **Live** | Open `Kosh-0.6.2-universal.dmg` or `Kosh-0.6.2-universal.pkg` | [GitHub Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.2) |
 | **Windows** | **Scoop Bucket** | `koshdb/kosh` | **Live** | `scoop bucket add koshdb https://github.com/koshdb/scoop-bucket && scoop install kosh` | [koshdb/scoop-bucket](https://github.com/koshdb/scoop-bucket) · [kosh.json](packaging/windows/scoop/kosh.json) |
-| **Windows** | **Chocolatey** | `kosh` | Submitted | `choco install kosh` *(moderation pending)* | [chocolatey.org/packages/kosh](https://community.chocolatey.org/packages/kosh) · [nuspec](packaging/windows/chocolatey/kosh.nuspec) |
+| **Windows** | **Chocolatey** | `kosh` | **Approved** | `choco install kosh` | [chocolatey.org/packages/kosh](https://community.chocolatey.org/packages/kosh) · [nuspec](packaging/windows/chocolatey/kosh.nuspec) |
 | **Windows** | **Winget (`winget-pkgs`)** | `cd.cc.kosh.Kosh` | PR Open | `winget install cd.cc.kosh.Kosh` *(pending CLA & review)* | [`microsoft/winget-pkgs#508348`](https://github.com/microsoft/winget-pkgs/pull/508348) · [Manifests](packaging/windows/winget/) |
 | **Windows** | **MSI / NSIS / ZIP / MSIX** | `cd.cc.kosh.Kosh` | **Live** | Run `Kosh-0.6.2-x86_64.msi` or `Add-AppxPackage .\Kosh-0.6.2-x86_64.msix` | [MSIX Manifest](packaging/windows/msix/AppxManifest.xml) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.2) |
 | **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.6.2/Kosh-0.6.2-amd64.deb && sudo apt install ./Kosh-0.6.2-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.6.2) |
 | **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.6.2/Kosh-0.6.2-x86_64.rpm && sudo dnf install ./Kosh-0.6.2-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.2) |
 | **Linux** | **Nix Flake** | `github:koshdb/kosh` | **Live** | `nix run github:koshdb/kosh` | [`flake.nix`](flake.nix) |
-| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Direct download · listing pending | `chmod +x Kosh-0.6.2-x86_64.AppImage && ./Kosh-0.6.2-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
+| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Direct download · listing merged | `chmod +x Kosh-0.6.2-x86_64.AppImage && ./Kosh-0.6.2-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
 | **Linux** | **Arch Linux AUR** | `kosh` / `kosh-bin` | Recipe Synced | `cd packaging/linux/arch/kosh-bin && makepkg -si` | [`packaging/linux/arch/`](packaging/linux/arch/) |
 | **Linux** | **Flatpak / Flathub** | `cd.cc.kosh.Kosh` | Offline Verified | `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml` | [`flathub#11653` Archive](https://github.com/flathub/flathub/pull/11653) · [Manifest](packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
 | **Linux** | **Snapcraft** | `kosh` | Recipe Ready | `snapcraft pack` *(from `packaging/linux/snap/`)* | [`snapcraft.yaml`](packaging/linux/snap/snapcraft.yaml) |

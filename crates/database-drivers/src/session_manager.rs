@@ -13,12 +13,12 @@ use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResul
 use driver_plugin_sdk::DriverManifest;
 use tokio_util::sync::CancellationToken;
 
+mod idle;
+pub use idle::open_with_idle;
 mod managed;
 use managed::ManagedSession;
 mod server_limits;
-pub use server_limits::{profile_limit, server_connection_limit};
-#[cfg(feature = "driver-mysql")]
-pub(crate) use server_limits::endpoint;
+pub use server_limits::{endpoint, server_connection_limit};
 use server_limits::{Permit, ServerLimits};
 
 static INIT_RUSTLS_PROVIDER: Once = Once::new();
@@ -182,61 +182,64 @@ pub fn is_builtin(engine: &EngineKind) -> bool {
 
 pub async fn open_native_session(profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
     ensure_tls_crypto_provider();
-    let session: Arc<dyn DatabaseSession> = match &profile.engine {
+    open_with_idle(profile, |p| Box::pin(connect_native(p))).await
+}
+
+async fn connect_native(profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
+    match &profile.engine {
         #[cfg(feature = "driver-sqlite")]
-        EngineKind::Sqlite => Arc::new(crate::sqlite_driver::SqliteSession::connect(profile).await?),
+        EngineKind::Sqlite => Ok(Arc::new(crate::sqlite_driver::SqliteSession::connect(profile).await?)),
         #[cfg(feature = "driver-libsql")]
         EngineKind::LibSql => {
             if crate::libsql_driver::LibSqlSession::remote_target(profile).is_some() {
-                Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?)
+                Ok(Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?))
             } else {
                 #[cfg(feature = "driver-sqlite")]
                 {
-                    Arc::new(
+                    Ok(Arc::new(
                         crate::sqlite_driver::SqliteSession::connect_with_engine(
                             profile,
                             EngineKind::LibSql,
                         )
                         .await?,
-                    )
+                    ))
                 }
                 #[cfg(not(feature = "driver-sqlite"))]
                 {
-                    Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?)
+                    Ok(Arc::new(crate::libsql_driver::LibSqlSession::connect(profile).await?))
                 }
             }
         }
         #[cfg(feature = "driver-duckdb")]
         EngineKind::DuckDb => {
-            Arc::new(crate::duckdb_driver::DuckDbSession::connect(profile).await?)
+            Ok(Arc::new(crate::duckdb_driver::DuckDbSession::connect(profile).await?))
         }
         #[cfg(feature = "driver-postgres")]
         EngineKind::PostgreSql => {
-            Arc::new(crate::postgresql_driver::PostgresSession::connect(profile).await?)
+            Ok(Arc::new(crate::postgresql_driver::PostgresSession::connect(profile).await?))
         }
         #[cfg(feature = "driver-mysql")]
         EngineKind::MySql | EngineKind::MariaDb => {
-            Arc::new(crate::mysql_mariadb_driver::MysqlSession::connect(profile).await?)
+            Ok(Arc::new(crate::mysql_mariadb_driver::MysqlSession::connect(profile).await?))
         }
         #[cfg(feature = "driver-mongodb")]
         EngineKind::MongoDb => {
-            Arc::new(crate::mongodb_driver::MongoSession::connect(profile).await?)
+            Ok(Arc::new(crate::mongodb_driver::MongoSession::connect(profile).await?))
         }
         #[cfg(feature = "driver-redis")]
         EngineKind::Redis | EngineKind::Valkey => {
-            Arc::new(crate::redis_valkey_driver::RedisValkeySession::connect(profile).await?)
+            Ok(Arc::new(crate::redis_valkey_driver::RedisValkeySession::connect(profile).await?))
         }
         #[cfg(feature = "driver-clickhouse")]
         EngineKind::ClickHouse => {
-            Arc::new(crate::clickhouse_driver::ClickHouseSession::connect(profile).await?)
+            Ok(Arc::new(crate::clickhouse_driver::ClickHouseSession::connect(profile).await?))
         }
         #[cfg(feature = "driver-mssql")]
         EngineKind::SqlServer => {
-            Arc::new(crate::sql_server_driver::MssqlSession::connect(profile).await?)
+            Ok(Arc::new(crate::sql_server_driver::MssqlSession::connect(profile).await?))
         }
         other => bail!("{} is not included in this driver", other.display_name()),
-    };
-    Ok(session)
+    }
 }
 
 type CatalogRequest = OnceCell<Result<Arc<CatalogSnapshot>, String>>;

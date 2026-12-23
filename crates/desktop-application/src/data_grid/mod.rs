@@ -35,6 +35,8 @@ use crate::theme_and_preferences_bridge::{
 
 pub mod relation_navigation;
 pub mod state;
+mod table_view;
+pub use table_view::TableView;
 
 pub use state::*;
 
@@ -78,12 +80,17 @@ pub struct DataGridView {
     // Filtering & sorting via display row index map so CellCoord edits stay exact
     filter_input: Entity<InputState>,
     filter_enabled: bool,
+    jump_input: Entity<InputState>,
+    jump_open: bool,
+    jump_invalid: bool,
     where_input: Entity<InputState>,
     applied_where: String,
     show_where_bar: bool,
     where_suggestions_open: bool,
     where_suggestion_ix: usize,
     where_suggestion_user_nav: bool,
+    table_view: Option<TableView>,
+    extra_tools: bool,
     where_history: Vec<String>,
     where_box_bounds: Option<Bounds<Pixels>>,
     where_assist_bounds: Option<Bounds<Pixels>>,
@@ -131,6 +138,7 @@ pub struct DataGridView {
     loading_status: Option<String>,
     viewer_scroll: UniformListScrollHandle,
     collapsed_scopes: HashSet<String>,
+    selection_document: Option<Entity<InputState>>,
     cached_viewer_lines: Vec<FoldLine>,
     cached_viewer_scopes: Vec<String>,
 
@@ -159,8 +167,31 @@ impl DataGridView {
                 .placeholder("Filter visible rows...")
                 .clean_on_escape()
         });
+        let jump_input = cx.new(|cx| InputState::new(window, cx).placeholder("Row number"));
+        let sub_jump = cx.subscribe_in(&jump_input, window, |this, inp, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::PressEnter { .. } => {
+                    let Some(offset) = table_view::row_offset(&inp.read(cx).value()) else {
+                        this.jump_invalid = true;
+                        cx.notify();
+                        return;
+                    };
+                    if let Some(mut view) = this.table_view.clone() {
+                        view.pages = true;
+                        view.offset = offset;
+                        this.jump_open = false;
+                        this.focus_handle.focus(window);
+                        cx.emit(DataGridEvent::TableRequested(view));
+                    }
+                }
+                InputEvent::Change => this.jump_invalid = false,
+                InputEvent::Blur => this.jump_open = false,
+                _ => return,
+            }
+            cx.notify();
+        });
         let where_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("WHERE clause (Enter to query table)...")
+            InputState::new(window, cx).placeholder("Filter rows · Enter to apply")
         });
         let col_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Find column or field...")
@@ -263,12 +294,17 @@ impl DataGridView {
             pinned_data_cols: metrics.pinned_data_cols.min(6),
             filter_input,
             filter_enabled: true,
+            jump_input,
+            jump_open: false,
+            jump_invalid: false,
             where_input,
             applied_where: String::new(),
             show_where_bar: initial_where_bar,
             where_suggestions_open: false,
             where_suggestion_ix: 0,
             where_suggestion_user_nav: false,
+            table_view: None,
+            extra_tools: false,
             where_history: Vec::new(),
             where_box_bounds: None,
             where_assist_bounds: None,
@@ -310,10 +346,11 @@ impl DataGridView {
             loading_status: None,
             viewer_scroll: UniformListScrollHandle::new(),
             collapsed_scopes: HashSet::new(),
+            selection_document: None,
             cached_viewer_lines: Vec::new(),
             cached_viewer_scopes: Vec::new(),
             theme: metrics.theme,
-            _subs: vec![sub_enter, sub_filter, sub_where, sub_col_search],
+            _subs: vec![sub_enter, sub_filter, sub_jump, sub_where, sub_col_search],
         }
     }
 
@@ -412,6 +449,8 @@ impl DataGridView {
 
     pub fn is_internal_input_focus(&self, fh: &FocusHandle, cx: &App) -> bool {
         self.filter_input.read(cx).focus_handle(cx) == *fh
+            || self.selection_document.as_ref().is_some_and(|doc| doc.focus_handle(cx) == *fh)
+            || self.jump_input.read(cx).focus_handle(cx) == *fh
             || self.where_input.read(cx).focus_handle(cx) == *fh
             || self.col_search_input.read(cx).focus_handle(cx) == *fh
             || self.edit_input.read(cx).focus_handle(cx) == *fh
@@ -419,7 +458,6 @@ impl DataGridView {
 
     pub fn submit_where_clause(&mut self, clause: String, cx: &mut Context<Self>) {
         let trimmed = clause.trim().to_string();
-        self.applied_where = trimmed.clone();
         self.where_suggestions_open = false;
         if !trimmed.is_empty() {
             self.where_history.retain(|h| h != &trimmed);
@@ -431,12 +469,21 @@ impl DataGridView {
     }
 
     pub fn clear_where_clause(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.applied_where.clear();
         self.where_suggestions_open = false;
         self.where_input
             .update(cx, |inp, cx| inp.set_value("", window, cx));
         cx.emit(DataGridEvent::WhereSubmitted(String::new()));
         cx.notify();
+    }
+
+    pub fn focus_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(doc) = &self.selection_document {
+            doc.update(cx, |ed, cx| ed.open_search(window, cx));
+        } else if self.table_view.as_ref().is_some_and(|v| v.browser) {
+            self.focus_where(window, cx);
+        } else {
+            self.focus_filter(window, cx);
+        }
     }
 
     pub fn focus_where(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -621,7 +668,8 @@ impl DataGridView {
 
     pub fn trigger_load_more_if_needed(&mut self, cx: &mut Context<Self>) {
         let cur_total = self.result.grid.row_count + self.staged.inserted_rows.len();
-        if self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS
+        if self.table_view.as_ref().is_none_or(|v| !v.pages) && self.loading_status.is_none()
+            && self.result.has_more && !self.loading_more && cur_total < MAX_PROGRESSIVE_ROWS
             && self.staged.inserted_rows.is_empty() && !self.filter_enabled_with_text(cx)
         {
             self.loading_more = true;
@@ -851,6 +899,7 @@ impl DataGridView {
     }
 
     pub fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.extra_tools = true;
         self.filter_input.update(cx, |inp, cx| inp.focus(window, cx));
     }
 
@@ -962,6 +1011,7 @@ impl DataGridView {
             .collect();
 
         if let Some((col_ix, asc)) = self.sort_col
+            && self.table_view.as_ref().is_none_or(|v| v.sort.is_none())
             && col_ix < cols
         {
             rows.sort_by(|&a, &b| {
@@ -983,6 +1033,7 @@ impl DataGridView {
 
     pub fn set_view_mode(&mut self, mode: ResultViewMode, cx: &mut Context<Self>) {
         if self.view_mode != mode {
+            self.selection_document = None;
             self.view_mode = mode;
             self.view_mode_explicitly_set = true;
             if mode == ResultViewMode::Table {
@@ -1147,7 +1198,35 @@ impl DataGridView {
         format_ascii_box_table(&headers, &right_align, &table_rows, max_col_width)
     }
 
+    fn toggle_document_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection_document.take().is_some() {
+            self.rebuild_viewer_lines();
+            self.focus_handle.focus(window);
+        } else {
+            // Keep only one rendered representation. In particular, do not
+            // retain a second editor per tab for ordinary grid browsing.
+            self.cached_viewer_lines = Vec::new();
+            self.cached_viewer_scopes = Vec::new();
+            let text = match self.view_mode {
+                ResultViewMode::Json => serde_json::to_string_pretty(
+                    &self.rows_as_json_value(&self.display_rows)
+                ).expect("JSON values always serialize"),
+                ResultViewMode::Text => self.rows_as_ascii_table(&self.display_rows, None),
+                ResultViewMode::Table => return,
+            };
+            let doc = cx.new(|cx| InputState::new(window, cx)
+                .multi_line(true)
+                .soft_wrap(false)
+                .searchable(true)
+                .default_value(text));
+            doc.focus_handle(cx).focus(window);
+            self.selection_document = Some(doc);
+        }
+        cx.notify();
+    }
+
     fn rebuild_viewer_lines(&mut self) {
+        self.selection_document = None;
         let rows = &self.display_rows;
         match self.view_mode {
             ResultViewMode::Table => {
@@ -2398,6 +2477,18 @@ impl DataGridView {
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        if self.selection_document.as_ref().is_some_and(|doc| doc.focus_handle(cx).is_focused(window)) {
+            return;
+        }
+        if self.jump_open && self.jump_input.read(cx).focus_handle(cx).is_focused(window) {
+            if key == "escape" {
+                self.jump_open = false;
+                self.focus_handle.focus(window);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         let mods = ev.keystroke.modifiers;
 
         if self.col_search_open {
@@ -2502,7 +2593,9 @@ impl DataGridView {
             cx.stop_propagation();
             return;
         }
-        if shortcut_matches(cx, "grid_focus_where", &ev.keystroke) {
+        if shortcut_matches(cx, "grid_focus_where", &ev.keystroke)
+            || (self.table_view.as_ref().is_some_and(|v| v.browser) && shortcut_matches(cx, "find_in_tab", &ev.keystroke))
+        {
             self.focus_where(window, cx);
             cx.stop_propagation();
             return;
@@ -3183,9 +3276,7 @@ impl DataGridView {
                     String::new(),
                     false,
                     Box::new(move |this, _, cx| {
-                        this.sort_col = Some((hcol, true));
-                        this.rebuild_display_rows(cx);
-                        cx.notify();
+                        this.sort_grid(Some((hcol, true)), cx);
                     }),
                 ))
                 .child(item_row(
@@ -3194,9 +3285,7 @@ impl DataGridView {
                     String::new(),
                     false,
                     Box::new(move |this, _, cx| {
-                        this.sort_col = Some((hcol, false));
-                        this.rebuild_display_rows(cx);
-                        cx.notify();
+                        this.sort_grid(Some((hcol, false)), cx);
                     }),
                 ))
                 .when(is_sorted, |c| {
@@ -3206,9 +3295,7 @@ impl DataGridView {
                         String::new(),
                         false,
                         Box::new(|this, _, cx| {
-                            this.sort_col = None;
-                            this.rebuild_display_rows(cx);
-                            cx.notify();
+                            this.sort_grid(None, cx);
                         }),
                     ))
                 })
@@ -3685,7 +3772,7 @@ impl DataGridView {
                 } else if is_deleted {
                     SharedString::from("×")
                 } else {
-                    SharedString::from((r + 1).to_string())
+                    SharedString::from((r + 1 + grid_view.read(cx).result.page_offset).to_string())
                 }),
             )
             .into_any_element()
@@ -4876,6 +4963,7 @@ impl Render for DataGridView {
             // 1. Active Connection / Table Context + Schema-Aware WHERE Filter Strip
             .when(col_count > 0 || self.context_label.is_some() || has_where_source, |root| {
                 let ge_where_bounds = cx.entity().clone();
+                let browsing = self.table_view.as_ref().is_some_and(|v| v.browser);
                 let mut ctx_tooltip = format!("{context_text}\n{} visible / {} loaded row(s) · {} col(s)", vis_row_count, total_raw_rows, col_count);
                 if let Some((sc, asc)) = self.sort_col
                     && let Some(meta) = self.result.columns.get(sc)
@@ -4907,6 +4995,7 @@ impl Render for DataGridView {
                         .w_full()
                         .flex_wrap()
                         .px_2()
+                    .pl(cx.theme().panel_grip_inset().max(px(8.)))
                         .py_1()
                         .gap_1p5()
                         .items_center()
@@ -4918,7 +5007,14 @@ impl Render for DataGridView {
                                 .ghost()
                                 .compact()
                                 .with_size(btn_sz)
-                                .tooltip(ctx_tooltip)
+                                .tooltip(if browsing {
+                                    format!("Open SQL editor · {ctx_tooltip}")
+                                } else {
+                                    ctx_tooltip
+                                })
+                                .when(browsing, |button| button.on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(DataGridEvent::OpenTableSql);
+                                })))
                                 .child(
                                     h_flex()
                                         .gap_1()
@@ -4926,7 +5022,7 @@ impl Render for DataGridView {
                                         .max_w(px(280.0))
                                         .min_w_0()
                                         .child(
-                                            Icon::new(IconName::Database)
+                                            Icon::new(if browsing { IconName::SquareTerminal } else { IconName::Database })
                                                 .size(px(12.0))
                                                 .text_color(theme.accent),
                                         )
@@ -5139,6 +5235,9 @@ impl Render for DataGridView {
                                     )
                                 })
                         })
+                        .when_some(self.table_view.as_ref().filter(|v| v.browser || v.pages), |strip, view| {
+                            strip.child(self.page_controls(view, cx))
+                        })
                         .when_some(filter_badge, |strip, badge_txt| {
                             strip.child(
                                 div()
@@ -5158,7 +5257,7 @@ impl Render for DataGridView {
                         }),
                 )
             })
-            .when(col_count > 0 || has_staged, |grid| grid.child(
+            .when(has_staged || (col_count > 0 && (self.table_view.as_ref().is_none_or(|v| !v.browser) || self.extra_tools || filter_has_text || self.view_mode != ResultViewMode::Table)), |grid| grid.child(
                 h_flex()
                     .w_full()
                     .flex_wrap()
@@ -5257,6 +5356,15 @@ impl Render for DataGridView {
                                     )
                                 }),
                             )
+                            .when(self.view_mode != ResultViewMode::Table, |h| {
+                                h.child(Button::new("select-document")
+                                    .compact()
+                                    .ghost()
+                                    .with_size(btn_sz)
+                                    .label(if self.selection_document.is_some() { "Fold view" } else { "Select text" })
+                                    .tooltip("Switch between folding and selectable read-only text")
+                                    .on_click(cx.listener(|this, _, w, cx| this.toggle_document_selection(w, cx))))
+                            })
                             .when(self.view_mode == ResultViewMode::Table, |h| {
                                 let tr_btn = Button::new("grid-transpose")
                                     .compact()
@@ -5852,7 +5960,11 @@ impl Render for DataGridView {
                         ),
                 )
             })
-            .when(col_count > 0 && self.view_mode != ResultViewMode::Table, |this| {
+            .when_some(self.selection_document.clone(), |this, doc| {
+                this.child(div().flex_1().min_h_0().w_full().overflow_hidden()
+                    .child(Input::new(&doc).disabled(true).h_full()))
+            })
+            .when(col_count > 0 && self.view_mode != ResultViewMode::Table && self.selection_document.is_none(), |this| {
                 let total_lines = self.cached_viewer_lines.len();
                 let list = uniform_list(
                     "datagrid-structured-viewer",
@@ -5990,13 +6102,7 @@ impl Render for DataGridView {
                                 this.suppress_next_header_click = false;
                                 return;
                             }
-                            this.sort_col = match this.sort_col {
-                                Some((sc, true)) if sc == c => Some((c, false)),
-                                Some((sc, false)) if sc == c => None,
-                                _ => Some((c, true)),
-                            };
-                            this.rebuild_display_rows(cx);
-                            cx.notify();
+                            this.cycle_sort(c, cx);
                         }))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -6173,7 +6279,10 @@ impl Render for DataGridView {
                             let (r_vis_start, r_vis_end, r_left_sp, r_right_sp) =
                                 visible_col_window(&view.col_widths[row_pin_n..], -f32::from(row_hx).min(0.0), row_vp_w);
 
-                            let need_more = range.end + 36 >= view.display_rows.len()
+                            let need_more = view.table_view.as_ref().is_none_or(|v| !v.pages)
+                                && view.loading_status.is_none()
+                                && view.scroll_handle.0.borrow().base_handle.offset().y < px(0.)
+                                && range.end + 3 >= view.display_rows.len()
                                 && view.result.has_more
                                 && view.staged.inserted_rows.is_empty()
                                 && !view.filter_enabled_with_text(cx)
@@ -6730,7 +6839,10 @@ impl Render for DataGridView {
                                     row_vp_w,
                                 );
 
-                            let need_more = r_vis_end + 16 >= view.display_rows.len()
+                            let need_more = view.table_view.as_ref().is_none_or(|v| !v.pages)
+                                && view.loading_status.is_none()
+                                && row_hx < px(0.)
+                                && r_vis_end + 3 >= view.display_rows.len()
                                 && view.result.has_more
                                 && view.staged.inserted_rows.is_empty()
                                 && !view.filter_enabled_with_text(cx)
@@ -6770,13 +6882,7 @@ impl Render for DataGridView {
                                 .hover(|s| s.bg(theme.bg_elevated))
                                 .on_click(move |_, _, cx| {
                                     ge_sort.update(cx, |this, cx| {
-                                        this.sort_col = match this.sort_col {
-                                            Some((sc, true)) if sc == c => Some((c, false)),
-                                            Some((sc, false)) if sc == c => None,
-                                            _ => Some((c, true)),
-                                        };
-                                        this.rebuild_display_rows(cx);
-                                        cx.notify();
+                                        this.cycle_sort(c, cx);
                                     });
                                 })
                                 .on_mouse_down(MouseButton::Right, move |ev: &MouseDownEvent, window, cx| {

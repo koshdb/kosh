@@ -1,4 +1,4 @@
-use gpui::{App, AppContext, Context, Entity, Window};
+use gpui::{App, AppContext, Context, Entity, Focusable, Window};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use crate::code_completion_provider::KoshCompletionProvider;
 use crate::data_grid::relation_navigation::{
     build_mongodb_relation_query, infer_logical_foreign_keys,
 };
-use crate::data_grid::{DataGridEvent, DataGridView, GridMetricsConfig};
+use crate::data_grid::{DataGridEvent, DataGridView, GridMetricsConfig, TableView};
 use crate::crash_diagnostics::record_diag_error;
 use crate::toast_notifications::{
     ActionToast, ToastLevel, push_action_toast, push_simple_toast,
@@ -35,6 +35,40 @@ use super::persistence_helpers::*;
 use super::state::*;
 
 use super::KoshWorkspace;
+
+// The editor opens with an executable first page. Unlike the grid it needs no
+// extra row to detect the next page.
+pub(super) fn table_editor_query(
+    engine: &EngineKind,
+    schema: Option<&str>,
+    table: &str,
+    rows: usize,
+) -> String {
+    match engine {
+        EngineKind::MongoDb => {
+            let name = serde_json::json!(table);
+            format!("{{\n  \"find\": {name},\n  \"filter\": {{}},\n  \"limit\": {rows}\n}}")
+        }
+        EngineKind::Redis | EngineKind::Valkey => format!("SCAN 0 MATCH {table} COUNT {rows}"),
+        _ => bounded_table_sql(engine, schema, table, None, rows),
+    }
+}
+
+fn bounded_table_sql(
+    engine: &EngineKind,
+    schema: Option<&str>,
+    table: &str,
+    predicate: Option<String>,
+    rows: usize,
+) -> String {
+    let target = engine.quote_table_ref(schema, table);
+    let filter = predicate.map(|p| format!(" WHERE {p}")).unwrap_or_default();
+    if *engine == EngineKind::SqlServer {
+        format!("SELECT TOP ({rows}) * FROM {target}{filter};")
+    } else {
+        format!("SELECT * FROM {target}{filter} LIMIT {rows};")
+    }
+}
 
 // Manual queries can contain joins, expressions, filters or an explicit order.
 // An inferred table name is never enough to reconstruct their next page.
@@ -283,23 +317,48 @@ impl KoshWorkspace {
                         cx,
                     );
                 }
+                DataGridEvent::OpenTableSql => {
+                    if this.tabs.get(this.active_tab_idx).is_some_and(|tab| tab.id == tab_id) {
+                        this.show_table(false, window, cx);
+                    }
+                }
                 DataGridEvent::RefreshRequested => {
                     if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id)
                         && tab.table_context.is_some()
                     {
                         let clause = tab.active_table_where.clone().unwrap_or_default();
-                        this.apply_table_where_filter(tab_id, clause, window, cx);
+                        this.apply_table_request(tab_id, clause, tab.view.clone(), window, cx);
                     } else {
                         this.run_active_query(window, cx);
                     }
                 }
+                DataGridEvent::TableMode(pages) => {
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.view.pages = *pages;
+                        this.schedule_console_save(window,cx);
+                    }
+                }
+                DataGridEvent::TableRequested(view) => {
+                    if let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id) {
+                        let clause = tab.active_table_where.clone().unwrap_or_default();
+                        this.apply_table_request(tab_id, clause, view.clone(), window, cx);
+                    }
+                }
                 DataGridEvent::PageRequested(delta) => {
-                    this.status_notice = if *delta > 0 {
-                        "Scroll down in the Data Grid to automatically load more rows.".to_string()
-                    } else {
-                        "At beginning of result set.".to_string()
+                    let Some(tab) = this.tabs.iter().find(|t| t.id == tab_id && t.table_context.is_some()) else { return };
+                    let Some(grid) = tab.grid.as_ref() else { return };
+                    let result = grid.read(cx).result();
+                    let mut view = tab.view.clone();
+                    let size = view.page_size(this.prefs.progressive_page_size);
+                    view.offset = match delta {
+                        0 => 0,
+                        -1 if result.page_offset > 0 => result.page_offset.saturating_sub(size),
+                        1 if result.has_more => result.page_offset.saturating_add(result.grid.row_count),
+                        _ => return,
                     };
-                    cx.notify();
+                    view.pages = true;
+                    let clause = tab.active_table_where.clone().unwrap_or_default();
+                    this.apply_table_request(tab_id, clause, view, window, cx);
                 }
                 DataGridEvent::WhereSubmitted(clause) => {
                     this.apply_table_where_filter(tab_id, clause.clone(), window, cx);
@@ -401,6 +460,9 @@ impl KoshWorkspace {
         let (editor, grid, subs) = Self::create_tab_entities(
             tab.id, &tab.engine, sql, theme, prefs, completion_provider, window, cx,
         );
+        if tab.table_context.is_some() {
+            grid.update(cx, |g,cx| g.set_table_view(Some(tab.view.clone()),cx));
+        }
         if let Some(filter) = tab.active_table_where.as_deref() {
             grid.update(cx, |g, cx| g.set_where_clause(filter, window, cx));
         }
@@ -547,12 +609,14 @@ impl KoshWorkspace {
         let sql = if engine == EngineKind::MongoDb {
             build_mongodb_relation_query(&target_table, &filter_col, &values, limit)
         } else {
-            let ref_table = engine.quote_table_ref(target_schema.as_deref(), &target_table);
             let ref_col = engine.quote_identifier(&filter_col);
-            match build_fk_where_clause(&ref_col, &values) {
-                Some(cond) => format!("SELECT * FROM {ref_table} WHERE {cond} LIMIT {limit};"),
-                None => format!("SELECT * FROM {ref_table} LIMIT {limit};"),
-            }
+            bounded_table_sql(
+                &engine,
+                target_schema.as_deref(),
+                &target_table,
+                build_fk_where_clause(&ref_col, &values),
+                limit,
+            )
         };
 
         let title = custom_title.unwrap_or_else(|| {
@@ -594,6 +658,24 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.browsing()
+            && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
+            && !self.tabs[self.active_tab_idx].editor.as_ref().is_some_and(|e| e.focus_handle(cx).is_focused(window))
+        {
+            self.refresh_table_view(window, cx);
+        } else {
+            self.run_editor_query(run_entire_script, window, cx);
+        }
+    }
+
+    pub(super) fn refresh_table_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+            let filter = tab.active_table_where.clone().unwrap_or_default();
+            self.apply_table_request(tab.id, filter, tab.view.clone(), window, cx);
+        }
+    }
+
+    pub(super) fn run_editor_query(&mut self, run_entire_script: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
@@ -745,11 +827,13 @@ impl KoshWorkspace {
         let ctx_lbl = self.format_context_label(Some(conn_id), hist_db_name.as_deref(), None);
         let next_gen = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.active_table_where = None;
+            tab.view = TableView::default();
             tab.result_generation = tab.result_generation.wrapping_add(1);
             if let Some(grid) = &tab.grid {
                 grid.update(cx, |g, cx| {
                     g.set_context_label(ctx_lbl, cx);
                     g.set_where_clause("", window, cx);
+                    g.set_table_view(None, cx);
                     g.set_loading(
                         Some(if run_entire_script {
                             "Executing full script...".to_string()
@@ -1257,6 +1341,9 @@ impl KoshWorkspace {
         let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
         self.active_tab_idx = ix;
+        if std::mem::take(&mut self.tabs[ix].minimized) {
+            self.status_notice = format!("Restored '{}'.", self.tabs[ix].title);
+        }
         self.tabs[ix].last_used_seq = use_seq;
         self.prune_idle_tabs(cx);
         let conn_id = self.tabs[ix].connection_id;
@@ -1287,7 +1374,9 @@ impl KoshWorkspace {
         }
         self.sync_active_dock_panels_lazily(window, cx);
         if let Some(section) = focused_section
-            && let Some(handle) = self.section_focus_handle(section, cx)
+            && let Some(handle) = self.section_focus_handle(
+                if self.browsing() { WorkspaceSection::DataGrid } else { section }, cx
+            )
         {
             handle.focus(window);
         }
@@ -1334,6 +1423,11 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.browsing() {
+            self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+            cx.notify();
+            return;
+        }
         if !self.prefs.auto_reveal_grid_on_run {
             return;
         }
@@ -1449,24 +1543,13 @@ impl KoshWorkspace {
 
         let existing_ix = self.find_table_tab_ix(conn_id, &schema, &tname);
         let target_ix = if let Some(ix) = existing_ix {
-            self.tabs[ix].minimized = false;
             if !self.prefs.link_active_panels_only {
                 self.reveal_section_preserving_focus(WorkspaceSection::QueryEditor, window, cx);
             }
             self.activate_console_tab(ix, true, window, cx);
             ix
         } else {
-            let sql_preview = if engine.query_language() == database_domain::QueryLanguage::Sql {
-                format!(
-                    "SELECT * FROM {} LIMIT {page_size};",
-                    engine.quote_table_ref(schema.as_deref(), &tname)
-                )
-            } else if engine == EngineKind::MongoDb {
-                format!("{{\n  \"find\": \"{tname}\",\n  \"filter\": {{}},\n  \"limit\": {page_size}\n}}")
-            } else {
-                format!("SCAN 0 MATCH {tname} COUNT {page_size}")
-            };
-
+            let sql_preview = table_editor_query(&engine, schema.as_deref(), &tname, page_size);
             let mut new_tab = Self::build_tab(
                 format!("{} ({})", tname, engine.short_badge()),
                 Some(conn_id),
@@ -1479,6 +1562,7 @@ impl KoshWorkspace {
                 cx,
             );
             new_tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
+            new_tab.view.browser = self.prefs.open_tables_in_browser;
             new_tab.database_name = if engine == EngineKind::SqlServer {
                 session.active_database()
             } else {
@@ -1495,7 +1579,14 @@ impl KoshWorkspace {
 
         let tab_id = self.tabs[target_ix].id;
         self.ensure_tab_hydrated(target_ix, window, cx);
-        self.tabs[target_ix].active_table_where = None;
+        if existing_ix.is_some() {
+            let tab = &self.tabs[target_ix];
+            let clause = tab.active_table_where.clone().unwrap_or_default();
+            let view = tab.view.clone();
+            self.apply_table_request(tab_id, clause, view, window, cx);
+            return;
+        }
+        let view = self.tabs[target_ix].view.clone();
         self.tabs[target_ix].result_generation =
             self.tabs[target_ix].result_generation.wrapping_add(1);
         let expected_gen = self.tabs[target_ix].result_generation;
@@ -1508,6 +1599,7 @@ impl KoshWorkspace {
             grid.update(cx, |g, cx| {
                 g.set_context_label(ctx_lbl, cx);
                 g.set_where_clause("", window, cx);
+                g.set_table_view(Some(view.clone()), cx);
             });
         }
 
@@ -1549,6 +1641,7 @@ impl KoshWorkspace {
             tname,
             fks,
             None,
+            view,
             page_size,
             expected_gen,
             true,
@@ -1564,11 +1657,26 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab_ix) = self.tabs.iter().position(|t| t.id == tab_id) else {
-            return;
-        };
+        let Some(tab) = self.tabs.iter().find(|t|t.id==tab_id) else { return };
+        let mut view = tab.view.clone();
+        view.offset = 0;
+        if clause.to_ascii_lowercase().contains("order by") { view.sort = None; }
+        self.apply_table_request(tab_id,clause,view,window,cx);
+    }
+
+    pub(super) fn apply_table_request(
+        &mut self, tab_id: Uuid, clause: String, mut view: TableView,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let Some(tab_ix) = self.tabs.iter().position(|t| t.id == tab_id) else { return };
         self.ensure_tab_hydrated(tab_ix, window, cx);
-        if self.is_applying_changes(tab_id, cx) {
+        if self.is_applying_changes(tab_id, cx) || self.loading_tabs.contains(&tab_id) || self.paging_tabs.contains(&tab_id) {
+            self.status_notice = "A request is already running for this tab.".into();
+            cx.notify();
+            return;
+        }
+        if self.tabs[tab_ix].grid.as_ref().is_some_and(|g|g.read(cx).staged_change_count() != 0) {
+            push_simple_toast("table-pending",ToastLevel::Warning,"Unsaved edits","Apply or discard edits before changing the table view.",window,cx);
             return;
         }
         let trimmed = clause.trim().to_string();
@@ -1590,7 +1698,7 @@ impl KoshWorkspace {
             return;
         };
         let Some(session) = self.manager.get_session(conn_id) else {
-            self.pending_operations.insert(conn_id, super::PendingOperation::Filter(tab_id, trimmed.clone()));
+            self.pending_operations.insert(conn_id, super::PendingOperation::Filter(tab_id, trimmed.clone(), view));
             self.status_notice = format!("Reconnecting to filter {tname}...");
             self.connect_profile(conn_id, false, window, cx);
             return;
@@ -1616,12 +1724,9 @@ impl KoshWorkspace {
             .as_ref()
             .map(|g| self.fks_for_result(conn_id, g.read(cx).result()))
             .unwrap_or_default();
-        let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
-        self.tabs[tab_ix].active_table_where = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.clone())
-        };
+        let page_size = view.page_size(self.prefs.progressive_page_size);
+        view.remember(&trimmed);
+        let cache = trimmed.is_empty() && view.sort.is_none() && view.offset == 0 && view.size.is_none();
         self.tabs[tab_ix].result_generation =
             self.tabs[tab_ix].result_generation.wrapping_add(1);
         let expected_gen = self.tabs[tab_ix].result_generation;
@@ -1643,10 +1748,11 @@ impl KoshWorkspace {
             schema,
             tname,
             fks,
-            self.tabs[tab_ix].active_table_where.clone(),
+            (!trimmed.is_empty()).then_some(trimmed),
+            view,
             page_size,
             expected_gen,
-            trimmed.is_empty(),
+            cache,
             window,
             cx,
         );
@@ -1662,7 +1768,8 @@ impl KoshWorkspace {
         schema: Option<String>,
         tname: String,
         fks: Vec<ForeignKeyInfo>,
-        where_clause: Option<String>,
+        filter: Option<String>,
+        view: TableView,
         page_size: usize,
         expected_gen: u64,
         update_cache: bool,
@@ -1671,6 +1778,8 @@ impl KoshWorkspace {
     ) {
         self.loading_tabs.insert(tab_id);
         cx.notify();
+        let offset = view.offset;
+        let where_clause = view.clause(&engine,filter.as_deref().unwrap_or_default());
 
         let cache_key = (conn_id, schema.clone(), tname.clone());
         let conn_name_hist = self
@@ -1697,7 +1806,7 @@ impl KoshWorkspace {
                 {
                     sess.set_active_database(sc_name).await?;
                 }
-                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), 0, page_size)
+                sess.fetch_table_page_where(sc.as_deref(), &tn, wc.as_deref(), offset, page_size)
                     .await
             })
             .await;
@@ -1708,14 +1817,14 @@ impl KoshWorkspace {
                 this.sample_memory();
                 let filter_sql = where_clause.as_deref().filter(|s| !s.trim().is_empty()).map(|w| {
                     if engine == EngineKind::MongoDb {
-                        format!("db.{tname}.find({w}).limit({page_size})")
+                        format!("db.{tname}.find({w}).skip({offset}).limit({page_size})")
                     } else {
                         database_drivers::session_manager::format_sql_table_page_query(
                             &engine,
                             schema.as_deref(),
                             &tname,
                             Some(w),
-                            0,
+                            offset,
                             page_size,
                         )
                     }
@@ -1793,15 +1902,26 @@ impl KoshWorkspace {
                             && tab.result_generation == expected_gen
                         {
                             tab.last_error = None;
-                            tab.origin = Some(ResultOrigin::new(conn_id, &session, where_clause.is_none()));
+                            tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
+                            tab.active_table_where = filter.clone();
+                            // A pending page must not undo a presentation change.
+                            let mut view = view;
+                            view.browser = tab.view.browser;
+                            tab.view = view.clone();
+                            tab.origin = Some(ResultOrigin::new(conn_id, &session, where_clause.is_none() && offset == 0));
                             if let Some(grid) = &tab.grid {
                                 grid.update(cx, |g, cx| {
                                     g.set_loading(None, cx);
                                     g.set_result_with_fks(engine, res, fks, cx);
+                                    g.set_where_clause(filter.as_deref().unwrap_or_default(),window,cx);
+                                    g.set_table_view(Some(view), cx);
                                 });
                             }
                         }
-                        this.reveal_grid_if_allowed(window, cx);
+                        this.schedule_console_save(window,cx);
+                        if this.tabs.get(this.active_tab_idx).is_some_and(|t|t.id==tab_id) {
+                            this.reveal_grid_if_allowed(window, cx);
+                        }
                         this.status_notice = format!("Loaded {tname}: {count} rows ({ms:.2} ms)");
                     }
                     Err(err) => {
@@ -1878,7 +1998,7 @@ impl KoshWorkspace {
             return;
         };
         let expected_gen = tab.result_generation;
-        let where_clause = tab.active_table_where.clone();
+        let where_clause = tab.view.clause(&tab.engine,tab.active_table_where.as_deref().unwrap_or_default());
         let next_offset = {
             if let Some(grid) = &tab.grid {
                 let r = grid.read(cx).result();
@@ -1887,7 +2007,7 @@ impl KoshWorkspace {
                 0
             }
         };
-        let page_size = self.prefs.progressive_page_size.clamp(25, 2000);
+        let page_size = tab.view.page_size(self.prefs.progressive_page_size);
         self.paging_tabs.insert(tab_id);
         let manager = self.manager.clone();
 
@@ -2469,6 +2589,31 @@ fn strip_sql_strings_and_comments(sql: &str) -> String {
 #[cfg(test)]
 mod destructive_sql_tests {
     use super::*;
+
+    #[test]
+    fn editor_opens_a_bounded_query_in_the_table_dialect() {
+        assert_eq!(
+            table_editor_query(&EngineKind::SqlServer, Some("sales"), "order]s", 100),
+            "SELECT TOP (100) * FROM [sales].[order]]s];"
+        );
+        assert_eq!(
+            table_editor_query(&EngineKind::MySql, Some("retail"), "orders", 25),
+            "SELECT * FROM `retail`.`orders` LIMIT 25;"
+        );
+        let condition = build_fk_where_clause("[id]", &[Value::I64(42)]);
+        assert_eq!(
+            bounded_table_sql(&EngineKind::SqlServer, Some("sales"), "orders", condition, 50),
+            "SELECT TOP (50) * FROM [sales].[orders] WHERE [id] = 42;"
+        );
+        let query = table_editor_query(&EngineKind::MongoDb, None, "quoted\"name", 50);
+        let document: serde_json::Value = serde_json::from_str(&query).unwrap();
+        assert_eq!(document["find"], "quoted\"name");
+        assert_eq!(document["limit"], 50);
+        assert_eq!(
+            table_editor_query(&EngineKind::Valkey, None, "item:*", 25),
+            "SCAN 0 MATCH item:* COUNT 25"
+        );
+    }
 
     #[test]
     fn console_results_never_request_an_unfiltered_table_page() {

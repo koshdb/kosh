@@ -216,19 +216,19 @@ impl KoshWorkspace {
         let list_h = px(360.0).min((window.viewport_size().height - px(240.0)).max(px(160.0)));
         let (modal_heading, modal_subtitle) = match self.search_mode {
             SearchMode::Everything => (
-                "SEARCH EVERYWHERE",
+                "Search everywhere",
                 "Commands, tables, query tabs, dock panels, themes, and extensions",
             ),
             SearchMode::QuickOpen => (
-                "QUICK OPEN · DATABASE OBJECTS & FILES",
+                "Quick open",
                 "Open tables, collections, views, stored routines, connections, or workspace files",
             ),
             SearchMode::ConsoleTabs => (
-                "SWITCH QUERY CONSOLE TABS",
+                "Switch query tabs",
                 "Jump directly to any open SQL / query / table tab",
             ),
             SearchMode::PanelTabs => (
-                "SWITCH DOCK PANEL TABS",
+                "Switch panels",
                 "Focus Dock Panels (Explorer, Console, Data Grid, Inspector, DDL, Themes, Tools)",
             ),
         };
@@ -345,7 +345,7 @@ impl KoshWorkspace {
                                                     .text_xs()
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(theme.text_secondary)
-                                                    .child("No matching items in this category"),
+                                                    .child(if self.search_task.is_some() { "Searching…" } else { "No results" }),
                                             )
                                             .child(
                                                 div()
@@ -730,14 +730,16 @@ impl KoshWorkspace {
                     ))
                     .child(menu_entry(
                         "wctx-tbl-sel",
-                        "Insert SELECT Query".into(),
+                        "Insert table query".into(),
                         String::new(),
                         false,
                         Box::new(move |this, window, cx| {
                             if let Some(sess) = this.manager.get_session(cid) {
-                                let q = format!(
-                                    "SELECT * FROM {} LIMIT 100;",
-                                    sess.engine().quote_table_ref(tbl_sql.schema.as_deref(), &tbl_sql.name)
+                                let q = super::query_execution::table_editor_query(
+                                    sess.engine(),
+                                    tbl_sql.schema.as_deref(),
+                                    &tbl_sql.name,
+                                    this.prefs.progressive_page_size.clamp(25, 2000),
                                 );
                                 this.insert_snippet_into_active(&q, window, cx);
                             }
@@ -1496,40 +1498,14 @@ impl KoshWorkspace {
                             })),
                     )
                 })
-                .when(modal.engine == EngineKind::MongoDb, |body| {
-                    body.child(field_label("One profile per address. MongoDB also uses a monitoring connection."))
-                })
-                .when(modal.has_limit_control(cx), |body| {
-                    body.child(
-                        h_flex()
-                            .id("conn-server-limit")
-                            .min_h(px(26.0))
-                            .track_focus(&modal.limit_focus)
-                            .focus_ring(modal.limit_focus.is_focused(window), px(0.), window, cx)
-                            .rounded(seg_r)
-                            .gap_1()
-                            .flex_wrap()
-                            .items_center()
-                            .child(field_label("Profiles per server"))
-                            .children([(true, "1"), (false, "2")].into_iter().map(|(single, label)| {
-                                let button = Button::new(SharedString::from(format!("limit-{label}")))
-                                    .compact()
-                                    .with_size(Size::XSmall)
-                                    .label(label)
-                                    .tooltip("Shared across profiles on this host and port. The lowest active limit wins.");
-                                (if single == modal.single_session() { button.primary() } else { button.outline() })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some(m) = &mut this.connection_modal {
-                                            m.set_single_session(single);
-                                            m.limit_focus.focus(window);
-                                            cx.notify();
-                                        }
-                                    }))
-                            }))
-                            .child(div().text_xs().text_color(theme.text_muted).child("All tabs share one session per profile.")),
-                    )
-                })
-                .when(modal.has_idle_control(), |body| {
+                .child(div().text_xs().text_color(theme.text_muted).child(
+                    match modal.engine {
+                        EngineKind::MongoDb => "One shared session. MongoDB also opens a monitoring socket.",
+                        EngineKind::Sqlite | EngineKind::DuckDb => "All tabs for this file share one session.",
+                        _ => "All tabs share one session per address. Disconnect before switching profiles.",
+                    },
+                ))
+                .when(modal.has_idle_control(cx), |body| {
                     let current = modal.idle_seconds();
                     let presets = crate::dialog_states::ConnectionModalState::IDLE_PRESETS;
                     let custom = !presets.iter().any(|(secs, _)| *secs == current);

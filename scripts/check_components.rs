@@ -43,6 +43,116 @@ const COMPONENTS: &[Mapping] = &[
         "registry",
         &[("index.json", "packaging/registry/index.json")],
     ),
+    (
+        "driver-clickhouse",
+        &[(
+            "src/clickhouse_driver.rs",
+            "crates/database-drivers/src/clickhouse_driver.rs",
+        )],
+    ),
+    (
+        "driver-duckdb",
+        &[(
+            "src/duckdb_driver.rs",
+            "crates/database-drivers/src/duckdb_driver.rs",
+        )],
+    ),
+    (
+        "plugin-kosh-tools",
+        &[("plugins/kosh-tools", "packaging/plugins/kosh-tools")],
+    ),
+    (
+        "driver-libsql",
+        &[
+            (
+                "src/libsql_driver",
+                "crates/database-drivers/src/libsql_driver",
+            ),
+            (
+                "src/libsql_driver.rs",
+                "crates/database-drivers/src/libsql_driver.rs",
+            ),
+        ],
+    ),
+    (
+        "driver-mongodb",
+        &[(
+            "src/mongodb_driver.rs",
+            "crates/database-drivers/src/mongodb_driver.rs",
+        )],
+    ),
+    (
+        "driver-mysql",
+        &[
+            (
+                "src/mysql_mariadb_driver",
+                "crates/database-drivers/src/mysql_mariadb_driver",
+            ),
+            (
+                "src/mysql_mariadb_driver.rs",
+                "crates/database-drivers/src/mysql_mariadb_driver.rs",
+            ),
+        ],
+    ),
+    (
+        "driver-postgresql",
+        &[(
+            "src/postgresql_driver.rs",
+            "crates/database-drivers/src/postgresql_driver.rs",
+        )],
+    ),
+    (
+        "plugin-query-recipes",
+        &[(
+            "extension.toml",
+            "packaging/extensions/query-recipes/extension.toml",
+        )],
+    ),
+    (
+        "driver-redis",
+        &[(
+            "src/redis_valkey_driver.rs",
+            "crates/database-drivers/src/redis_valkey_driver.rs",
+        )],
+    ),
+    (
+        "plugin-sql-essentials",
+        &[(
+            "extension.toml",
+            "packaging/extensions/sql-essentials/extension.toml",
+        )],
+    ),
+    (
+        "driver-sqlite",
+        &[
+            (
+                "src/sqlite_driver",
+                "crates/database-drivers/src/sqlite_driver",
+            ),
+            (
+                "src/sqlite_driver.rs",
+                "crates/database-drivers/src/sqlite_driver.rs",
+            ),
+        ],
+    ),
+    (
+        "driver-sqlserver",
+        &[(
+            "src/sql_server_driver.rs",
+            "crates/database-drivers/src/sql_server_driver.rs",
+        )],
+    ),
+    (
+        "package-themes",
+        &[
+            (
+                "src/lib.rs",
+                "crates/extension-runtime/src/theme_catalog.rs",
+            ),
+            ("extras/estuary", "packaging/extensions/estuary"),
+            ("extras/glacier", "packaging/extensions/glacier"),
+        ],
+    ),
 ];
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -74,7 +184,7 @@ fn main() -> Result<()> {
     let tree = git(&app, &["write-tree"])?;
     let lock = git(&app, &["show", &format!("{tree}:components.lock")])?;
     if lock.lines().count() != COMPONENTS.len() {
-        return Err("Expected exactly four component pins".into());
+        return Err("Expected one pin per component".into());
     }
     let mut scratch = None;
     if !local {
@@ -98,7 +208,11 @@ fn main() -> Result<()> {
             )?;
             dir.0.clone()
         } else {
-            app.join(format!("../kosh-{name}"))
+            if name.contains('-') {
+                app.join("../kosh-sources").join(name)
+            } else {
+                app.join(format!("../kosh-{name}"))
+            }
         };
         for &(source, target) in *mappings {
             let upstream = git(

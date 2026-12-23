@@ -6,8 +6,8 @@
       "kind": "driver",
       "name": "ClickHouse",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-clickhouse",
+      "revision": "47d13231379743243a850bda3b9b53113c1c1edd",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -20,8 +20,8 @@
       "kind": "driver",
       "name": "DuckDB",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-duckdb",
+      "revision": "ba0d0b1b93d83bf4d5816bb7b34af779a7ef7df9",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -31,12 +31,25 @@
       ]
     },
     {
+      "id": "koshdb/kosh-tools",
+      "kind": "plugin",
+      "name": "Kosh Tools",
+      "version": "0.6.2",
+      "repository": "https://github.com/koshdb/plugin-kosh-tools",
+      "revision": "0b24a51c6092fe908967b19ed93b064f45e2871b",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "local-files"
+      ]
+    },
+    {
       "id": "koshdb/libsql",
       "kind": "driver",
       "name": "libSQL and Turso",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-libsql",
+      "revision": "bf5e9a6b541068bcbc700d722c83c0445e552216",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -50,8 +63,8 @@
       "kind": "driver",
       "name": "MongoDB",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-mongodb",
+      "revision": "29b83a2daec3fbc52b8ece74f28fb00d8e34662f",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -65,8 +78,8 @@
       "kind": "driver",
       "name": "MySQL and MariaDB",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-mysql",
+      "revision": "b9bc135e2a43d7f4e8a4fb397441f9833651aec0",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -80,8 +93,8 @@
       "kind": "driver",
       "name": "PostgreSQL",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-postgresql",
+      "revision": "1d9df53dc338cbeda44ec230dc18c291aa2e7c88",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -91,12 +104,22 @@
       ]
     },
     {
+      "id": "koshdb/query-recipes",
+      "kind": "plugin",
+      "name": "Query Recipes",
+      "version": "1.0.0",
+      "repository": "https://github.com/koshdb/plugin-query-recipes",
+      "revision": "c7e2096682057b2a3f55c2bcd5ba82363a5fefb6",
+      "ownerId": 366121442,
+      "permissions": []
+    },
+    {
       "id": "koshdb/redis",
       "kind": "driver",
       "name": "Redis and Valkey",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-redis",
+      "revision": "cc9c2025f0cbe47f3551daf740435686d781a714",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -109,8 +132,8 @@
       "kind": "plugin",
       "name": "SQL Essentials",
       "version": "1.0.0",
-      "repository": "https://github.com/koshdb/plugins",
-      "revision": "110ef353b2e556c0d1878431026baf8999c0c6ad",
+      "repository": "https://github.com/koshdb/plugin-sql-essentials",
+      "revision": "730e0c8873fd391541ab5a9a274519dec6b57df5",
       "ownerId": 366121442,
       "permissions": []
     },
@@ -119,8 +142,8 @@
       "kind": "driver",
       "name": "SQLite",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-sqlite",
+      "revision": "029be387da90088b29fcda6ce0bf69e7df38a21b",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -133,8 +156,8 @@
       "kind": "driver",
       "name": "SQL Server",
       "version": "0.6.2",
-      "repository": "https://github.com/koshdb/drivers",
-      "revision": "d3a7587d6c1f1ac0a6ab05cdb64b3b1ac49e74be",
+      "repository": "https://github.com/koshdb/driver-sqlserver",
+      "revision": "6999959d96b6f03de80f2f2778013c950d599685",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -147,8 +170,8 @@
       "kind": "package",
       "name": "Themes",
       "version": "0.6.0",
-      "repository": "https://github.com/koshdb/packages",
-      "revision": "914c144fad29c3cdc054ac90c52f34bd67de0d81",
+      "repository": "https://github.com/koshdb/package-themes",
+      "revision": "6f6be6b841484d4bc40f2c1ed857ec3a236213db",
       "ownerId": 366121442,
       "permissions": []
     }

@@ -259,11 +259,16 @@ impl Dock {
     pub fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.open = open;
         let item = self.panel.clone();
-        cx.defer_in(window, move |_, window, cx| {
+        // DockArea can still be borrowed while creating or toggling an
+        // edge dock. Report the resulting layout after that update ends.
+        cx.defer_in(window, move |dock, window, cx| {
+            if dock.open != open {
+                return;
+            }
             item.set_collapsed(!open, window, cx);
-        });
-        let _ = self.dock_area.update(cx, |_, cx| {
-            cx.emit(super::DockEvent::LayoutChanged);
+            let _ = dock.dock_area.update(cx, |_, cx| {
+                cx.emit(super::DockEvent::LayoutChanged);
+            });
         });
         cx.notify();
     }

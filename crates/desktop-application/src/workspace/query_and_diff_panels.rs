@@ -57,8 +57,9 @@ impl KoshWorkspace {
     ) -> gpui::AnyElement {
         let theme = self.theme.clone();
         match section {
-            WorkspaceSection::Explorer => self.render_explorer_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::Explorer => self.sidebar_body(window,cx),
             WorkspaceSection::QueryEditor => self.render_editor_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::DataGrid if self.browsing() => self.table_panel(window, cx),
             WorkspaceSection::DataGrid => {
                 if let Some(tab) = self.tabs.get(self.active_tab_idx)
                     && let Some(grid) = &tab.grid
@@ -99,6 +100,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -271,6 +273,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -460,6 +463,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -827,6 +831,7 @@ impl KoshWorkspace {
                             .w_full()
                             .flex_wrap()
                             .px_2()
+                            .pl(cx.theme().panel_grip_inset().max(px(8.)))
                             .py_1()
                             .gap_1p5()
                             .border_b_1()
@@ -1086,6 +1091,111 @@ impl KoshWorkspace {
         let tabs_count = self.tabs.len();
         let active_tab_idx = self.active_tab_idx;
         let console_pill_r = r_xs(cx);
+        let show_tabs = self.show_document_tabs(cx);
+        let actions = |cx: &mut Context<Self>| {
+            let show_btn_text = show_tabs && window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
+            let is_running = active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id));
+            let is_dirty = active_tab.is_some_and(|t| t.dirty);
+            h_flex()
+                .gap_1()
+                .flex_shrink_0()
+                .items_center()
+                .when(active_tab.is_some_and(|t| t.table_context.is_some()), |row| {
+                    row.child(
+                        Button::new("open-table-view")
+                            .ghost()
+                            .compact()
+                            .with_size(btn_sz)
+                            .icon(IconName::Table2)
+                            .when(show_btn_text, |b| b.label("Table"))
+                            .tooltip("Switch this tab to table view")
+                            .on_click(cx.listener(|this, _, w, cx| this.show_table(true, w, cx))),
+                    )
+                })
+                .child(
+                    Button::new("run-query-btn")
+                        .primary()
+                        .with_size(btn_sz)
+                        .icon(if is_running {
+                            IconName::LoaderCircle
+                        } else {
+                            IconName::Play
+                        })
+                        .when(show_btn_text || is_running, |b| {
+                            b.label(if is_running { "Running..." } else { "Run" })
+                        })
+                        .tooltip(format!(
+                            "Execute statement at cursor ({}) or full script ({})",
+                            shortcut_label(cx, "run_query"),
+                            shortcut_label(cx, "run_all_query"),
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run_editor_query(false, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("console-find-btn")
+                        .ghost()
+                        .with_size(btn_sz)
+                        .icon(IconName::Search)
+                        .tooltip(format!(
+                            "Find / Replace in SQL Editor ({})",
+                            shortcut_label(cx, "find_in_tab")
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
+                            if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                                && let Some(editor) = &tab.editor
+                            {
+                                editor.update(cx, |ed, cx| ed.open_search(window, cx));
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("save-query-btn")
+                        .with_size(btn_sz)
+                        .icon(IconName::Check)
+                        .when(show_btn_text, |b| {
+                            b.label(if is_dirty { "Save*" } else { "Save" })
+                        })
+                        .tooltip(format!(
+                            "Save active query ({})",
+                            shortcut_label(cx, "save_query")
+                        ))
+                        .map(|b| if is_dirty { b.outline() } else { b.ghost() })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.save_active_query(false, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("format-sql-btn")
+                        .ghost()
+                        .with_size(btn_sz)
+                        .icon(IconName::Palette)
+                        .when(show_btn_text, |b| b.label("Format"))
+                        .tooltip(format!(
+                            "Format SQL / JSON ({})",
+                            shortcut_label(cx, "format_sql")
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.format_active_sql(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("explain-btn")
+                        .ghost()
+                        .with_size(btn_sz)
+                        .icon(IconName::Layers)
+                        .when(show_btn_text, |b| b.label("Explain"))
+                        .tooltip(format!(
+                            "Explain query plan ({})",
+                            shortcut_label(cx, "explain_query")
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.explain_active_query(window, cx);
+                        })),
+                )
+        };
 
         v_flex()
             .size_full()
@@ -1093,12 +1203,13 @@ impl KoshWorkspace {
             .rounded_br(cx.theme().panel_radius)
             .bg(gpui::transparent_black())
             .overflow_hidden()
-            .child(
+            .when(show_tabs, |col| col.child(
                 h_flex()
                     .w_full()
                     .min_h(rems(1.85))
                     .py_0p5()
                     .px_2()
+                    .pl(cx.theme().panel_grip_inset().max(px(8.)))
                     .gap_2()
                     .items_center()
                     .justify_between()
@@ -1173,7 +1284,7 @@ impl KoshWorkspace {
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.activate_console_tab(ix, true, window, cx);
+                                        this.restore_or_focus_console_tab(ix, window, cx);
                                     }))
                                     .on_mouse_down(
                                         MouseButton::Right,
@@ -1263,107 +1374,17 @@ impl KoshWorkspace {
                                 }
                             })),
                     )
-                    .child({
-                        let show_btn_text = window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
-                        let is_running = active_tab.is_some_and(|t| self.loading_tabs.contains(&t.id));
-                        let is_dirty = active_tab.is_some_and(|t| t.dirty);
-                        h_flex()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .items_center()
-                            .child(
-                                Button::new("run-query-btn")
-                                    .primary()
-                                    .with_size(btn_sz)
-                                    .icon(if is_running {
-                                        IconName::LoaderCircle
-                                    } else {
-                                        IconName::Play
-                                    })
-                                    .when(show_btn_text || is_running, |b| {
-                                        b.label(if is_running { "Running..." } else { "Run" })
-                                    })
-                                    .tooltip(format!(
-                                        "Execute statement at cursor ({}) or full script ({})",
-                                        shortcut_label(cx, "run_query"),
-                                        shortcut_label(cx, "run_all_query"),
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run_active_query(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("console-find-btn")
-                                    .ghost()
-                                    .with_size(btn_sz)
-                                    .icon(IconName::Search)
-                                    .tooltip(format!(
-                                        "Find / Replace in SQL Editor ({})",
-                                        shortcut_label(cx, "find_in_tab")
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
-                                        if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                                            && let Some(editor) = &tab.editor
-                                        {
-                                            editor.update(cx, |ed, cx| ed.open_search(window, cx));
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new("save-query-btn")
-                                    .with_size(btn_sz)
-                                    .icon(IconName::Check)
-                                    .when(show_btn_text, |b| {
-                                        b.label(if is_dirty { "Save*" } else { "Save" })
-                                    })
-                                    .tooltip(format!(
-                                        "Save active query ({})",
-                                        shortcut_label(cx, "save_query")
-                                    ))
-                                    .map(|b| if is_dirty { b.outline() } else { b.ghost() })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_active_query(false, window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("format-sql-btn")
-                                    .ghost()
-                                    .with_size(btn_sz)
-                                    .icon(IconName::Palette)
-                                    .when(show_btn_text, |b| b.label("Format"))
-                                    .tooltip(format!(
-                                        "Format SQL / JSON ({})",
-                                        shortcut_label(cx, "format_sql")
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.format_active_sql(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("explain-btn")
-                                    .ghost()
-                                    .with_size(btn_sz)
-                                    .icon(IconName::Layers)
-                                    .when(show_btn_text, |b| b.label("Explain"))
-                                    .tooltip(format!(
-                                        "Explain query plan ({})",
-                                        shortcut_label(cx, "explain_query")
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.explain_active_query(window, cx);
-                                    })),
-                            )
-                    }),
-            )
-            // Subtle DataGrip/VSCode Breadcrumb + Connection & Database Switcher + (i) Shortcuts Popover
+                    .child(actions(cx)),
+            ))
+            // With one document the connection row doubles as the editor toolbar.
             .child(
                 h_flex()
                     .relative()
                     .w_full()
-                    .px_3()
+                    .px_2()
+                    .when(!show_tabs, |row| row.pl(cx.theme().panel_grip_inset()))
                     .py_0p5()
-                    .gap_2()
+                    .gap_1()
                     .bg(theme.bg_base)
                     .border_b_1()
                     .border_color(theme.border)
@@ -1431,6 +1452,7 @@ impl KoshWorkspace {
                                     .child(label),
                             )),
                     )
+                    .when(!show_tabs, |row| row.child(actions(cx)))
                     .child(
                         Button::new("console-shortcuts-info-btn")
                             .with_size(btn_sz)

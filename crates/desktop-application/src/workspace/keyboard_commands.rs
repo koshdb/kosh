@@ -26,6 +26,24 @@ use super::state::*;
 
 use super::{KoshWorkspace,Page};
 
+fn adjacent_tab(current: usize, count: usize, reverse: bool, visible: impl Fn(usize) -> bool) -> Option<usize> {
+    (1..count)
+        .map(|step| (current + if reverse { count - step } else { step }) % count)
+        .find(|&ix| visible(ix))
+}
+
+#[test]
+fn cycle_only_visible_documents() {
+    let visible = |index| index != 1;
+    assert_eq!(adjacent_tab(0, 3, false, visible), Some(2));
+    assert_eq!(adjacent_tab(0, 3, true, visible), Some(2));
+    assert_eq!(adjacent_tab(2, 3, false, visible), Some(0));
+    assert_eq!(adjacent_tab(2, 3, true, visible), Some(0));
+    assert_eq!(adjacent_tab(0, 2, false, visible), None);
+    assert_eq!(adjacent_tab(0, 1, false, visible), None);
+    assert_eq!(adjacent_tab(0, 0, false, visible), None);
+}
+
 // Score each candidate as it arrives. Large catalogs never retain a full copy
 // of all formatted table, routine and profile labels during a keystroke.
 struct SearchResults<'a> {
@@ -108,8 +126,8 @@ impl KoshWorkspace {
                 return true;
             }
         }
-        if *fh == self.explorer_filter.read(cx).focus_handle(cx)
-            && dock.is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx)
+        if dock.is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx)
+            && self.section_focus_handle(WorkspaceSection::Explorer, cx).as_ref() == Some(fh)
         {
             return true;
         }
@@ -180,30 +198,99 @@ impl KoshWorkspace {
             }
             inp.focus(window, cx);
         });
-        self.refresh_search_results(cx);
+        self.refresh_search_results(window, cx);
         cx.notify();
     }
 
-    pub(super) fn refresh_search_results(&mut self, cx: &App) {
-        self.cached_search_results = self.search_candidates(cx);
-        if self.search_selected_idx >= self.cached_search_results.len() {
-            self.search_selected_idx = self.cached_search_results.len().saturating_sub(1);
-        }
+    pub(super) fn refresh_search_results(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // Dropping the task cancels superseded searches before the next catalog scan.
+        self.search_task = None;
+        self.search_enter_pending = false;
+        self.cached_search_results.clear();
+        if !self.show_search_everywhere { return; }
+        let query = self.search_input.read(cx).value().to_string();
+        let mode = self.search_mode;
+        let catalogs = if matches!(mode, SearchMode::Everything | SearchMode::QuickOpen) {
+            self.profiles.iter().filter(|p| self.prefs.active_project.is_none() || p.folder == self.prefs.active_project).filter_map(|p| {
+                Some((p.id, p.name.clone(), self.catalogs.get(&p.id)?.clone()))
+            }).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let executor = cx.background_executor().clone();
+        self.search_task = Some(cx.spawn_in(window, async move |this, cx| {
+            if !query.is_empty() {
+                executor.timer(std::time::Duration::from_millis(24)).await;
+            }
+            let Ok(mut matches) = this.update_in(cx, |ws, _, cx| ws.local_candidates(&query, cx)) else { return };
+            let ranked = executor.spawn(async move {
+                let mut all = SearchResults { query: &query, order: matches.len(), matches: std::mem::take(&mut matches) };
+                for (id, name, cat) in catalogs {
+                    for (schema, t) in cat.all_tables() {
+                        let cat_label = match t.kind {
+                            TableKind::Collection => "Collection",
+                            TableKind::MaterializedView => "MatView",
+                            TableKind::View => "View",
+                            TableKind::ExternalTable => "Foreign",
+                            TableKind::Table => "Table",
+                        };
+                        let item_noun = if t.kind == TableKind::Collection { "fields" } else { "cols" };
+                        all.push(SearchCandidate {
+                            entry: PaletteEntry::new(
+                                format!("tbl-{}-{schema}-{}", id, t.name),
+                                cat_label,
+                                t.name.clone(),
+                                format!("{} · {schema} · {} {item_noun}", name, t.columns.len()),
+                            ),
+                            action: SearchAction::OpenTable(id, schema.into(), t.name.clone()),
+                        });
+                    }
+                    for (schema, r) in cat.all_routines() {
+                        all.push(SearchCandidate {
+                            entry: PaletteEntry::new(
+                                format!("rtn-{}-{schema}-{}-{}", id, r.kind.label(), r.name),
+                                "Routine",
+                                r.name.clone(),
+                                format!("{} · {schema} · {}", name, r.kind.label()),
+                            ),
+                            action: SearchAction::OpenRoutine(id, schema.into(), r.name.clone(), r.kind),
+                        });
+                    }
+                }
+                all.retain_best();
+                all.matches.into_iter().map(|(_, _, c)| c).collect::<Vec<_>>()
+            }).await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.search_task = None;
+                if !ws.show_search_everywhere || mode != ws.search_mode { return; }
+                ws.cached_search_results = ranked;
+                if std::mem::take(&mut ws.search_enter_pending)
+                    && let Some(item) = ws.cached_search_results.get(ws.search_selected_idx).cloned()
+                {
+                    ws.execute_search_action(item.action, window, cx);
+                }
+                cx.notify();
+            });
+        }));
     }
 
-    pub(super) fn search_candidates(&self, cx: &App) -> Vec<SearchCandidate> {
-        let query = self.search_input.read(cx).value().to_string();
-        let mut all = SearchResults {query: &query, matches: Vec::new(), order: 0};
+    fn local_candidates(&self, query: &str, cx: &App) -> Vec<(i32, usize, SearchCandidate)> {
+        let mut all = SearchResults {query, matches: Vec::new(), order: 0};
 
-        // 1. Open SQL / Query Console Tabs (ConsoleTabs & Everything ONLY — never mixed into PanelTabs)
-        if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything) {
+        // Quick Open offers restore actions without duplicating the full tab list.
+        if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything | SearchMode::QuickOpen) {
             for (ix, tab) in self.tabs.iter().enumerate().rev() {
+                if self.search_mode == SearchMode::QuickOpen && !tab.minimized {
+                    continue;
+                }
                 let conn_label = tab
                     .connection_id
                     .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
                     .map(|p| p.name.as_str())
                     .unwrap_or("Detached");
-                let active_tag = if ix == self.active_tab_idx {
+                let active_tag = if tab.minimized {
+                    " · Minimized"
+                } else if ix == self.active_tab_idx {
                     " · Active"
                 } else {
                     ""
@@ -229,10 +316,10 @@ impl KoshWorkspace {
                     entry: PaletteEntry::new(
                         format!("sqltab-{}-{}", ix, tab.id),
                         "Console Tab",
-                        tab.title.clone(),
+                        if tab.minimized { format!("Restore {}", tab.title) } else { tab.title.clone() },
                         sub,
                     ),
-                    action: SearchAction::ActivateConsoleTab(tab.id, ix),
+                    action: SearchAction::ActivateConsoleTab(tab.id),
                 });
             }
         }
@@ -260,41 +347,26 @@ impl KoshWorkspace {
             }
         }
 
+        // Minimized panels no longer appear in the dock tree.
+        if matches!(self.search_mode, SearchMode::PanelTabs | SearchMode::Everything | SearchMode::QuickOpen) {
+            for (name, _) in &self.minimized_dock_panels {
+                let Some(section) = WorkspaceSection::from_panel_id_name(name) else { continue };
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("restore-{name}"),
+                        "Panel",
+                        format!("Restore {}", self.panel_dynamic_title(section, cx)),
+                        "Minimized",
+                    ),
+                    action: SearchAction::RevealSection(section),
+                });
+            }
+        }
+
         // 3. Tables, Collections, Views & Routines (QuickOpen & Everything)
         if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
             for prof in &self.profiles {
-                if let Some(cat) = self.catalogs.get(&prof.id) {
-                    for (schema, t) in cat.all_tables() {
-                        let cat_label = match t.kind {
-                            TableKind::Collection => "Collection",
-                            TableKind::MaterializedView => "MatView",
-                            TableKind::View => "View",
-                            TableKind::ExternalTable => "Foreign",
-                            TableKind::Table => "Table",
-                        };
-                        let item_noun = if t.kind == TableKind::Collection { "fields" } else { "cols" };
-                        all.push(SearchCandidate {
-                            entry: PaletteEntry::new(
-                                format!("tbl-{}-{schema}-{}", prof.id, t.name),
-                                cat_label,
-                                t.name.clone(),
-                                format!("{} · {schema} · {} {item_noun}", prof.name, t.columns.len()),
-                            ),
-                            action: SearchAction::OpenTable(prof.id, schema.into(), t.name.clone()),
-                        });
-                    }
-                    for (schema, r) in cat.all_routines() {
-                        all.push(SearchCandidate {
-                            entry: PaletteEntry::new(
-                                format!("rtn-{}-{schema}-{}-{}", prof.id, r.kind.label(), r.name),
-                                "Routine",
-                                r.name.clone(),
-                                format!("{} · {schema} · {}", prof.name, r.kind.label()),
-                            ),
-                            action: SearchAction::OpenRoutine(prof.id, schema.into(), r.name.clone(), r.kind),
-                        });
-                    }
-                }
+                if self.prefs.active_project.is_some() && prof.folder != self.prefs.active_project { continue; }
                 all.push(SearchCandidate {
                     entry: PaletteEntry::new(
                         format!("conn-{}", prof.id),
@@ -398,15 +470,15 @@ impl KoshWorkspace {
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-exp", "Panel", "Focus Database Explorer", "Reveal & focus Database Explorer").shortcut(self.keymap.display_for("focus_explorer")),
-                    action: SearchAction::ToggleDock(DockPlacement::Left),
+                    action: SearchAction::Sidebar(super::navigation::Sidebar::Explorer),
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-bot", "Panel", "Focus Results Data Grid", "Reveal & focus Data Grid").shortcut(self.keymap.display_for("focus_data_grid")),
-                    action: SearchAction::ToggleDock(DockPlacement::Bottom),
+                    action: SearchAction::RevealSection(WorkspaceSection::DataGrid),
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-right", "Panel", "Focus Inspector & FK Relations", "Reveal & focus Inspector").shortcut(self.keymap.display_for("focus_inspector")),
-                    action: SearchAction::ToggleDock(DockPlacement::Right),
+                    action: SearchAction::RevealSection(WorkspaceSection::Inspector),
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-keys", "Help", "Keyboard Shortcuts", "View all IDE shortcuts").shortcut(self.keymap.display_for("shortcuts_help")),
@@ -438,7 +510,16 @@ impl KoshWorkspace {
                 },
             ]);
 
+            for (id,label,action) in [
+                ("projects","Switch project",SearchAction::Sidebar(super::Sidebar::Projects)),
+                ("packages","Browse installed and available extensions",SearchAction::Sidebar(super::Sidebar::Marketplace)),
+                ("table","Open table view",SearchAction::TableView(true)),
+                ("split","Show docked panels, SQL and results",SearchAction::TableView(false)),
+            ] {
+                all.push(SearchCandidate {entry: PaletteEntry::new(id,"View",label,"Workspace"),action});
+            }
             for (pid, pname, pdesc) in [
+                ("table-workspace", "Layout: Table workspace", "Left sidebar and docked tables, SQL and tools"),
                 ("datagrip-studio", "Layout: DataGrip Studio", "Explorer Left + Editor/Grid Split + Right Studio"),
                 ("vscode-minimal", "Layout: VS Code Minimal", "Explorer Left + Full Editor + Bottom Results"),
                 ("side-by-side", "Layout: Side-by-Side Split", "SQL Editor beside Data Grid horizontally"),
@@ -478,31 +559,23 @@ impl KoshWorkspace {
         }
 
         all.retain_best();
-        all.matches.into_iter().map(|(_, _, c)| c).collect()
+        all.matches
     }
 
     pub(super) fn execute_search_action(&mut self, action: SearchAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_task = None;
+        self.search_enter_pending = false;
         self.show_search_everywhere = false;
         self.cached_search_results.clear();
         match action {
-            SearchAction::ActivateConsoleTab(tab_id, fallback_ix) => {
-                // If duplicate title/tabs exist, always resolve the latest matching tab index.
-                let latest_title = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == tab_id)
-                    .or_else(|| self.tabs.get(fallback_ix))
-                    .map(|t| t.title.clone());
-                let resolved_ix = self
-                    .tabs
-                    .iter()
-                    .rposition(|t| t.id == tab_id)
-                    .or_else(|| {
-                        latest_title.and_then(|title| self.tabs.iter().rposition(|t| t.title == title))
-                    })
-                    .unwrap_or_else(|| fallback_ix.min(self.tabs.len().saturating_sub(1)));
-                self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
-                self.activate_console_tab(resolved_ix, true, window, cx);
+            SearchAction::Sidebar(side) => self.show_sidebar(side,window,cx),
+            SearchAction::TableView(enabled) => self.show_table(enabled,window,cx),
+            SearchAction::ActivateConsoleTab(tab_id) => {
+                if let Some(ix) = self.tabs.iter().position(|tab| tab.id == tab_id) {
+                    self.restore_or_focus_console_tab(ix, window, cx);
+                } else {
+                    self.status_notice = "That tab has closed.".into();
+                }
             }
             SearchAction::ActivatePanelTab(pid, tab_ix, pname) => {
                 let switched = self.dock_area.update(cx, |area, cx| {
@@ -561,19 +634,6 @@ impl KoshWorkspace {
                 } else {
                     let prev = self.previous_focus.take();
                     self.ensure_valid_workspace_focus(prev, window, cx);
-                }
-            }
-            SearchAction::ToggleDock(pl) => {
-                if self.dock_area.read(cx).has_dock(pl) {
-                    self.dock_area.update(cx, |d, cx| d.toggle_dock(pl, window, cx));
-                } else {
-                    let sec = match pl {
-                        DockPlacement::Left => WorkspaceSection::Explorer,
-                        DockPlacement::Bottom => WorkspaceSection::DataGrid,
-                        DockPlacement::Right => WorkspaceSection::Inspector,
-                        DockPlacement::Center => WorkspaceSection::QueryEditor,
-                    };
-                    self.reveal_section(sec, window, cx);
                 }
             }
             SearchAction::CheckUpdates => {
@@ -686,6 +746,8 @@ impl KoshWorkspace {
     }
 
     pub(super) fn close_all_modals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_task = None;
+        self.search_enter_pending = false;
         self.show_search_everywhere = false;
         self.dismiss_sheet();
         self.show_shortcuts_modal = false;
@@ -774,7 +836,7 @@ impl KoshWorkspace {
             if let Some(grid_ent) = &tab.grid
                 && grid_ent.read(cx).focus_handle(cx).contains_focused(window, cx)
             {
-                grid_ent.update(cx, |g, cx| g.focus_filter(window, cx));
+                grid_ent.update(cx, |g, cx| g.focus_find(window, cx));
                 return;
             }
         }
@@ -786,7 +848,9 @@ impl KoshWorkspace {
             .unwrap_or(WorkspaceSection::QueryEditor);
         match section {
             WorkspaceSection::Explorer => {
-                self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
+                if let Some(input) = self.section_focus_handle(WorkspaceSection::Explorer, cx) {
+                    input.focus(window);
+                }
             }
             WorkspaceSection::QueryEditor => {
                 self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
@@ -801,7 +865,7 @@ impl KoshWorkspace {
                 if let Some(tab) = self.tabs.get(self.active_tab_idx)
                     && let Some(grid_ent) = &tab.grid
                 {
-                    grid_ent.update(cx, |g, cx| g.focus_filter(window, cx));
+                    grid_ent.update(cx, |g, cx| g.focus_find(window, cx));
                 }
             }
             WorkspaceSection::Plan => {
@@ -838,7 +902,8 @@ impl KoshWorkspace {
 
     pub(super) fn open_connection_modal_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.capture_previous_focus(window, cx);
-        let modal = ConnectionModalState::new(window, cx);
+        let mut modal = ConnectionModalState::new(window, cx);
+        modal.preserved_folder = self.prefs.active_project.clone();
         let uri_inp = modal.uri_input.clone();
         self.connection_modal = Some(modal);
         uri_inp.update(cx, |s, cx| s.focus(window, cx));
@@ -970,15 +1035,6 @@ impl KoshWorkspace {
                     } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
-                    } else if m.has_limit_control(cx) && m.limit_focus.is_focused(window)
-                        && matches!(key, "space" | " " | "left" | "up" | "right" | "down")
-                    {
-                        m.set_single_session(match key {
-                            "left" | "up" => true,
-                            "right" | "down" => false,
-                            _ => !m.single_session(),
-                        });
-                        handled_conn = true;
                     } else if m.offline_focus.is_focused(window) && matches!(key, "enter" | "space" | " ") {
                         self.save_connection_modal(false, window, cx);
                         cx.stop_propagation();
@@ -992,7 +1048,7 @@ impl KoshWorkspace {
                             _ => !m.sqlite_isolated(),
                         });
                         handled_conn = true;
-                    } else if m.has_idle_control() && m.resource_focus.is_focused(window)
+                    } else if m.has_idle_control(cx) && m.resource_focus.is_focused(window)
                         && matches!(key, "left" | "up" | "right" | "down" | "space" | " ")
                     {
                         m.cycle_idle(if matches!(key, "left" | "up") { -1 } else { 1 });
@@ -1077,7 +1133,9 @@ impl KoshWorkspace {
                         return;
                     }
                     "enter" => {
-                        if let Some(item) = self.cached_search_results.get(self.search_selected_idx).cloned() {
+                        if self.search_task.is_some() {
+                            self.search_enter_pending = true;
+                        } else if let Some(item) = self.cached_search_results.get(self.search_selected_idx).cloned() {
                             self.execute_search_action(item.action, window, cx);
                         }
                         cx.stop_propagation();
@@ -1302,8 +1360,7 @@ impl KoshWorkspace {
             return;
         }
         if shortcut_matches(cx, "focus_explorer", &ev.keystroke) {
-            self.reveal_section(WorkspaceSection::Explorer, window, cx);
-            self.explorer_filter.update(cx, |inp, cx| inp.focus(window, cx));
+            self.show_sidebar(super::navigation::Sidebar::Explorer, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1348,22 +1405,20 @@ impl KoshWorkspace {
             let reverse = (ctrl_tab && mods.shift)
                 || (opt_tab && key == "left")
                 || shortcut_matches(cx, "prev_tab", &ev.keystroke);
-            let handled_dock_tabs = self
-                .dock_area
-                .update(cx, |d, cx| d.switch_tab_in_focused_panel(reverse, window, cx))
-                .map(|n| n > 1)
-                .unwrap_or(false);
-            if !handled_dock_tabs && self.tabs.len() > 1 {
-                let next_ix = if reverse {
-                    if self.active_tab_idx == 0 {
-                        self.tabs.len() - 1
-                    } else {
-                        self.active_tab_idx - 1
-                    }
-                } else {
-                    (self.active_tab_idx + 1) % self.tabs.len()
-                };
-                self.activate_console_tab(next_ix, true, window, cx);
+            // The document bar is the visible tab list inside SQL and Table.
+            // Cycling their hidden dock siblings would leave the previous SQL active.
+            let focused = self.dock_area.read(cx).active_panel_name(window, cx);
+            let documents = matches!(
+                focused.as_deref().and_then(WorkspaceSection::from_panel_id_name),
+                Some(WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid)
+            );
+            let dock_switched = !documents && self.dock_area
+                .update(cx, |dock, cx| dock.switch_tab_in_focused_panel(reverse, window, cx))
+                .is_some_and(|count| count > 1);
+            if !dock_switched
+                && let Some(ix) = adjacent_tab(self.active_tab_idx, self.tabs.len(), reverse, |i| !self.tabs[i].minimized)
+            {
+                self.restore_or_focus_console_tab(ix, window, cx);
             }
             cx.stop_propagation();
             return;
@@ -1379,7 +1434,7 @@ impl KoshWorkspace {
                 .dock_area
                 .update(cx, |d, cx| d.select_tab_in_focused_panel(ix, window, cx));
             if !switched && ix < self.tabs.len() {
-                self.activate_console_tab(ix, true, window, cx);
+                self.restore_or_focus_console_tab(ix, window, cx);
             }
             cx.stop_propagation();
             return;

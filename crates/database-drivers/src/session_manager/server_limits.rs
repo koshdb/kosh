@@ -9,10 +9,10 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-fn remote_uri(profile: &ConnectionProfile) -> Option<&str> {
+pub(super) fn remote_uri(profile: &ConnectionProfile) -> Option<&str> {
     let uri = profile.uri.as_deref().filter(|s| !s.is_empty());
     match profile.engine {
-        EngineKind::SqlServer => None, // This driver uses the host and port fields.
+        EngineKind::SqlServer | EngineKind::Sqlite | EngineKind::DuckDb => None, // This driver uses the host and port fields.
         EngineKind::LibSql => uri.or(profile.file_path.as_deref()).filter(|s| {
             s.starts_with("libsql://") || s.starts_with("https://") || s.starts_with("http://")
         }),
@@ -20,36 +20,36 @@ fn remote_uri(profile: &ConnectionProfile) -> Option<&str> {
     }
 }
 
-/// Maximum number of profiles for a configured network address. Embedded
-/// engines and third-party plugins without a known transport have no such cap.
-pub fn server_connection_limit(profile: &ConnectionProfile) -> Option<usize> {
+fn local_file(profile: &ConnectionProfile) -> Option<&str> {
     match profile.engine {
-        EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::External(_) => None,
-        EngineKind::LibSql if remote_uri(profile).is_none() => None,
-        // Keep room for the driver's separate monitoring connection.
-        EngineKind::MongoDb => Some(1),
-        _ => Some(profile_limit(
-            &profile.engine,
-            profile
-                .options
-                .get("server_connection_limit")
-                .map(String::as_str),
-        )),
+        EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::LibSql
+            if remote_uri(profile).is_none() =>
+        {
+            Some(
+                profile
+                    .file_path
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&profile.database),
+            )
+        }
+        _ => None,
     }
 }
 
-pub fn profile_limit(engine: &EngineKind, setting: Option<&str>) -> usize {
-    match setting.map(str::trim) {
-        Some("1") => 1,
-        Some("2") => 2,
-        _ if matches!(engine, EngineKind::MySql | EngineKind::MariaDb) => 1,
-        _ => 2,
+/// The former per-profile option cannot relax the limit. A private in-memory
+/// database has no shared target and is already isolated by profile UUID.
+pub fn server_connection_limit(profile: &ConnectionProfile) -> Option<usize> {
+    match local_file(profile) {
+        Some("" | ":memory:") => None,
+        _ => Some(1),
     }
 }
 
 type Endpoint = (String, u16);
 
-pub(crate) fn endpoint(host: &str, port: u16) -> Endpoint {
+/// Normalize an endpoint without resolving its name or contacting the server.
+pub fn endpoint(host: &str, port: u16) -> Endpoint {
     let host = host.trim().trim_end_matches('.').trim_matches(['[', ']']);
     let name = if host.is_empty() || host.starts_with('/') {
         "localhost".into()
@@ -113,7 +113,10 @@ fn endpoints(profile: &ConnectionProfile) -> HashSet<Endpoint> {
         return HashSet::from([endpoint(&profile.host, profile.effective_port())]);
     };
 
-    let mut port = profile.engine.default_port().unwrap_or_default();
+    let mut port = profile
+        .engine
+        .default_port()
+        .unwrap_or_else(|| profile.effective_port());
     let mut hosts = Vec::new();
     let mut addresses = Vec::new();
     let mut ports = Vec::new();
@@ -170,33 +173,39 @@ fn endpoints(profile: &ConnectionProfile) -> HashSet<Endpoint> {
     targets
 }
 
-struct Request {
-    targets: HashSet<Endpoint>,
-    cap: usize,
+enum Request {
+    Network(HashSet<Endpoint>),
+    File(std::path::PathBuf),
 }
 
 impl Request {
     fn new(profile: &ConnectionProfile) -> Option<Self> {
-        let cap = server_connection_limit(profile)?;
-        Some(Self {
-            targets: endpoints(profile),
-            cap,
-        })
+        server_connection_limit(profile)?;
+        if let Some(path) = local_file(profile) {
+            // Use the same path precedence as SQLite and DuckDB. The UI can
+            // inspect reservations without statting a file on a remote drive.
+            let file = url::Url::parse(path)
+                .ok()
+                .and_then(|uri| uri.to_file_path().ok())
+                .unwrap_or_else(|| path.into());
+            return Some(Self::File(std::path::absolute(&file).unwrap_or(file)));
+        }
+        Some(Self::Network(endpoints(profile)))
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Network(a), Self::Network(b)) => !a.is_disjoint(b),
+            (Self::File(a), Self::File(b)) => a == b,
+            _ => false,
+        }
     }
 
     fn usage(&self, active: &Active) -> (usize, usize) {
-        self.targets
-            .iter()
-            .map(|address| {
-                active
-                    .values()
-                    .filter(|(r, _)| r.targets.contains(address))
-                    .fold((0, self.cap), |(used, cap), (r, _)| {
-                        (used + 1, cap.min(r.cap))
-                    })
-            })
-            .min_by_key(|(used, cap)| (cap.saturating_sub(*used), *cap))
-            .unwrap_or((0, self.cap))
+        (
+            usize::from(active.values().any(|(r, _)| self.conflicts(r))),
+            1,
+        )
     }
 }
 
@@ -260,21 +269,44 @@ impl ServerLimits {
 mod tests {
     use super::*;
 
-    fn strict(profile: &mut ConnectionProfile) {
-        profile
-            .options
-            .insert("server_connection_limit".into(), "1".into());
+    #[test]
+    fn legacy_options_cannot_open_a_second_session() {
+        for engine in [
+            EngineKind::MySql,
+            EngineKind::MariaDb,
+            EngineKind::PostgreSql,
+            EngineKind::MongoDb,
+            EngineKind::Redis,
+            EngineKind::Valkey,
+            EngineKind::SqlServer,
+            EngineKind::ClickHouse,
+            EngineKind::External("custom".into()),
+        ] {
+            let mut p = ConnectionProfile::new("test", engine);
+            assert_eq!(server_connection_limit(&p), Some(1));
+            for value in ["1", "2", "0", "99", ""] {
+                p.options
+                    .insert("server_connection_limit".into(), value.into());
+                assert_eq!(server_connection_limit(&p), Some(1));
+            }
+        }
     }
 
-    #[test]
-    fn mysql_two_sessions_require_an_explicit_choice() {
-        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
-            for setting in [None, Some("1"), Some("0"), Some("99"), Some("")] {
-                assert_eq!(profile_limit(&engine, setting), 1);
-            }
-            assert_eq!(profile_limit(&engine, Some(" 2 ")), 2);
-        }
-        assert_eq!(profile_limit(&EngineKind::PostgreSql, None), 2);
+    #[tokio::test]
+    async fn files_share_the_limit_even_across_compatible_engines() -> Result<()> {
+        let limits = ServerLimits::default();
+        let mut p = ConnectionProfile::new("sqlite", EngineKind::Sqlite);
+        p.file_path = Some("local.db".into());
+        let permit = limits.reserve(&p).await?;
+        let mut other = ConnectionProfile::new("libsql", EngineKind::LibSql);
+        other.database = "./local.db".into();
+        assert_eq!(limits.usage(&other), Some((1, 1)));
+        assert!(limits.reserve(&other).await.is_err());
+        other.file_path = Some("unrelated.db".into());
+        assert_eq!(limits.usage(&other), Some((0, 1)));
+        drop(permit);
+        assert_eq!(limits.usage(&p), Some((0, 1)));
+        Ok(())
     }
 
     #[test]
@@ -297,21 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn embedded_and_unknown_transports_are_exempt_but_remote_libsql_counts() {
+    fn only_private_memory_databases_are_exempt() {
         let limits = ServerLimits::default();
-        for engine in [
-            EngineKind::Sqlite,
-            EngineKind::DuckDb,
-            EngineKind::LibSql,
-            EngineKind::External("plugin".into()),
-        ] {
-            let mut p = ConnectionProfile::new("test", engine);
-            strict(&mut p);
+        for engine in [EngineKind::Sqlite, EngineKind::DuckDb, EngineKind::LibSql] {
+            let p = ConnectionProfile::new("test", engine);
             assert_eq!(limits.usage(&p), None);
         }
         let mut p = ConnectionProfile::new("remote", EngineKind::LibSql);
         p.file_path = Some("libsql://endpoint.example/db".into());
-        assert_eq!(limits.usage(&p), Some((0, 2)));
+        assert_eq!(limits.usage(&p), Some((0, 1)));
         assert_eq!(
             endpoints(&p),
             HashSet::from([endpoint("endpoint.example", 443)])
@@ -361,11 +387,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn simultaneous_profiles_never_exceed_the_strictest_live_limit() -> Result<()> {
+    async fn simultaneous_profiles_share_one_reservation_across_engines() -> Result<()> {
         let limits = Arc::new(ServerLimits::default());
         let mut p = ConnectionProfile::new("test", EngineKind::MariaDb);
-        let mut single = ConnectionProfile::new("test", EngineKind::MySql);
-        strict(&mut single);
+        let single = ConnectionProfile::new("test", EngineKind::MySql);
         assert_eq!(limits.usage(&p), Some((0, 1)));
         p.options
             .insert("server_connection_limit".into(), "2".into());
@@ -380,15 +405,15 @@ mod tests {
             })
         });
         let permits = futures::future::try_join_all(pending).await?;
-        assert_eq!(permits.iter().filter(|p| p.is_ok()).count(), 2);
-        assert_eq!(limits.usage(&p), Some((2, 2)));
+        assert_eq!(permits.iter().filter(|p| p.is_ok()).count(), 1);
+        assert_eq!(limits.usage(&p), Some((1, 1)));
         assert!(limits.reserve(&single).await.is_err());
         drop(permits);
         let permit = limits.reserve(&single).await?;
         assert_eq!(limits.usage(&p), Some((1, 1)));
         assert!(limits.reserve(&p).await.is_err());
         p.port = Some(3307);
-        assert_eq!(limits.usage(&p), Some((0, 2)));
+        assert_eq!(limits.usage(&p), Some((0, 1)));
         drop(permit);
         assert_eq!(limits.usage(&single), Some((0, 1)));
         Ok(())
@@ -397,8 +422,7 @@ mod tests {
     #[tokio::test]
     async fn edit_waits_for_the_previous_generation_to_close() -> Result<()> {
         let limits = ServerLimits::default();
-        let mut p = ConnectionProfile::new("test", EngineKind::PostgreSql);
-        strict(&mut p);
+        let p = ConnectionProfile::new("test", EngineKind::PostgreSql);
         let first = limits.reserve(&p).await?;
         let mut next = Box::pin(limits.reserve(&p));
         assert!(futures::poll!(&mut next).is_pending());

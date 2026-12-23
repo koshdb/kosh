@@ -1,0 +1,8 @@
+id = "estuary"
+name = "Estuary"
+version = "1.0.0"
+author = "Unstring"
+description = "Deep teal with cool mint accents and warm row markers."
+kind = "theme"
+enabled = true
+theme_file = "theme.json"
