@@ -214,6 +214,9 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.profiles.iter().any(|p| p.id == conn_id && p.engine == database_domain::EngineKind::S3) {
+            return;
+        }
         let trimmed = db_name.trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -410,6 +413,13 @@ impl KoshWorkspace {
     pub(super) fn save_connection_modal(&mut self, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = &self.connection_modal else { return };
         let profile = modal.build_profile(cx);
+        if let Some(error) = modal.validation_error(&profile, cx) {
+            if let Some(modal) = &mut self.connection_modal {
+                modal.status = Some((true, error.into()));
+            }
+            cx.notify();
+            return;
+        }
         let id = profile.id;
         let mut profiles = self.profiles.clone();
         let existing = profiles.iter_mut().find(|p| p.id == id);

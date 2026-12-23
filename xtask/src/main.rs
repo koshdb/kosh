@@ -20,6 +20,7 @@ const FAMILIES: &[(&str, &str)] = &[
     ("redis", "driver-redis"),
     ("clickhouse", "driver-clickhouse"),
     ("sqlserver", "driver-mssql"),
+    ("s3", "driver-s3"),
 ];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str =
@@ -240,7 +241,7 @@ mod tests {
 
     #[test]
     fn families_and_platforms() {
-        assert_eq!(options("build").unwrap().families.len(), 8);
+        assert_eq!(options("build").unwrap().families.len(), 9);
         let subset = options("verify --only sqlite redis --target x86_64-pc-windows-msvc").unwrap();
         assert!(subset.action == Action::Verify);
         assert!(options("smoke").unwrap().action == Action::Smoke);

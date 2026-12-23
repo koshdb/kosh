@@ -25,7 +25,7 @@ def check(binary: Path, version: str) -> None:
     if init["serverInfo"]["version"] != version:
         raise ValueError("Packaged application version mismatch")
     drivers = json.loads(engines["content"][0]["text"])
-    if (len(drivers) != 11 or {d["name"] for d in drivers if d["included"]} != {"MySQL", "MariaDB"}
+    if (len(drivers) != 12 or "Amazon S3" not in {d["name"] for d in drivers} or {d["name"] for d in drivers if d["included"]} != {"MySQL", "MariaDB"}
             or not all(d["included"] or d["package"] for d in drivers)):
         raise ValueError("Packaged executable is missing driver registrations")
     expected = json.loads(Path("packaging/registry/index.json").read_bytes())["entries"]

@@ -115,6 +115,7 @@ impl fmt::Debug for ConnectionProfile {
 
 impl ConnectionProfile {
     pub fn new(name: impl Into<String>, engine: EngineKind) -> Self {
+        let s3 = engine == EngineKind::S3;
         let port = engine.default_port();
         let default_db = match engine {
             EngineKind::PostgreSql => "postgres".to_string(),
@@ -124,7 +125,7 @@ impl ConnectionProfile {
             EngineKind::ClickHouse => "default".to_string(),
             EngineKind::SqlServer => "master".to_string(),
             EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::LibSql => ":memory:".to_string(),
-            EngineKind::External(_) => String::new(),
+            EngineKind::S3 | EngineKind::External(_) => String::new(),
         };
         let default_user = match engine {
             EngineKind::PostgreSql => "postgres".to_string(),
@@ -138,15 +139,15 @@ impl ConnectionProfile {
             id: Uuid::new_v4(),
             name: name.into(),
             engine,
-            host: "127.0.0.1".to_string(),
+            host: if s3 { "s3.us-east-1.amazonaws.com" } else { "127.0.0.1" }.into(),
             port,
             database: default_db,
             username: default_user,
             password: String::new(),
             file_path: None,
             uri: None,
-            tls_mode: TlsMode::Prefer,
-            read_only: false,
+            tls_mode: if s3 { TlsMode::VerifyFull } else { TlsMode::Prefer },
+            read_only: s3,
             environment: EnvironmentTag::Local,
             max_rows_per_page: 500,
             query_timeout_secs: 30,

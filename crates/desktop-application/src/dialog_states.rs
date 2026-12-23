@@ -113,6 +113,8 @@ pub struct ConnectionModalState {
     pub db_input: Entity<InputState>,
     pub user_input: Entity<InputState>,
     pub pass_input: Entity<InputState>,
+    pub region_input: Entity<InputState>,
+    pub prefix_input: Entity<InputState>,
     pub file_input: Entity<InputState>,
     pub engine_focus: FocusHandle,
     pub env_focus: FocusHandle,
@@ -160,6 +162,8 @@ impl ConnectionModalState {
                     .masked(true)
                     .placeholder("Password / auth token")
             }),
+            region_input: cx.new(|cx| InputState::new(window, cx).placeholder("us-east-1")),
+            prefix_input: cx.new(|cx| InputState::new(window, cx).placeholder("Optional folder/")),
             file_input: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("/path/to/database.sqlite or :memory:")
             }),
@@ -182,7 +186,14 @@ impl ConnectionModalState {
         let uri_raw = profile.uri.clone();
         let uri_str = uri_raw.clone().unwrap_or_default();
         let name_str = profile.name.clone();
-        let host_str = profile.host.clone();
+        let s3 = profile.engine == EngineKind::S3;
+        let region = profile.options.get("region").cloned().unwrap_or_else(|| "us-east-1".into());
+        let prefix = profile.options.get("prefix").cloned().unwrap_or_default();
+        let host_str = if s3 && profile.host == format!("s3.{region}.amazonaws.com") {
+            String::new()
+        } else {
+            profile.host.clone()
+        };
         let port_str = profile.port.map(|p| p.to_string()).unwrap_or_default();
         let db_str = profile.database.clone();
         let user_str = profile.username.clone();
@@ -199,8 +210,8 @@ impl ConnectionModalState {
             preserved_limits: Some((profile.max_rows_per_page, profile.query_timeout_secs)),
             engine: profile.engine.clone(),
             environment: profile.environment,
-            tls_mode: profile.tls_mode,
-            read_only: profile.read_only,
+            tls_mode: if s3 && profile.tls_mode != TlsMode::Disable { TlsMode::VerifyFull } else { profile.tls_mode },
+            read_only: s3 || profile.read_only,
             uri_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
@@ -215,9 +226,11 @@ impl ConnectionModalState {
             pass_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("Password / auth token")
+                    .placeholder(if s3 { "Secret access key" } else { "Password / auth token" })
                     .default_value(pass_str)
             }),
+            region_input: cx.new(|cx| InputState::new(window, cx).placeholder("us-east-1").default_value(region)),
+            prefix_input: cx.new(|cx| InputState::new(window, cx).placeholder("Optional folder/").default_value(prefix)),
             file_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("/path/to/database.sqlite or :memory:")
@@ -236,12 +249,17 @@ impl ConnectionModalState {
     }
 
     pub fn visible_focus_handles(&self, cx: &gpui::App) -> Vec<FocusHandle> {
-        let mut list = vec![
-            self.engine_focus.clone(),
-            self.uri_input.read(cx).focus_handle(cx),
-            self.name_input.read(cx).focus_handle(cx),
-            self.db_input.read(cx).focus_handle(cx),
-        ];
+        let s3 = self.engine == EngineKind::S3;
+        let mut list = vec![self.engine_focus.clone()];
+        if !s3 {
+            list.push(self.uri_input.read(cx).focus_handle(cx));
+        }
+        list.push(self.name_input.read(cx).focus_handle(cx));
+        list.push(self.db_input.read(cx).focus_handle(cx));
+        if s3 {
+            list.push(self.region_input.read(cx).focus_handle(cx));
+            list.push(self.prefix_input.read(cx).focus_handle(cx));
+        }
         if !self.engine.is_embedded() {
             list.push(self.host_input.read(cx).focus_handle(cx));
             list.push(self.port_input.read(cx).focus_handle(cx));
@@ -253,7 +271,9 @@ impl ConnectionModalState {
         }
         list.push(self.env_focus.clone());
         list.push(self.tls_focus.clone());
-        list.push(self.ro_focus.clone());
+        if !s3 {
+            list.push(self.ro_focus.clone());
+        }
         if self.has_idle_control(cx) || self.has_process_control(cx) {
             list.push(self.resource_focus.clone());
         }
@@ -275,8 +295,19 @@ impl ConnectionModalState {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.file_input.update(cx, |s, cx| s.set_masked(engine == EngineKind::LibSql, window, cx));
-        self.engine = engine.clone();
         let def = ConnectionProfile::new(format!("{} Connection", engine.display_name()), engine.clone());
+        if engine == EngineKind::S3 || self.engine == EngineKind::S3 {
+            let s3 = engine == EngineKind::S3;
+            self.tls_mode = def.tls_mode;
+            self.read_only = def.read_only;
+            self.host_input.update(cx, |s, cx| s.set_value(if s3 { String::new() } else { def.host }, window, cx));
+            self.prefix_input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.region_input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.pass_input.update(cx, |s, cx| s.set_placeholder(
+                if s3 { "Secret access key" } else { "Password / auth token" }, window, cx
+            ));
+        }
+        self.engine = engine;
         let port_str = def.port.map(|p| p.to_string()).unwrap_or_default();
         self.name_input.update(cx, |s, cx| s.set_value(def.name, window, cx));
         self.port_input.update(cx, |s, cx| s.set_value(port_str, window, cx));
@@ -383,8 +414,16 @@ impl ConnectionModalState {
         self.set_idle_seconds(presets[(i as isize + delta).rem_euclid(presets.len() as isize) as usize].0);
     }
 
+    pub fn tls_modes(&self) -> &'static [TlsMode] {
+        if self.engine == EngineKind::S3 {
+            &[TlsMode::VerifyFull, TlsMode::Disable]
+        } else {
+            &Self::TLS_MODES
+        }
+    }
+
     pub fn cycle_tls(&mut self, delta: isize) {
-        let modes = Self::TLS_MODES;
+        let modes = self.tls_modes();
         let cur = modes.iter().position(|m| *m == self.tls_mode).unwrap_or(0) as isize;
         let next = ((cur + delta).rem_euclid(modes.len() as isize)) as usize;
         self.tls_mode = modes[next];
@@ -465,7 +504,61 @@ impl ConnectionModalState {
         p.tls_mode = self.tls_mode;
         p.environment = self.environment;
         p.read_only = self.read_only;
+        if p.engine == EngineKind::S3 {
+            let region = self.region_input.read(cx).value();
+            let region = match region.trim() {
+                "" => "us-east-1",
+                region => region,
+            };
+            p.host = match p.host.trim() {
+                "" => format!("s3.{region}.amazonaws.com"),
+                host => host.to_owned(),
+            };
+            p.database = p.database.trim().to_owned();
+            p.username = p.username.trim().to_owned();
+            p.uri = None;
+            p.file_path = None;
+            p.read_only = true;
+            p.options.insert("region".into(), region.into());
+            let prefix = self.prefix_input.read(cx).value();
+            if prefix.is_empty() {
+                p.options.remove("prefix");
+            } else {
+                p.options.insert("prefix".into(), prefix.to_string());
+            }
+        }
         p
+    }
+
+    pub fn validation_error(&self, profile: &ConnectionProfile, cx: &gpui::App) -> Option<&'static str> {
+        if profile.engine != EngineKind::S3 {
+            return None;
+        }
+        if profile.database.is_empty() {
+            return Some("Enter the bucket name.");
+        }
+        if profile.options.get("prefix").is_some_and(|prefix| prefix.len() > 1024) {
+            return Some("Object prefixes must be 1024 bytes or shorter.");
+        }
+        if profile.options.get("region").is_none_or(|region| region.len() > 64
+            || !region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+            return Some("Enter a region such as us-east-1.");
+        }
+        if profile.host.contains(['/', '@', '?', '#']) || profile.host.contains(char::is_whitespace) {
+            return Some("Enter the endpoint host without a URL scheme or path.");
+        }
+        if profile.port == Some(0) || (profile.port.is_none() && !self.port_input.read(cx).value().trim().is_empty()) {
+            return Some("Enter a port between 1 and 65535.");
+        }
+        if profile.tls_mode == TlsMode::Disable && !profile.host.eq_ignore_ascii_case("localhost")
+            && !profile.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        {
+            return Some("Use HTTPS for remote endpoints. HTTP is available only on this computer.");
+        }
+        if profile.username.is_empty() != profile.password.is_empty() {
+            return Some("Enter both access keys or leave both blank for public access.");
+        }
+        None
     }
 }
 

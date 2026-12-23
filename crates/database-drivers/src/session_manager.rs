@@ -176,6 +176,7 @@ pub fn is_builtin(engine: &EngineKind) -> bool {
         EngineKind::Redis | EngineKind::Valkey => cfg!(feature = "driver-redis"),
         EngineKind::ClickHouse => cfg!(feature = "driver-clickhouse"),
         EngineKind::SqlServer => cfg!(feature = "driver-mssql"),
+        EngineKind::S3 => cfg!(feature = "driver-s3"),
         EngineKind::External(_) => false,
     }
 }
@@ -238,6 +239,8 @@ async fn connect_native(profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseS
         EngineKind::SqlServer => {
             Ok(Arc::new(crate::sql_server_driver::MssqlSession::connect(profile).await?))
         }
+        #[cfg(feature = "driver-s3")]
+        EngineKind::S3 => Ok(Arc::new(crate::s3_driver::S3Session::connect(profile).await?)),
         other => bail!("{} is not included in this driver", other.display_name()),
     }
 }

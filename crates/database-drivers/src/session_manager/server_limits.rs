@@ -280,6 +280,7 @@ mod tests {
             EngineKind::Valkey,
             EngineKind::SqlServer,
             EngineKind::ClickHouse,
+            EngineKind::S3,
             EngineKind::External("custom".into()),
         ] {
             let mut p = ConnectionProfile::new("test", engine);

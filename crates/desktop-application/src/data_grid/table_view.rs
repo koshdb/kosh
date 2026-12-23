@@ -11,6 +11,10 @@ pub struct TableView {
     pub offset: usize,
     pub sort: Option<(String, bool)>,
     pub recent: Vec<String>,
+    // S3 can return short pages. These offsets are tied to live continuation
+    // tokens and cannot be used again after restoring a workspace.
+    #[serde(skip)]
+    previous_offsets: Vec<usize>,
 }
 
 pub(super) fn row_offset(text: &str) -> Option<usize> {
@@ -25,6 +29,41 @@ impl TableView {
         self.size.unwrap_or(fallback).clamp(25, 2000)
     }
 
+    pub fn page_size_for(&self, engine: &EngineKind, fallback: usize) -> usize {
+        let size = self.page_size(fallback);
+        if *engine == EngineKind::S3 { size.min(1000) } else { size }
+    }
+
+    pub fn navigate(&mut self, engine: &EngineKind, delta: i32, result: &QueryResult, fallback: usize) -> bool {
+        self.offset = match delta {
+            0 => 0,
+            -1 if result.page_offset > 0 => {
+                if *engine == EngineKind::S3 {
+                    self.previous_offsets.pop().unwrap_or(0)
+                } else {
+                    result.page_offset.saturating_sub(self.page_size_for(engine, fallback))
+                }
+            }
+            1 if result.has_more => {
+                if *engine == EngineKind::S3 {
+                    if self.previous_offsets.len() >= 64 {
+                        self.previous_offsets.remove(0);
+                    }
+                    self.previous_offsets.push(result.page_offset);
+                }
+                result.page_offset.saturating_add(result.grid.row_count)
+            }
+            _ => return false,
+        };
+        self.pages = true;
+        true
+    }
+
+    pub fn reset_paging(&mut self) {
+        self.offset = 0;
+        self.previous_offsets.clear();
+    }
+
     pub fn remember(&mut self, clause: &str) {
         self.recent.retain(|s| s != clause && s.len() <= 4096);
         if !clause.is_empty() && clause.len() <= 4096 {
@@ -34,6 +73,9 @@ impl TableView {
     }
 
     pub fn clause(&self, engine: &EngineKind, filter: &str) -> Option<String> {
+        if *engine == EngineKind::S3 {
+            return (!filter.is_empty()).then(|| filter.to_owned());
+        }
         let mut body = filter.trim().trim_end_matches(';').trim().to_owned();
         if let Some((name, asc)) = &self.sort
             && engine.query_language() == database_domain::QueryLanguage::Sql
@@ -60,6 +102,7 @@ impl DataGridView {
     pub fn set_table_view(&mut self, view: Option<TableView>, cx: &mut Context<Self>) {
         self.sort_col = view
             .as_ref()
+            .filter(|_| self.engine != EngineKind::S3)
             .and_then(|v| v.sort.as_ref())
             .and_then(|(col, asc)| {
                 self.result
@@ -80,6 +123,9 @@ impl DataGridView {
     }
 
     pub(super) fn sort_grid(&mut self, sort: Option<(usize, bool)>, cx: &mut Context<Self>) {
+        if self.engine == EngineKind::S3 {
+            return;
+        }
         if let Some(mut view) = self.table_view.clone()
             && self.engine.query_language() == database_domain::QueryLanguage::Sql
         {
@@ -127,7 +173,8 @@ impl DataGridView {
         };
         let locked = self.loading_more || self.loading_status.is_some() || self.applying_changes;
         let options = view.clone();
-        let size = options.page_size(self.progressive_page_size);
+        let s3 = self.engine == EngineKind::S3;
+        let size = options.page_size_for(&self.engine, self.progressive_page_size);
         let grid = cx.entity();
         let extended = self.extra_tools;
         let btn = self.control_size;
@@ -146,7 +193,7 @@ impl DataGridView {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DataGridEvent::PageRequested(-1)))),
             )
             .when_else(
-                self.jump_open,
+                self.jump_open && !s3,
                 |strip| {
                     strip
                         .child(
@@ -165,8 +212,8 @@ impl DataGridView {
                             .compact()
                             .with_size(btn)
                             .label(label)
-                            .tooltip("Go to row in filtered results")
-                            .disabled(locked)
+                            .tooltip(if s3 { "S3 uses consecutive pages" } else { "Go to row in filtered results" })
+                            .disabled(locked || s3)
                             .on_click(cx.listener(|g, _, window, cx| {
                                 g.jump_invalid = false;
                                 g.jump_open = true;
@@ -206,7 +253,7 @@ impl DataGridView {
                             .scrollable(true)
                             .max_h((window.viewport_size().height - px(20.)).min(px(420.)))
                             .when(options.browser, |menu| {
-                                menu.item(PopupMenuItem::new("Open SQL editor").on_click(
+                                menu.item(PopupMenuItem::new(if s3 { "Open S3 commands" } else { "Open SQL editor" }).on_click(
                                     move |_, _, cx| {
                                         editor.update(cx, |_, cx| {
                                             cx.emit(DataGridEvent::OpenTableSql)
@@ -256,6 +303,9 @@ impl DataGridView {
                                     }),
                             );
                         for n in [25, 50, 100, 250, 500, 1000, 2000] {
+                            if s3 && n > 1000 {
+                                continue;
+                            }
                             let target = grid.clone();
                             menu = menu.item(
                                 PopupMenuItem::new(format!("{n} rows"))
@@ -265,7 +315,7 @@ impl DataGridView {
                                         target.update(cx, |g, cx| {
                                             if let Some(mut new) = g.table_view.clone() {
                                                 new.size = Some(n);
-                                                new.offset = 0;
+                                                new.reset_paging();
                                                 cx.emit(DataGridEvent::TableRequested(new));
                                             }
                                         })
@@ -273,7 +323,7 @@ impl DataGridView {
                             );
                         }
                         if !options.recent.is_empty() {
-                            menu = menu.label("Recent filters");
+                            menu = menu.label(if s3 { "Recent prefixes" } else { "Recent filters" });
                             for clause in options.recent.iter().take(5) {
                                 let target = grid.clone();
                                 let text = clause.clone();
@@ -299,6 +349,38 @@ impl DataGridView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn s3_pages_follow_visited_offsets_even_for_short_responses() {
+        let mut view = TableView::default();
+        let mut result = QueryResult::empty();
+        result.has_more = true;
+        for (start, count) in [(0, 50), (50, 17)] {
+            result.page_offset = start;
+            result.grid.row_count = count;
+            assert!(view.navigate(&EngineKind::S3, 1, &result, 50));
+            assert_eq!(view.offset, start + count);
+        }
+        result.page_offset = 67;
+        assert!(view.navigate(&EngineKind::S3, -1, &result, 50));
+        assert_eq!(view.offset, 50);
+        view.reset_paging();
+        assert_eq!(view.offset, 0);
+        assert!(view.previous_offsets.is_empty());
+    }
+
+    #[test]
+    fn s3_uses_literal_prefixes_and_bounded_pages() {
+        let view = TableView {
+            sort: Some(("key".into(), false)),
+            size: Some(2000),
+            ..Default::default()
+        };
+        assert_eq!(view.page_size_for(&EngineKind::S3, 2000), 1000);
+        assert_eq!(view.page_size_for(&EngineKind::MySql, 2000), 2000);
+        assert_eq!(view.clause(&EngineKind::S3, " log; ").as_deref(), Some(" log; "));
+        assert_eq!(view.clause(&EngineKind::S3, ""), None);
+    }
+
     #[test]
     fn jumps_are_one_based_and_bounded() {
         assert_eq!(row_offset(" 1 "), Some(0));

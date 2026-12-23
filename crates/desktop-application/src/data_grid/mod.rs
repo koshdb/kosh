@@ -176,7 +176,7 @@ impl DataGridView {
                         cx.notify();
                         return;
                     };
-                    if let Some(mut view) = this.table_view.clone() {
+                    if this.engine != EngineKind::S3 && let Some(mut view) = this.table_view.clone() {
                         view.pages = true;
                         view.offset = offset;
                         this.jump_open = false;
@@ -191,7 +191,11 @@ impl DataGridView {
             cx.notify();
         });
         let where_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter rows · Enter to apply")
+            InputState::new(window, cx).placeholder(if engine == EngineKind::S3 {
+                "Relative prefix · Enter to list"
+            } else {
+                "Filter rows · Enter to apply"
+            })
         });
         let col_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Find column or field...")
@@ -226,7 +230,7 @@ impl DataGridView {
                     if this.where_suggestions_open && this.where_suggestion_user_nav {
                         this.accept_selected_where_suggestion(window, cx);
                     } else {
-                        let clause = inp.read(cx).value().trim().to_string();
+                        let clause = inp.read(cx).value().to_string();
                         this.where_suggestions_open = false;
                         this.submit_where_clause(clause, cx);
                     }
@@ -437,7 +441,7 @@ impl DataGridView {
     }
 
     pub fn set_where_clause(&mut self, clause: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.applied_where = clause.trim().to_string();
+        self.applied_where = if self.engine == EngineKind::S3 { clause } else { clause.trim() }.to_string();
         let next_text = self.applied_where.clone();
         self.where_input.update(cx, |inp, cx| {
             if inp.value() != next_text {
@@ -457,7 +461,7 @@ impl DataGridView {
     }
 
     pub fn submit_where_clause(&mut self, clause: String, cx: &mut Context<Self>) {
-        let trimmed = clause.trim().to_string();
+        let trimmed = if self.engine == EngineKind::S3 { clause } else { clause.trim().to_string() };
         self.where_suggestions_open = false;
         if !trimmed.is_empty() {
             self.where_history.retain(|h| h != &trimmed);
@@ -825,6 +829,11 @@ impl DataGridView {
             self.highlighted_col = None;
         }
         self.result = result;
+        if self.is_s3_preview() && !self.view_mode_explicitly_set {
+            self.view_mode = ResultViewMode::Text;
+        } else if self.is_s3_listing() && !self.view_mode_explicitly_set {
+            self.view_mode = ResultViewMode::Table;
+        }
         self.selection.clear();
         self.staged.clear();
         self.editing_anchor = None;
@@ -970,6 +979,23 @@ impl DataGridView {
         self.staged.change_count()
     }
 
+    fn is_s3_preview(&self) -> bool {
+        self.engine == EngineKind::S3 && self.result.columns.get(1).is_some_and(|col| col.name == "preview")
+    }
+
+    fn is_s3_listing(&self) -> bool {
+        self.engine == EngineKind::S3 && !self.is_s3_preview()
+            && self.result.columns.first().is_some_and(|col| col.name == "key")
+    }
+
+    fn text_view(&self, rows: &[usize], max_col_width: Option<usize>) -> String {
+        if self.is_s3_preview() {
+            return rows.first().and_then(|row| self.result.grid.get(*row, 1))
+                .map(Value::as_edit_string).unwrap_or_default();
+        }
+        self.rows_as_ascii_table(rows, max_col_width)
+    }
+
     pub fn source_table_name(&self) -> Option<String> {
         self.result.source_table.as_ref().map(|t| match &t.schema {
             Some(s) if !s.is_empty() => format!("{s}.{}", t.name),
@@ -978,6 +1004,9 @@ impl DataGridView {
     }
 
     pub fn preview_staged_sql(&self) -> Result<Vec<String>, String> {
+        if self.engine == EngineKind::S3 {
+            return Err("S3 is read only.".into());
+        }
         let Some(table) = &self.result.source_table else {
             return Err("Current query result is not bound to an editable table.".to_string());
         };
@@ -1211,7 +1240,7 @@ impl DataGridView {
                 ResultViewMode::Json => serde_json::to_string_pretty(
                     &self.rows_as_json_value(&self.display_rows)
                 ).expect("JSON values always serialize"),
-                ResultViewMode::Text => self.rows_as_ascii_table(&self.display_rows, None),
+                ResultViewMode::Text => self.text_view(&self.display_rows, None),
                 ResultViewMode::Table => return,
             };
             let doc = cx.new(|cx| InputState::new(window, cx)
@@ -1240,7 +1269,7 @@ impl DataGridView {
                 self.cached_viewer_scopes = scopes;
             }
             ResultViewMode::Text => {
-                let raw = self.rows_as_ascii_table(rows, Some(160));
+                let raw = self.text_view(rows, Some(160));
                 let (lines, scopes) = build_syntax_folded_lines(&raw, None, &self.collapsed_scopes);
                 self.cached_viewer_lines = lines;
                 self.cached_viewer_scopes = scopes;
@@ -1341,6 +1370,15 @@ impl DataGridView {
     }
 
     pub fn begin_edit_at(&mut self, coord: CellCoord, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine == EngineKind::S3 {
+            self.context_menu = None;
+            if self.is_s3_listing() && let Some(Value::Text(key)) = self.result.grid.get(coord.row, 0) {
+                cx.emit(DataGridEvent::PreviewS3Object(key.to_string()));
+            } else if self.is_s3_preview() {
+                self.set_view_mode(ResultViewMode::Text, cx);
+            }
+            return;
+        }
         if self.applying_changes {
             return;
         }
@@ -1547,7 +1585,7 @@ impl DataGridView {
         set_null: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.applying_changes {
+        if self.engine == EngineKind::S3 || self.applying_changes {
             return;
         }
         let Some(meta) = self.result.columns.get(coord.col) else {
@@ -1601,7 +1639,7 @@ impl DataGridView {
     }
 
     pub fn set_selected_cells_null(&mut self, cx: &mut Context<Self>) {
-        if self.applying_changes {
+        if self.engine == EngineKind::S3 || self.applying_changes {
             return;
         }
         self.editing_initial_text = None;
@@ -2174,7 +2212,7 @@ impl DataGridView {
     }
 
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
-        if self.applying_changes {
+        if self.engine == EngineKind::S3 || self.applying_changes {
             return;
         }
         let Some(text) = cx.read_clipboard_text() else {
@@ -2192,7 +2230,7 @@ impl DataGridView {
     }
 
     pub fn stage_add_row(&mut self, cx: &mut Context<Self>) {
-        if self.applying_changes {
+        if self.engine == EngineKind::S3 || self.applying_changes {
             return;
         }
         if self.result.columns.is_empty() {
@@ -2204,7 +2242,7 @@ impl DataGridView {
     }
 
     pub fn stage_delete_selected_rows(&mut self, cx: &mut Context<Self>) {
-        if self.applying_changes {
+        if self.engine == EngineKind::S3 || self.applying_changes {
             return;
         }
         let rows = self.selected_row_indices();
@@ -2823,7 +2861,7 @@ impl DataGridView {
             }
             _ => {
                 // Start typing directly inside selected cell(s), ignoring Cocoa PUA function keys
-                if plain_nav
+                if plain_nav && self.engine != EngineKind::S3
                     && let Some(ch) = ev.keystroke.key_char.as_deref()
                     && !ch.is_empty()
                     && !ch
@@ -3270,7 +3308,7 @@ impl DataGridView {
                 let is_sorted = self.sort_col.is_some_and(|(sc, _)| sc == hcol);
                 let pin_target = (hcol + 1).min(6);
                 let has_pins = self.pinned_data_cols > 0;
-                col.child(item_row(
+                col.when(self.engine != EngineKind::S3, |col| col.child(item_row(
                     "ctx-hdr-sort-asc",
                     "Sort Ascending".into(),
                     String::new(),
@@ -3299,7 +3337,7 @@ impl DataGridView {
                         }),
                     ))
                 })
-                .child(sep())
+                .child(sep()))
                 .child(item_row(
                     "ctx-hdr-autofit",
                     "Auto-Fit Column Width".into(),
@@ -3342,7 +3380,8 @@ impl DataGridView {
                 })
             })
             .when(cm.header_col.is_none(), |menu_col| {
-                let has_where_src = self.source_table_name().is_some();
+                let s3 = self.engine == EngineKind::S3;
+                let has_where_src = !s3 && self.source_table_name().is_some();
                 menu_col
                     .child(item_row(
                         "ctx-inspect",
@@ -3353,8 +3392,8 @@ impl DataGridView {
                     ))
                     .child(item_row(
                         "ctx-edit",
-                        "Edit Cell In Place".into(),
-                        shortcut_label(cx, "grid_edit_cell"),
+                        if s3 { "Preview Object" } else { "Edit Cell In Place" }.into(),
+                        if s3 { "Enter".into() } else { shortcut_label(cx, "grid_edit_cell") },
                         false,
                         Box::new(move |this, window, cx| this.begin_edit_at(cm.coord, window, cx)),
                     ))
@@ -3365,13 +3404,13 @@ impl DataGridView {
                         false,
                         Box::new(move |this, _, cx| this.select_matching(cm.coord, cx)),
                     ))
-                    .child(item_row(
+                    .when(!s3, |c| c.child(item_row(
                         "ctx-null",
                         "Set Cell(s) to NULL".into(),
                         shortcut_label(cx, "grid_set_null"),
                         false,
                         Box::new(|this, _, cx| this.set_selected_cells_null(cx)),
-                    ))
+                    )))
                     .child(sep())
                     .child(item_row(
                         "ctx-copy-val",
@@ -3422,13 +3461,13 @@ impl DataGridView {
                         false,
                         Box::new(|this, _, cx| this.copy_selection_markdown(cx)),
                     ))
-                    .child(item_row(
+                    .when(!s3, |c| c.child(item_row(
                         "ctx-paste",
                         "Paste".into(),
                         shortcut_label(cx, "grid_paste"),
                         false,
                         Box::new(|this, _, cx| this.paste_tsv_into_selection(cx)),
-                    ))
+                    )))
                     .child(sep())
                     .child(item_row(
                         "ctx-filter-val",
@@ -3497,7 +3536,7 @@ impl DataGridView {
                             }),
                         ))
                     })
-                    .child(sep())
+                    .when(!s3, |c| c.child(sep())
                     .child(item_row(
                         "ctx-add-row",
                         "Insert New Row".into(),
@@ -3511,7 +3550,7 @@ impl DataGridView {
                         shortcut_label(cx, "grid_delete_rows"),
                         true,
                         Box::new(|this, _, cx| this.stage_delete_selected_rows(cx)),
-                    ))
+                    )))
                     .when(has_staged, |col| {
                         col.child(sep()).child(item_row(
                             "ctx-commit",
@@ -4459,7 +4498,9 @@ impl DataGridView {
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(theme.text_muted)
-                                        .child(if self.engine == EngineKind::MongoDb {
+                                        .child(if self.engine == EngineKind::S3 {
+                                            "Recent prefixes"
+                                        } else if self.engine == EngineKind::MongoDb {
                                             "Mongo Filter Assist"
                                         } else {
                                             "WHERE Filter Assist"
@@ -4479,7 +4520,11 @@ impl DataGridView {
                                     .py_2()
                                     .text_xs()
                                     .text_color(theme.text_muted)
-                                    .child("No matching fields or operators for current clause."),
+                                    .child(if self.engine == EngineKind::S3 {
+                                        "Enter a prefix relative to the one in your connection."
+                                    } else {
+                                        "No matching fields or operators for current clause."
+                                    }),
                             )
                         })
                         .children(suggestions.into_iter().take(10).enumerate().map(|(ix, sug)| {
@@ -4801,9 +4846,11 @@ impl Render for DataGridView {
         let label_mode = self.toolbar_label_mode.as_str();
         let show_btn_text = label_mode != "icons";
         let full_btn_text = label_mode == "full";
-        let has_where_source = self.source_table_name().is_some();
+        let s3 = self.engine == EngineKind::S3;
+        let has_where_source = self.source_table_name().is_some() || (s3 && self.table_view.is_some());
         let filter_has_text = !self.filter_input.read(cx).value().trim().is_empty();
-        let where_has_text = !self.where_input.read(cx).value().trim().is_empty();
+        let where_text = self.where_input.read(cx).value();
+        let where_has_text = if s3 { !where_text.is_empty() } else { !where_text.trim().is_empty() };
         let context_text = self
             .context_label
             .clone()
@@ -5008,7 +5055,7 @@ impl Render for DataGridView {
                                 .compact()
                                 .with_size(btn_sz)
                                 .tooltip(if browsing {
-                                    format!("Open SQL editor · {ctx_tooltip}")
+                                    if s3 { format!("Open S3 commands · {ctx_tooltip}") } else { format!("Open SQL editor · {ctx_tooltip}") }
                                 } else {
                                     ctx_tooltip
                                 })
@@ -5144,7 +5191,9 @@ impl Render for DataGridView {
                                                         .line_height(rems(1.0))
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(theme.accent)
-                                                        .child(if self.engine == EngineKind::MongoDb {
+                                                        .child(if s3 {
+                                                            "PREFIX"
+                                                        } else if self.engine == EngineKind::MongoDb {
                                                             "FILTER"
                                                         } else {
                                                             "WHERE"
@@ -5163,7 +5212,7 @@ impl Render for DataGridView {
                                         } else {
                                             IconName::ChevronDown
                                         })
-                                        .tooltip("Toggle field, operator & recent WHERE filter suggestions (Ctrl+Space)");
+                                        .tooltip(if s3 { "Recent prefixes (Ctrl+Space)" } else { "Toggle field, operator & recent WHERE filter suggestions (Ctrl+Space)" });
                                     div()
                                         .relative()
                                         .flex_shrink_0()
@@ -5212,12 +5261,13 @@ impl Render for DataGridView {
                                             }
                                         })
                                         .tooltip(format!(
-                                            "Query table with server WHERE filter ({})",
+                                            "{} ({})",
+                                            if s3 { "List objects by prefix" } else { "Query table with server WHERE filter" },
                                             shortcut_label(cx, "grid_focus_where")
                                         ))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.where_suggestions_open = false;
-                                            let clause = this.where_input.read(cx).value().trim().to_string();
+                                            let clause = this.where_input.read(cx).value().to_string();
                                             this.submit_where_clause(clause, cx);
                                         })),
                                 )
@@ -5228,13 +5278,21 @@ impl Render for DataGridView {
                                             .compact()
                                             .with_size(btn_sz)
                                             .icon(IconName::Close)
-                                            .tooltip("Clear server WHERE clause and reload table")
+                                            .tooltip(if s3 { "Clear prefix and list objects" } else { "Clear server WHERE clause and reload table" })
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.clear_where_clause(window, cx);
                                             })),
                                     )
                                 })
                         })
+                        .when(self.is_s3_listing(), |strip| strip.child(
+                            Button::new("s3-preview")
+                                .compact().ghost().with_size(btn_sz).icon(IconName::Eye)
+                                .when(show_btn_text, |b| b.label("Preview"))
+                                .tooltip("Preview object as text · Enter or double-click")
+                                .disabled(!has_selection)
+                                .on_click(cx.listener(|this, _, window, cx| this.begin_edit_selection(window, cx))),
+                        ))
                         .when_some(self.table_view.as_ref().filter(|v| v.browser || v.pages), |strip, view| {
                             strip.child(self.page_controls(view, cx))
                         })
@@ -5473,7 +5531,7 @@ impl Render for DataGridView {
                                             })),
                                         )
                                 })
-                                .child(
+                                .when(!s3, |h| h.child(
                                     Button::new("grid-add-row")
                                         .ghost()
                                         .compact()
@@ -5531,7 +5589,7 @@ impl Render for DataGridView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.stage_delete_selected_rows(cx);
                                         })),
-                                ),
+                                )),
                         )
                         .child({
                             let pin_btn = Button::new("grid-pin-serial")
@@ -7415,6 +7473,16 @@ mod tests {
 
         let (sz, ez, lz, rz) = visible_col_window(&[], 0.0, 900.0);
         assert_eq!((sz, ez, lz, rz), (0, 0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn s3_suggestions_preserve_literal_case_and_spacing() {
+        let history = ["test/".into(), "Test/  ".into(), "Tést/".into()];
+        let matches = build_where_suggestions(&EngineKind::S3, &[], &history, "Te");
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].insert_text, "Test/  ");
+        assert_eq!(matches[0].replace_tail_chars, 2);
+        assert!(build_where_suggestions(&EngineKind::S3, &[], &history, "WHERE").is_empty());
     }
 
     #[test]

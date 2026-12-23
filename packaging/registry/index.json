@@ -34,9 +34,9 @@
       "id": "koshdb/kosh-tools",
       "kind": "plugin",
       "name": "Kosh Tools",
-      "version": "0.6.2",
+      "version": "0.6.3",
       "repository": "https://github.com/koshdb/plugin-kosh-tools",
-      "revision": "0b24a51c6092fe908967b19ed93b064f45e2871b",
+      "revision": "1ea90d34807e3667b610c78337a3ac77427c3916",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
@@ -120,6 +120,20 @@
       "version": "0.6.2",
       "repository": "https://github.com/koshdb/driver-redis",
       "revision": "cc9c2025f0cbe47f3551daf740435686d781a714",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
+      ]
+    },
+    {
+      "id": "koshdb/s3",
+      "kind": "driver",
+      "name": "Amazon S3",
+      "version": "0.6.3",
+      "repository": "https://github.com/koshdb/driver-s3",
+      "revision": "4287d5a67e3ffacda2a0752d38cffc4771b1fed5",
       "ownerId": 366121442,
       "permissions": [
         "native-code",

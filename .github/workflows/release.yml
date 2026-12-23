@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (e.g. v0.6.2)"
+        description: "Release tag to build (e.g. v0.6.3)"
         required: true
-        default: "v0.6.2"
+        default: "v0.6.3"
       intel_rehearsal:
         description: "Run macOS verification on Intel when Apple silicon hosts are unavailable (rehearsals only)"
         type: boolean
@@ -541,10 +541,10 @@ jobs:
 
             ### Highlights
             - The standard installer includes the MySQL driver, which also supports MariaDB. Install other drivers from Marketplace when you need them.
-            - Choose a keyboard layout, preview themes and add SQL Essentials.
-            - Review foreign keys and copy a Graphviz diagram from the cached schema.
-            - Select equal values in a grid column. Updating or deleting existing rows through the grid now requires primary key metadata.
-            - Quick Open searches loaded schemas and open files without walking the launch directory.
+            - Browse S3 objects by prefix and preview up to 64 KiB of text. The optional Rust driver supports Amazon S3 and compatible endpoints.
+            - Open tables directly in a grid, filter rows and page through results. Use the corner handle on a single panel to move it or open its actions.
+            - Shared sessions release idle connections. Check the connection state before reconnecting.
+            - Kosh Tools now recognizes the S3 driver alongside the 11 database engines.
 
             ### Package Managers & Downloads
             | Channel / Platform | Install Command / Package |

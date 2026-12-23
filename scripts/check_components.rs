@@ -123,6 +123,13 @@ const COMPONENTS: &[Mapping] = &[
         )],
     ),
     (
+        "driver-s3",
+        &[
+            ("src/s3_driver", "crates/database-drivers/src/s3_driver"),
+            ("src/s3_driver.rs", "crates/database-drivers/src/s3_driver.rs"),
+        ],
+    ),
+    (
         "driver-sqlite",
         &[
             (

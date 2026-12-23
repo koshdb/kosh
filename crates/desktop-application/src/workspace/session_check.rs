@@ -285,6 +285,30 @@ pub fn measure_session() {
                 modal.cycle_tls(1);
                 assert_eq!(modal.tls_mode, database_domain::TlsMode::VerifyFull);
                 modal.preserved_options.insert("auth_token".into(), "fixture".into());
+                modal.select_engine(EngineKind::S3, window, cx);
+                let s3 = modal.build_profile(cx);
+                assert!(s3.read_only && s3.username.is_empty() && s3.password.is_empty());
+                assert!(s3.uri.is_none() && !s3.options.contains_key("auth_token"));
+                assert_eq!(s3.tls_mode, database_domain::TlsMode::VerifyFull);
+                assert_eq!(s3.host, "s3.us-east-1.amazonaws.com");
+                assert_eq!(s3.port, Some(443));
+                assert!(modal.validation_error(&s3, cx).is_some());
+                modal.db_input.update(cx, |i, cx| i.set_value("sample-bucket", window, cx));
+                modal.region_input.update(cx, |i, cx| i.set_value("eu-west-1", window, cx));
+                modal.prefix_input.update(cx, |i, cx| i.set_value("Archive data/", window, cx));
+                let s3 = modal.build_profile(cx);
+                assert_eq!(modal.validation_error(&s3, cx), None);
+                assert_eq!(s3.host, "s3.eu-west-1.amazonaws.com");
+                assert_eq!(s3.options["prefix"], "Archive data/");
+                let edit = crate::dialog_states::ConnectionModalState::from_profile(&s3, window, cx);
+                assert_eq!(edit.build_profile(cx).options, s3.options);
+                assert_eq!(edit.build_profile(cx).host, s3.host);
+                modal.cycle_tls(1);
+                assert!(modal.validation_error(&modal.build_profile(cx), cx).is_some());
+                modal.host_input.update(cx, |i, cx| i.set_value("127.0.0.1", window, cx));
+                assert_eq!(modal.validation_error(&modal.build_profile(cx), cx), None);
+                modal.pass_input.update(cx, |i, cx| i.set_value("fixture", window, cx));
+                assert!(modal.validation_error(&modal.build_profile(cx), cx).is_some());
                 modal.select_engine(EngineKind::PostgreSql, window, cx);
                 let changed = modal.build_profile(cx);
                 assert!(changed.uri.is_none() && changed.password.is_empty());
@@ -304,6 +328,29 @@ pub fn measure_session() {
                 assert_eq!(before, fs::read(metadata).unwrap());
                 ws.connection_modal = None;
                 drop(lock);
+                // An S3 grid must never stage a SQL mutation, even via a keyboard
+                // action or the Inspector with the editing buttons hidden.
+                let objects = KoshWorkspace::build_tab(
+                    "Objects", None, EngineKind::S3, "LIST", &ws.theme, &ws.prefs,
+                    &ws.completion_provider, window, cx,
+                );
+                let grid = objects.grid.as_ref().unwrap();
+                grid.update(cx, |g, cx| {
+                    use database_domain::{CellCoord, ColumnMeta, GridData, QueryResult, Value};
+                    let mut data = GridData::new(2);
+                    data.push_row(vec![Value::Text("Archive data/a.txt".into()), Value::I64(1)]);
+                    g.set_result_with_fks(EngineKind::S3, QueryResult {
+                        columns: vec![ColumnMeta::simple("key", "TEXT"), ColumnMeta::simple("size", "BIGINT")],
+                        grid: data,
+                        ..QueryResult::empty()
+                    }, Vec::new(), cx);
+                    g.stage_add_row(cx);
+                    g.set_cell_value_from_inspector(CellCoord::new(0, 0), "changed", false, cx);
+                    g.set_selected_cells_null(cx);
+                    g.stage_delete_selected_rows(cx);
+                    assert_eq!(g.staged_change_count(), 0);
+                    assert!(g.preview_staged_sql().is_err());
+                });
                 ws.open_connection_modal_focused(window, cx);
                 let modal = ws.connection_modal.as_mut().unwrap();
                 modal.select_engine(EngineKind::MySql, window, cx);

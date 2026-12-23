@@ -699,6 +699,8 @@ impl KoshWorkspace {
                 (m.uri_input.read(cx).focus_handle(cx), m.uri_input.clone()),
                 (m.name_input.read(cx).focus_handle(cx), m.name_input.clone()),
                 (m.db_input.read(cx).focus_handle(cx), m.db_input.clone()),
+                (m.region_input.read(cx).focus_handle(cx), m.region_input.clone()),
+                (m.prefix_input.read(cx).focus_handle(cx), m.prefix_input.clone()),
                 (m.host_input.read(cx).focus_handle(cx), m.host_input.clone()),
                 (m.port_input.read(cx).focus_handle(cx), m.port_input.clone()),
                 (m.user_input.read(cx).focus_handle(cx), m.user_input.clone()),
@@ -1032,7 +1034,7 @@ impl KoshWorkspace {
                             }
                             _ => {}
                         }
-                    } else if m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
+                    } else if m.engine != EngineKind::S3 && m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
                     } else if m.offline_focus.is_focused(window) && matches!(key, "enter" | "space" | " ") {

@@ -53,6 +53,7 @@ pub(super) fn starter_tab_for_engine(engine: &EngineKind) -> (&'static str, &'st
             "Playground.json",
             "// Press Cmd/Ctrl+Enter to run a MongoDB JSON command\n{\n  \"listCollections\": 1\n}",
         ),
+        EngineKind::S3 => ("Objects.s3", "LIST"),
         EngineKind::Redis | EngineKind::Valkey => ("Playground.cmd", "PING"),
         _ => (
             "Playground.sql",

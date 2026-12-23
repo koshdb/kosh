@@ -1,6 +1,6 @@
 # Supported Database Drivers & Types
 
-Kosh includes native async Rust support for **11 engines**:
+Kosh supports **11 database engines** and **Amazon S3** through native Rust drivers.
 
 | Engine | Spatial / Complex Types Decoded | Schema Explorer Mode |
 | --- | --- | --- |
@@ -12,3 +12,20 @@ Kosh includes native async Rust support for **11 engines**:
 | **MongoDB** | Per-column BSON type inference (`ObjectId`, `Decimal128`, `DateTime` RFC3339, `Timestamp`, Binary UUID, `RegExp`, nested `Document`/`Array`), full mongosh `.find()` / `.aggregate()` syntax | Databases -> Collections, Views, Indexes |
 | **Redis / Valkey** | Inline commands & keyspace inspection, JSON array/scalar formatting | Keyspaces (`db0..`) |
 | **ClickHouse** | Typed `Int64`/`UInt64`/`Int128`, `UUID`, `Date`/`DateTime`, `Point`, `Array`, `Map`, `Tuple` | Databases -> Tables & Views |
+| **Amazon S3** | Object keys, size, modification time, storage class, ETag and bounded text previews | Bucket → objects |
+
+## Browse S3 objects
+
+Choose **Amazon S3** when adding a connection and approve the optional driver. Enter the bucket and region. Leave the host blank for AWS or enter the hostname of a trusted S3-compatible endpoint without a scheme or path. Use HTTPS. Only local loopback endpoints allow disabling TLS.
+
+Enter an access key ID and secret access key, or leave both blank for a public bucket that permits listing. The driver does not read the AWS CLI profile. Temporary credentials that require a session token are not supported. Use a dedicated identity with [ListBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) limited to the intended prefix and [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) limited to the objects you want to preview. Set permissions on the server. The prefix field is a browsing restriction.
+
+For a connection with prefix `reports/`, open **objects** and page through the results, or run one command at a time.
+
+| Command | Result |
+| --- | --- |
+| `LIST` | One page of keys under `reports/` |
+| `LIST 2026/` | Keys under `reports/2026/` |
+| `GET "reports/2026/sales & tax.csv"` | A UTF-8 preview of up to 64 KiB using the full key |
+
+Use a JSON string to preserve leading or trailing spaces. The driver issues read requests only and refuses redirects. Connecting makes a small list request. Listings use continuation tokens and fetch up to 1,000 keys per page. Requests, retrieval, transfer and optional audit logging can incur charges. To audit object reads in AWS, configure [CloudTrail data events](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html) for the relevant bucket. Treat keys and query history as potentially sensitive.

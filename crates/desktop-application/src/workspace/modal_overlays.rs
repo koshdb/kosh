@@ -595,7 +595,7 @@ impl KoshWorkspace {
                             this.minimize_console_tab(ix, window, cx);
                         }),
                     ))
-                    .child(menu_entry(
+                    .when(self.tabs.get(ix).is_none_or(|t| t.engine != EngineKind::S3), |c| c.child(menu_entry(
                         "wctx-tab-fmt",
                         "Format SQL".into(),
                         shortcut_label(cx, "format_sql"),
@@ -604,7 +604,7 @@ impl KoshWorkspace {
                             this.active_tab_idx = ix.min(this.tabs.len().saturating_sub(1));
                             this.format_active_sql(window, cx);
                         }),
-                    ))
+                    )))
                     .when(can_close, |c| {
                         c.child(sep())
                             .child(menu_entry(
@@ -715,6 +715,7 @@ impl KoshWorkspace {
                     ));
             }
             WorkspaceMenuTarget::ExplorerTable(cid, tbl) => {
+                let s3 = self.profiles.iter().any(|p| p.id == cid && p.engine == EngineKind::S3);
                 let tbl_open = tbl.clone();
                 let tbl_sql = tbl.clone();
                 let tbl_ddl = tbl.clone();
@@ -723,14 +724,14 @@ impl KoshWorkspace {
                 card = card
                     .child(menu_entry(
                         "wctx-tbl-open",
-                        "Open Table Data".into(),
+                        if s3 { "Browse Objects" } else { "Open Table Data" }.into(),
                         String::new(),
                         false,
                         Box::new(move |this, window, cx| this.open_table_data(cid, &tbl_open, window, cx)),
                     ))
                     .child(menu_entry(
                         "wctx-tbl-sel",
-                        "Insert table query".into(),
+                        if s3 { "Insert LIST command" } else { "Insert table query" }.into(),
                         String::new(),
                         false,
                         Box::new(move |this, window, cx| {
@@ -745,7 +746,7 @@ impl KoshWorkspace {
                             }
                         }),
                     ))
-                    .child(menu_entry(
+                    .when(!s3, |c| c.child(menu_entry(
                         "wctx-tbl-ddl",
                         "Inspect DDL in Panel".into(),
                         String::new(),
@@ -757,7 +758,7 @@ impl KoshWorkspace {
                                 this.reveal_section(WorkspaceSection::Ddl, window, cx);
                             }
                         }),
-                    ))
+                    )))
                     .child(sep())
                     .child(menu_entry(
                         "wctx-tbl-cp-name",
@@ -774,7 +775,7 @@ impl KoshWorkspace {
                             cx.notify();
                         }),
                     ))
-                    .child(menu_entry(
+                    .when(!s3, |c| c.child(menu_entry(
                         "wctx-tbl-cp-ddl",
                         "Copy CREATE TABLE DDL".into(),
                         String::new(),
@@ -787,7 +788,7 @@ impl KoshWorkspace {
                                 cx.notify();
                             }
                         }),
-                    ));
+                    )));
             }
             WorkspaceMenuTarget::ExplorerView(cid, vw) => {
                 let vw_open = vw.clone();
@@ -859,6 +860,13 @@ impl KoshWorkspace {
                                 let db_opt = (!prof.database.trim().is_empty())
                                     .then(|| prof.database.trim().to_string());
                                 this.active_connection_id = Some(cid);
+                                // Keep object keys and continuation tokens tied to the original bucket.
+                                if this.tabs.get(this.active_tab_idx).is_some_and(|tab|
+                                    tab.connection_id != Some(cid) && (tab.engine == EngineKind::S3 || engine == EngineKind::S3)
+                                ) {
+                                    this.new_console_tab(window, cx);
+                                    return;
+                                }
                                 this.ensure_tab_hydrated(this.active_tab_idx, window, cx);
                                 if let Some(tab) = this.tabs.get_mut(this.active_tab_idx) {
                                     tab.connection_id = Some(cid);
@@ -867,7 +875,7 @@ impl KoshWorkspace {
                                     let lang = match engine.query_language() {
                                         database_domain::QueryLanguage::Sql => "sql",
                                         database_domain::QueryLanguage::MongoJson => "json",
-                                        database_domain::QueryLanguage::RedisCommand => "plaintext",
+                                        database_domain::QueryLanguage::RedisCommand | database_domain::QueryLanguage::S3 => "plaintext",
                                     };
                                     if let Some(ed) = &tab.editor {
                                         ed.update(cx, |ed, cx| {
@@ -1072,7 +1080,9 @@ impl KoshWorkspace {
                 .text_color(theme.text_secondary)
                 .child(txt)
         };
+        let s3 = modal.engine == EngineKind::S3;
         let db_label = match modal.engine {
+            EngineKind::S3 => "Bucket",
             EngineKind::MongoDb => "Default Database",
             EngineKind::Redis | EngineKind::Valkey => "Logical DB Index",
             _ => "Database / Schema",
@@ -1123,19 +1133,20 @@ impl KoshWorkspace {
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .text_color(theme.text_primary)
                                                 .child(if modal.editing_profile_id.is_some() {
-                                                    "Edit Database Connection"
+                                                    "Edit Connection"
                                                 } else {
-                                                    "New Database Connection"
+                                                    "New Connection"
                                                 }),
                                         )
                                         .child(
                                             div()
                                                 .text_size(rems(0.84))
                                                 .text_color(theme.text_muted)
-                                                .child(format!(
-                                                    "{} · Configure host credentials or parse a connection URI",
-                                                    modal.engine.display_name()
-                                                )),
+                                                .child(if s3 {
+                                                    "Amazon S3 · Read only · LIST [prefix] or GET <full key>".to_owned()
+                                                } else {
+                                                    format!("{} · Configure host credentials or parse a connection URI", modal.engine.display_name())
+                                                }),
                                         ),
                                 ),
                         )
@@ -1208,7 +1219,7 @@ impl KoshWorkspace {
                             },
                         )),
                 )
-                .child(
+                .when(!s3, |col| col.child(
                     v_flex()
                         .gap_1()
                         .child(field_label("Connection URI · overrides host and port"))
@@ -1231,7 +1242,7 @@ impl KoshWorkspace {
                                         })),
                                 ),
                         ),
-                )
+                ))
                 .child(
                     h_flex()
                         .gap_2p5()
@@ -1250,6 +1261,20 @@ impl KoshWorkspace {
                                 .child(Input::new(&modal.db_input).with_size(Size::Small)),
                         ),
                 )
+                .when(s3, |col| col.child(
+                    h_flex()
+                        .gap_2p5()
+                        .child(
+                            v_flex().flex_1().gap_1()
+                                .child(field_label("Region"))
+                                .child(Input::new(&modal.region_input).with_size(Size::Small)),
+                        )
+                        .child(
+                            v_flex().flex_1().gap_1()
+                                .child(field_label("Object prefix"))
+                                .child(Input::new(&modal.prefix_input).with_size(Size::Small)),
+                        ),
+                ))
                 .when(!modal.engine.is_embedded(), |col| {
                     col.child(
                         h_flex()
@@ -1258,7 +1283,7 @@ impl KoshWorkspace {
                                 v_flex()
                                     .flex_1()
                                     .gap_1()
-                                    .child(field_label("Host"))
+                                    .child(field_label(if s3 { "Endpoint host · leave blank for AWS" } else { "Host" }))
                                     .child(Input::new(&modal.host_input).with_size(Size::Small)),
                             )
                             .child(
@@ -1276,14 +1301,14 @@ impl KoshWorkspace {
                                 v_flex()
                                     .flex_1()
                                     .gap_1()
-                                    .child(field_label("Username"))
+                                    .child(field_label(if s3 { "Access key ID" } else { "Username" }))
                                     .child(Input::new(&modal.user_input).with_size(Size::Small)),
                             )
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .gap_1()
-                                    .child(field_label("Password / Token"))
+                                    .child(field_label(if s3 { "Secret access key" } else { "Password / Token" }))
                                     .child(Input::new(&modal.pass_input).with_size(Size::Small)),
                             ),
                     )
@@ -1389,8 +1414,7 @@ impl KoshWorkspace {
                                         .child(Icon::new(IconName::DbShield).size(px(13.0))),
                                 )
                                 .children(
-                                    crate::dialog_states::ConnectionModalState::TLS_MODES
-                                        .into_iter()
+                                    modal.tls_modes().iter().copied()
                                         .map(|tls| {
                                             let active = modal.tls_mode == tls;
                                             div()
@@ -1430,11 +1454,13 @@ impl KoshWorkspace {
                                                         cx.notify();
                                                     }
                                                 }))
-                                                .child(tls.as_str())
+                                                .child(if s3 {
+                                                    if tls == database_domain::TlsMode::Disable { "HTTP · local" } else { "HTTPS" }
+                                                } else { tls.as_str() })
                                         }),
                                 ),
                         )
-                        .child(
+                        .when(!s3, |row| row.child(
                             h_flex()
                                 .id("conn-ro-group")
                                 .track_focus(&modal.ro_focus)
@@ -1467,7 +1493,7 @@ impl KoshWorkspace {
                                             }
                                         })),
                                 ),
-                        ),
+                        )),
                 )
                 .when(modal.has_process_control(cx), |body| {
                     body.child(
@@ -1500,6 +1526,7 @@ impl KoshWorkspace {
                 })
                 .child(div().text_xs().text_color(theme.text_muted).child(
                     match modal.engine {
+                        EngineKind::S3 => "Leave both access keys blank for public access. The prefix limits which objects you can browse.",
                         EngineKind::MongoDb => "One shared session. MongoDB also opens a monitoring socket.",
                         EngineKind::Sqlite | EngineKind::DuckDb => "All tabs for this file share one session.",
                         _ => "All tabs share one session per address. Disconnect before switching profiles.",

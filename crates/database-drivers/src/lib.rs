@@ -22,6 +22,8 @@ pub mod redis_valkey_driver;
 pub mod sqlite_driver;
 #[cfg(feature = "driver-mssql")]
 pub mod sql_server_driver;
+#[cfg(feature = "driver-s3")]
+pub mod s3_driver;
 
 pub use session_manager::{
     ConnectionManager, DatabaseSession, ObjectKind, ensure_tls_crypto_provider,

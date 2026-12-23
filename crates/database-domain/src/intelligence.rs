@@ -267,6 +267,18 @@ pub fn validate_query_syntax(engine: &EngineKind, query: &str) -> SqlDiagnostic 
                 }
             }
         }
+        QueryLanguage::S3 => {
+            let mut parts = trimmed.splitn(2, char::is_whitespace);
+            let verb = parts.next().unwrap_or_default();
+            let argument = parts.next().unwrap_or_default().trim();
+            let valid = (verb.eq_ignore_ascii_case("LIST")
+                || (verb.eq_ignore_ascii_case("GET") && !argument.is_empty()))
+                && !trimmed.contains(['\r', '\n']);
+            SqlDiagnostic {
+                valid,
+                summary: if valid { "S3 command ready" } else { "Use LIST [prefix] or GET <key>" }.into(),
+            }
+        }
         QueryLanguage::RedisCommand => SqlDiagnostic {
             valid: true,
             summary: "Redis/Valkey command ready".to_string(),
@@ -317,6 +329,26 @@ pub fn suggest_completions(
     let mut items = Vec::new();
 
     match engine.query_language() {
+        QueryLanguage::S3 => {
+            if text_before_cursor.trim_start() == prefix {
+                for (verb, usage, hint) in [
+                    ("LIST", "LIST [prefix]", "List objects under the connection prefix"),
+                    ("GET", "GET <key>", "Preview one object by its full key"),
+                ] {
+                    if verb.to_ascii_lowercase().starts_with(&prefix_lower) {
+                        items.push(SuggestionItem {
+                            label: verb.into(),
+                            insert_text: format!("{verb} "),
+                            detail: usage.into(),
+                            documentation: Some(hint.into()),
+                            kind: SuggestionKind::Command,
+                            score: 95,
+                        });
+                    }
+                }
+            }
+            return items;
+        }
         QueryLanguage::RedisCommand => {
             for &(cmd, args, doc) in REDIS_VALKEY_COMMANDS {
                 if prefix_lower.is_empty() || cmd.to_ascii_lowercase().starts_with(&prefix_lower) {
@@ -1085,9 +1117,24 @@ fn suggest_mongo_completions(
 }
 
 #[cfg(test)]
-mod mongo_completion_tests {
+mod completion_tests {
     use super::*;
     use crate::catalog::{CatalogSnapshot, ColumnInfo, DatabaseInfo, SchemaInfo, TableInfo, TableKind};
+
+    #[test]
+    fn object_commands_do_not_offer_writes_or_sql() {
+        let engine = EngineKind::S3;
+        for cmd in ["LIST", "list logs/2026/", "GET reports/my file.csv"] {
+            assert!(validate_query_syntax(&engine, cmd).valid);
+        }
+        for cmd in ["PUT object", "get", "SELECT 1", "LIST\nGET data"] {
+            assert!(!validate_query_syntax(&engine, cmd).valid);
+        }
+        let suggestions = suggest_completions(&engine, None, "g", 1, &[]);
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].label, "GET");
+        assert!(suggest_completions(&engine, None, "GET ", 4, &[]).is_empty());
+    }
 
     #[test]
     fn mongo_completions_suggest_collections_fields_and_quote_safe_operators() {
