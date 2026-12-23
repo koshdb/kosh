@@ -40,7 +40,7 @@
     <p>
       Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI.
       It supports PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey,
-      ClickHouse, and SQL Server, plus Pure-Rust Rhai extensions and out-of-process driver plugins.
+      ClickHouse and SQL Server. An optional driver supports read-only browsing of Amazon S3 buckets.
     </p>
     <p>
       Features include multi-cell inline grid editing, staged transactional SQL diffs, schema-aware
@@ -63,6 +63,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.6.3" date="2026-12-23">
+      <description>
+        <p>Browse S3 objects by prefix and preview text. Open tables in a compact grid, move panels using the corner handle and share one database session across tabs.</p>
+      </description>
+    </release>
     <release version="0.6.2" date="2026-12-22">
       <description>
         <p>MySQL and MariaDB share one session per server by default. New logins pause when the server is full. Restored layouts keep their keyboard shortcuts.</p>

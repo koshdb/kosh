@@ -12,7 +12,7 @@ License: Apache-2.0
 LicenseUrl: https://github.com/koshdb/kosh/blob/main/LICENSE
 Copyright: Copyright (c) 2026 Amit Anand
 ShortDescription: Native GPU-accelerated multi-database IDE built with Rust and GPUI.
-Description: Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI supporting PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey, ClickHouse, and SQL Server.
+Description: Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI supporting PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey, ClickHouse and SQL Server. The optional S3 driver supports read-only object browsing.
 Moniker: kosh
 Tags:
   - database

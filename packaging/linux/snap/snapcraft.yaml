@@ -5,7 +5,7 @@ summary: Native GPU-accelerated multi-database IDE
 description: |
   Kosh is a native, memory-efficient multi-database client built with Rust and GPUI.
   Supports PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis,
-  Valkey, ClickHouse, and SQL Server with inline editing, diffs, and Pure-Rust Rhai plugins.
+  Valkey, ClickHouse and SQL Server with inline editing and diffs. Browse S3 objects read only.
 grade: stable
 confinement: strict
 
