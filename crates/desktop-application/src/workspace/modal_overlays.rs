@@ -730,14 +730,16 @@ impl KoshWorkspace {
                     ))
                     .child(menu_entry(
                         "wctx-tbl-sel",
-                        "Insert SELECT Query".into(),
+                        "Insert table query".into(),
                         String::new(),
                         false,
                         Box::new(move |this, window, cx| {
                             if let Some(sess) = this.manager.get_session(cid) {
-                                let q = format!(
-                                    "SELECT * FROM {} LIMIT 100;",
-                                    sess.engine().quote_table_ref(tbl_sql.schema.as_deref(), &tbl_sql.name)
+                                let q = super::query_execution::table_editor_query(
+                                    sess.engine(),
+                                    tbl_sql.schema.as_deref(),
+                                    &tbl_sql.name,
+                                    this.prefs.progressive_page_size.clamp(25, 2000),
                                 );
                                 this.insert_snippet_into_active(&q, window, cx);
                             }

@@ -28,7 +28,9 @@ if [[ ${2:-} == restored ]]; then
    "table_context":["78fd9b4b-3406-4e8c-a5a2-520246670bb7","inventory","orders"],
    "view":{"browser":true,"pages":true,"size":100}},
   {"id":"e00bd699-1389-4090-90ac-222205a9c6d2","title":"Query","engine":{"kind":"MySql"},
-   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","sql":"SELECT 1","saved_snapshot":"SELECT 1"}
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","sql":"SELECT 1","saved_snapshot":"SELECT 1"},
+  {"id":"ab99422a-3846-4423-a46e-8c9a1364c114","title":"Draft","engine":{"kind":"MySql"},
+   "connection_id":"78fd9b4b-3406-4e8c-a5a2-520246670bb7","sql":"SELECT 42","minimized":true}
 ]}
 JSON
 fi
@@ -40,7 +42,7 @@ exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
     local frames=(layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved)
     if [[ ${2:-} == restored ]]; then
-        frames=(table panel-menu dismissed reopened minimized restored sql)
+        frames=(table panel-menu dismissed reopened minimized restored sql quick-open draft)
     fi
     mkdir -p "$output"
     xdotool windowfocus --sync "$window"
@@ -58,6 +60,11 @@ exercise_keyboard() {
                 ;;
             restored) key=ctrl+2 ;;
             sql) key=ctrl+Tab ;;
+            quick-open) key=ctrl+p ;;
+            draft)
+                xdotool type --clearmodifiers --delay 12 'Restore Draft'
+                key=Return
+                ;;
             drivers) key=ctrl+alt+m ;;
             extensions) key=e ;;
             themes) key=t ;;
@@ -117,15 +124,27 @@ else:
     raise SystemExit(f"Unexpected dock state after {sys.argv[2]}")
 PY
         fi
+        if [[ $name == sql || $name == draft ]]; then
+            # Wait for the debounced save. Check tab selection and unsaved text.
+            python3 - "$XDG_CONFIG_HOME/kosh/console_tabs.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+hidden = sys.argv[2] == "sql"
+for _ in range(30):
+    session = json.loads(Path(sys.argv[1]).read_bytes())
+    draft = session["tabs"][2]
+    if (session["active_idx"] == (1 if hidden else 2)
+            and draft.get("minimized", False) == hidden
+            and draft["sql"] == "SELECT 42"):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Unexpected tab state after {sys.argv[2]}")
+PY
+        fi
     done
-    if [[ ${2:-} == restored ]]; then
-        # Allow for the debounced session save. A change of dock alone cannot pass.
-        for _ in {1..30}; do
-            grep -Eq '"active_idx"[[:space:]]*:[[:space:]]*1' "$XDG_CONFIG_HOME/kosh/console_tabs.json" && break
-            sleep 0.1
-        done
-        grep -Eq '"active_idx"[[:space:]]*:[[:space:]]*1' "$XDG_CONFIG_HOME/kosh/console_tabs.json"
-    else
+    if [[ ${2:-} != restored ]]; then
         grep -Eq '"browser_idle_secs"[[:space:]]*:[[:space:]]*"30"' "$XDG_CONFIG_HOME/kosh/connections.json"
         grep -Eq '"read_only"[[:space:]]*:[[:space:]]*false' "$XDG_CONFIG_HOME/kosh/connections.json"
     fi

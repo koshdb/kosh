@@ -6,7 +6,7 @@
 
 The Table workspace opens tables in the results dock. Use the left bar to switch between Explorer, Projects and Extensions. Select the active icon again to collapse its sidebar. Drag the divider to resize the sidebar. SQL, History, Inspector, DDL, SQL Diff, Plan, Tools and Settings stay docked. Hover the six dots at the upper left of a panel to see its name. Click the grip or press **Shift+F10** to select a panel, maximize it or minimize it to the shelf. Drag the grip toward an edge to split the workspace or to the middle of a panel to group them. To keep the traditional tab bars, select **Compact tabs** or **Full Header** in **Settings → Panel controls**.
 
-When the shelf is set to **Auto**, minimized panels and tabs appear under **Restore** in the left bar. If the left bar is off, a shelf appears when you minimize something. You can also use **Quick Open** and search for “Restore” followed by a panel name. Selecting a different panel while maximized brings back the split when needed.
+When the shelf is set to **Auto**, minimized panels and tabs appear under **Restore** in the left bar. If the left bar is off, a shelf appears when you minimize something. You can also use **Quick Open** and search for “Restore” followed by a panel or tab name. Selecting a different panel while maximized brings back the split when needed.
 
 With **Corner grip**, a single document has no tab row. Open another document to see the tab strip. Use **Ctrl+Tab** and **Ctrl+Shift+Tab** in the editor or grid to cycle through visible documents. In a split view the editor and table share one strip.
 

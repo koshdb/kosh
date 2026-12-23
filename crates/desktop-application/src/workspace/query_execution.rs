@@ -36,6 +36,40 @@ use super::state::*;
 
 use super::KoshWorkspace;
 
+// The editor opens with an executable first page. Unlike the grid it needs no
+// extra row to detect the next page.
+pub(super) fn table_editor_query(
+    engine: &EngineKind,
+    schema: Option<&str>,
+    table: &str,
+    rows: usize,
+) -> String {
+    match engine {
+        EngineKind::MongoDb => {
+            let name = serde_json::json!(table);
+            format!("{{\n  \"find\": {name},\n  \"filter\": {{}},\n  \"limit\": {rows}\n}}")
+        }
+        EngineKind::Redis | EngineKind::Valkey => format!("SCAN 0 MATCH {table} COUNT {rows}"),
+        _ => bounded_table_sql(engine, schema, table, None, rows),
+    }
+}
+
+fn bounded_table_sql(
+    engine: &EngineKind,
+    schema: Option<&str>,
+    table: &str,
+    predicate: Option<String>,
+    rows: usize,
+) -> String {
+    let target = engine.quote_table_ref(schema, table);
+    let filter = predicate.map(|p| format!(" WHERE {p}")).unwrap_or_default();
+    if *engine == EngineKind::SqlServer {
+        format!("SELECT TOP ({rows}) * FROM {target}{filter};")
+    } else {
+        format!("SELECT * FROM {target}{filter} LIMIT {rows};")
+    }
+}
+
 // Manual queries can contain joins, expressions, filters or an explicit order.
 // An inferred table name is never enough to reconstruct their next page.
 fn finish_console_preview(result: &mut database_domain::QueryResult) {
@@ -575,12 +609,14 @@ impl KoshWorkspace {
         let sql = if engine == EngineKind::MongoDb {
             build_mongodb_relation_query(&target_table, &filter_col, &values, limit)
         } else {
-            let ref_table = engine.quote_table_ref(target_schema.as_deref(), &target_table);
             let ref_col = engine.quote_identifier(&filter_col);
-            match build_fk_where_clause(&ref_col, &values) {
-                Some(cond) => format!("SELECT * FROM {ref_table} WHERE {cond} LIMIT {limit};"),
-                None => format!("SELECT * FROM {ref_table} LIMIT {limit};"),
-            }
+            bounded_table_sql(
+                &engine,
+                target_schema.as_deref(),
+                &target_table,
+                build_fk_where_clause(&ref_col, &values),
+                limit,
+            )
         };
 
         let title = custom_title.unwrap_or_else(|| {
@@ -1305,7 +1341,9 @@ impl KoshWorkspace {
         let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
         self.active_tab_idx = ix;
-        self.tabs[ix].minimized = false;
+        if std::mem::take(&mut self.tabs[ix].minimized) {
+            self.status_notice = format!("Restored '{}'.", self.tabs[ix].title);
+        }
         self.tabs[ix].last_used_seq = use_seq;
         self.prune_idle_tabs(cx);
         let conn_id = self.tabs[ix].connection_id;
@@ -1505,24 +1543,13 @@ impl KoshWorkspace {
 
         let existing_ix = self.find_table_tab_ix(conn_id, &schema, &tname);
         let target_ix = if let Some(ix) = existing_ix {
-            self.tabs[ix].minimized = false;
             if !self.prefs.link_active_panels_only {
                 self.reveal_section_preserving_focus(WorkspaceSection::QueryEditor, window, cx);
             }
             self.activate_console_tab(ix, true, window, cx);
             ix
         } else {
-            let sql_preview = if engine.query_language() == database_domain::QueryLanguage::Sql {
-                format!(
-                    "SELECT * FROM {} LIMIT {page_size};",
-                    engine.quote_table_ref(schema.as_deref(), &tname)
-                )
-            } else if engine == EngineKind::MongoDb {
-                format!("{{\n  \"find\": \"{tname}\",\n  \"filter\": {{}},\n  \"limit\": {page_size}\n}}")
-            } else {
-                format!("SCAN 0 MATCH {tname} COUNT {page_size}")
-            };
-
+            let sql_preview = table_editor_query(&engine, schema.as_deref(), &tname, page_size);
             let mut new_tab = Self::build_tab(
                 format!("{} ({})", tname, engine.short_badge()),
                 Some(conn_id),
@@ -2562,6 +2589,31 @@ fn strip_sql_strings_and_comments(sql: &str) -> String {
 #[cfg(test)]
 mod destructive_sql_tests {
     use super::*;
+
+    #[test]
+    fn editor_opens_a_bounded_query_in_the_table_dialect() {
+        assert_eq!(
+            table_editor_query(&EngineKind::SqlServer, Some("sales"), "order]s", 100),
+            "SELECT TOP (100) * FROM [sales].[order]]s];"
+        );
+        assert_eq!(
+            table_editor_query(&EngineKind::MySql, Some("retail"), "orders", 25),
+            "SELECT * FROM `retail`.`orders` LIMIT 25;"
+        );
+        let condition = build_fk_where_clause("[id]", &[Value::I64(42)]);
+        assert_eq!(
+            bounded_table_sql(&EngineKind::SqlServer, Some("sales"), "orders", condition, 50),
+            "SELECT TOP (50) * FROM [sales].[orders] WHERE [id] = 42;"
+        );
+        let query = table_editor_query(&EngineKind::MongoDb, None, "quoted\"name", 50);
+        let document: serde_json::Value = serde_json::from_str(&query).unwrap();
+        assert_eq!(document["find"], "quoted\"name");
+        assert_eq!(document["limit"], 50);
+        assert_eq!(
+            table_editor_query(&EngineKind::Valkey, None, "item:*", 25),
+            "SCAN 0 MATCH item:* COUNT 25"
+        );
+    }
 
     #[test]
     fn console_results_never_request_an_unfiltered_table_page() {

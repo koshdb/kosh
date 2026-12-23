@@ -181,11 +181,14 @@ impl KoshWorkspace {
                                 return menu;
                             };
                             let state = ws.read(cx);
+                            let available = (window.viewport_size().height - px(20.)).min(px(420.));
+                            let rows = 1 + state.minimized_dock_panels.len()
+                                + state.tabs.iter().filter(|t| t.minimized).count();
                             let mut menu = menu
                                 .label("Restore")
                                 .min_w(px(196.))
-                                .scrollable(true)
-                                .max_h((window.viewport_size().height - px(20.)).min(px(420.)));
+                                .scrollable(window.rem_size() * rows as f32 * 2.25 > available)
+                                .max_h(available);
                             for (name, _) in &state.minimized_dock_panels {
                                 let Some(section) = WorkspaceSection::from_panel_id_name(name)
                                 else {

@@ -1445,9 +1445,9 @@ impl KoshWorkspace {
             self.minimized_dock_panels
                 .push((panel_name.to_string(), placement));
             let label = WorkspaceSection::from_panel_id_name(panel_name)
-                .map(|s| s.title_label())
-                .unwrap_or(panel_name);
-            self.status_notice = format!("Minimized {label} to Tab Shelf (click icon to restore).");
+                .map(|section| self.panel_dynamic_title(section, cx))
+                .unwrap_or_else(|| panel_name.to_owned());
+            self.status_notice = format!("Minimized {label}. Search for Restore in Quick Open.");
             self.schedule_layout_save(window, cx);
             cx.notify();
         }
@@ -1475,7 +1475,7 @@ impl KoshWorkspace {
         {
             self.activate_console_tab(next_ix, false, window, cx);
         }
-        self.status_notice = format!("Minimized '{title}' to Tab Shelf.");
+        self.status_notice = format!("Minimized '{title}'. Search for Restore in Quick Open.");
         self.schedule_console_save(window, cx);
         cx.notify();
     }
@@ -1499,21 +1499,39 @@ impl KoshWorkspace {
     }
 
     pub fn reveal_section(&mut self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_section(section, true, window, cx);
+    }
+
+    pub fn reveal_section_preserving_focus(
+        &mut self,
+        section: WorkspaceSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_section(section, false, window, cx);
+    }
+
+    fn show_section(
+        &mut self,
+        section: WorkspaceSection,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old_focus = window.focused(cx);
         let name = section.panel_id_name();
         let panel = self.dock_panels.get(name).cloned();
         let siblings = Self::preferred_siblings_for(section);
         let previous = self.minimized_dock_panels.iter().position(|(id, _)| id == name)
             .map(|ix| self.minimized_dock_panels.remove(ix).1);
         self.dock_area.update(cx, |area, cx| {
-            if let Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) =
-                area.find_panel_placement(name, cx)
+            let placement = area.find_panel_placement(name, cx);
+            if let Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) = placement
                 && !area.is_dock_open(edge, cx)
             {
                 area.toggle_dock(edge, window, cx);
             }
-            if !area.focus_panel_by_name(name, window, cx)
-                && let Some(panel) = panel
-            {
+            if placement.is_none() && let Some(panel) = panel {
                 match previous {
                     Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) => {
                         area.add_panel(panel, edge, None, window, cx);
@@ -1523,38 +1541,21 @@ impl KoshWorkspace {
                     }
                     _ => area.add_panel_with_preferred_siblings(panel, siblings, window, cx),
                 }
-                area.focus_panel_by_name(name, window, cx);
             }
-        });
-        if previous.is_some() {
-            self.schedule_layout_save(window, cx);
-            cx.notify();
-        }
-        if let Some(h) = self.section_focus_handle(section, cx) {
-            h.focus(window);
-        }
-    }
-
-    pub fn reveal_section_preserving_focus(
-        &self,
-        section: WorkspaceSection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = section.panel_id_name();
-        let panel = self.dock_panels.get(name).cloned();
-        let siblings = Self::preferred_siblings_for(section);
-        let prev_focus = window.focused(cx);
-        self.dock_area.update(cx, |area, cx| {
-            if !area.reveal_panel_preserving_focus(name, window, cx)
-                && let Some(panel) = panel
-            {
-                area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
+            if focus {
+                area.focus_panel_by_name(name, window, cx);
+            } else {
                 area.reveal_panel_preserving_focus(name, window, cx);
             }
         });
-        if let Some(prev) = prev_focus {
-            window.focus(&prev);
+        if previous.is_some() {
+            self.status_notice = format!("Restored {}.", self.panel_dynamic_title(section, cx));
+            self.schedule_layout_save(window, cx);
+            cx.notify();
+        }
+        let target = if focus { self.section_focus_handle(section, cx) } else { old_focus };
+        if let Some(handle) = target {
+            handle.focus(window);
         }
     }
 
@@ -1622,7 +1623,7 @@ impl KoshWorkspace {
 
         let panel_buttons = WorkspaceSection::all_sections().iter().copied().map(|sec| {
             let pid = sec.panel_id_name();
-            let title = sec.title_label();
+            let title = self.panel_dynamic_title(sec, cx);
             let is_minimized = dock_ref.find_panel_placement(pid, cx).is_none();
             let is_active = active_panel.as_deref() == Some(pid);
             let tooltip_txt = if is_minimized {

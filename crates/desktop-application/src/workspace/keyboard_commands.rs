@@ -277,9 +277,12 @@ impl KoshWorkspace {
     fn local_candidates(&self, query: &str, cx: &App) -> Vec<(i32, usize, SearchCandidate)> {
         let mut all = SearchResults {query, matches: Vec::new(), order: 0};
 
-        // 1. Open SQL / Query Console Tabs (ConsoleTabs & Everything ONLY — never mixed into PanelTabs)
-        if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything) {
+        // Quick Open offers restore actions without duplicating the full tab list.
+        if matches!(self.search_mode, SearchMode::ConsoleTabs | SearchMode::Everything | SearchMode::QuickOpen) {
             for (ix, tab) in self.tabs.iter().enumerate().rev() {
+                if self.search_mode == SearchMode::QuickOpen && !tab.minimized {
+                    continue;
+                }
                 let conn_label = tab
                     .connection_id
                     .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
@@ -313,7 +316,7 @@ impl KoshWorkspace {
                     entry: PaletteEntry::new(
                         format!("sqltab-{}-{}", ix, tab.id),
                         "Console Tab",
-                        tab.title.clone(),
+                        if tab.minimized { format!("Restore {}", tab.title) } else { tab.title.clone() },
                         sub,
                     ),
                     action: SearchAction::ActivateConsoleTab(tab.id),
