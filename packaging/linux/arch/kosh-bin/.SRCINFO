@@ -1,6 +1,6 @@
 pkgbase = kosh-bin
 	pkgdesc = Native GPU-accelerated multi-database IDE built with Rust and GPUI
-	pkgver = 0.6.2
+	pkgver = 0.6.3
 	pkgrel = 1
 	url = https://kosh.cc.cd
 	arch = x86_64
@@ -16,9 +16,9 @@ pkgbase = kosh-bin
 	depends = wayland
 	provides = kosh
 	conflicts = kosh
-	source_x86_64 = https://github.com/koshdb/kosh/releases/download/v0.6.2/Kosh-0.6.2-amd64.deb
-	sha256sums_x86_64 = c63534500ff697d7f06fc558cb4d523cf4efee749cab66589723e7f4e1b1b73e
-	source_aarch64 = https://github.com/koshdb/kosh/releases/download/v0.6.2/Kosh-0.6.2-arm64.deb
-	sha256sums_aarch64 = ccdcdfbd01ed3ce37ab24144ed2a9d5e6842a56557be2b8407790902e13c0297
+	source_x86_64 = https://github.com/koshdb/kosh/releases/download/v0.6.3/Kosh-0.6.3-amd64.deb
+	sha256sums_x86_64 = 26390c6505c69f54cf1eb262648065d44cb147347f8a5bbd8041b7ae9d66dde1
+	source_aarch64 = https://github.com/koshdb/kosh/releases/download/v0.6.3/Kosh-0.6.3-arm64.deb
+	sha256sums_aarch64 = 2a43b1fa374a7a8d74a38cb0a73f67345ea1744b46af3f6089ae7acb90cf66a3
 
 pkgname = kosh-bin
