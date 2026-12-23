@@ -1064,6 +1064,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.tabs.get(self.active_tab_idx);
+        let s3 = active_tab.is_some_and(|t| t.engine == database_domain::EngineKind::S3);
         let btn_sz = adaptive_control_size(&self.prefs);
         let active_conn_id = active_tab
             .and_then(|t| t.connection_id)
@@ -1124,11 +1125,11 @@ impl KoshWorkspace {
                         .when(show_btn_text || is_running, |b| {
                             b.label(if is_running { "Running..." } else { "Run" })
                         })
-                        .tooltip(format!(
-                            "Execute statement at cursor ({}) or full script ({})",
-                            shortcut_label(cx, "run_query"),
-                            shortcut_label(cx, "run_all_query"),
-                        ))
+                        .tooltip(if s3 {
+                            format!("Run LIST [prefix] or GET <full key> ({})", shortcut_label(cx, "run_query"))
+                        } else {
+                            format!("Execute statement at cursor ({}) or full script ({})", shortcut_label(cx, "run_query"), shortcut_label(cx, "run_all_query"))
+                        })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.run_editor_query(false, window, cx);
                         })),
@@ -1139,7 +1140,7 @@ impl KoshWorkspace {
                         .with_size(btn_sz)
                         .icon(IconName::Search)
                         .tooltip(format!(
-                            "Find / Replace in SQL Editor ({})",
+                            "Find / Replace in editor ({})",
                             shortcut_label(cx, "find_in_tab")
                         ))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1167,7 +1168,7 @@ impl KoshWorkspace {
                             this.save_active_query(false, window, cx);
                         })),
                 )
-                .child(
+                .when(!s3, |row| row.child(
                     Button::new("format-sql-btn")
                         .ghost()
                         .with_size(btn_sz)
@@ -1194,7 +1195,7 @@ impl KoshWorkspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.explain_active_query(window, cx);
                         })),
-                )
+                ))
         };
 
         v_flex()
@@ -1409,7 +1410,7 @@ impl KoshWorkspace {
                                     .compact()
                                     .label(conn_label)
                                     .map(|b| if no_conn { b.outline() } else { b.ghost() })
-                                    .tooltip("Switch or bind connection for this SQL Console tab")
+                                    .tooltip("Choose a connection")
                                     .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| {
                                         this.show_console_info_popover = false;
                                         this.context_menu = Some(WorkspaceContextMenu {
@@ -1419,7 +1420,11 @@ impl KoshWorkspace {
                                         cx.notify();
                                     }))
                             })
-                            .when_some(active_conn_id, |bar, cid| {
+                            .when(s3, |bar| bar.child(
+                                div().text_xs().truncate().text_color(theme.text_muted)
+                                    .child(format!("{} · LIST [prefix]   GET <full key>", active_db_label.as_deref().unwrap_or("S3"))),
+                            ))
+                            .when_some(active_conn_id.filter(|_| !s3), |bar, cid| {
                                 let label = active_db_label
                                     .as_deref()
                                     .map(|d| format!("DB: {d} ▾"))
@@ -1473,7 +1478,13 @@ impl KoshWorkspace {
                     ),
             )
             .when(self.show_console_info_popover, |col| {
-                let items = [
+                let items = if s3 {
+                    vec![
+                        ("Run command or selection", shortcut_label(cx, "run_query")),
+                        ("Save command", shortcut_label(cx, "save_query")),
+                        ("Preview selected object", "Enter".to_string()),
+                    ]
+                } else { vec![
                     ("Execute at cursor / selection", shortcut_label(cx, "run_query")),
                     ("Execute entire script", shortcut_label(cx, "run_all_query")),
                     ("Toggle line comment", shortcut_label(cx, "toggle_comment")),
@@ -1482,7 +1493,7 @@ impl KoshWorkspace {
                     ("Explain query plan", shortcut_label(cx, "explain_query")),
                     ("Save active query", shortcut_label(cx, "save_query")),
                     ("Save query as...", shortcut_label(cx, "save_query_as")),
-                ];
+                ] };
                 col.child(
                     v_flex()
                         .w_full()
@@ -1501,7 +1512,7 @@ impl KoshWorkspace {
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(theme.text_primary)
-                                        .child("SQL Console Keyboard Shortcuts & Tips"),
+                                        .child(if s3 { "S3 · LIST uses a relative prefix, GET uses the full object key" } else { "SQL Console Keyboard Shortcuts & Tips" }),
                                 )
                                 .child(
                                     Button::new("console-info-close")

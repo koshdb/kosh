@@ -377,7 +377,7 @@ impl KoshWorkspace {
             flat_items.push(ExplorerRowSpec::Connection(cid));
 
             if is_expanded && let Some(cat) = catalog {
-                if self.prefs.explorer_detailed {
+                if self.prefs.explorer_detailed && prof.engine != EngineKind::S3 {
                     self.push_detailed_explorer_for_profile(
                         prof,
                         &cat,
@@ -402,7 +402,10 @@ impl KoshWorkspace {
                     let multi_schema = prof.engine.explorer_uses_schemas();
                     for db in &cat.databases {
                         for sc in &db.schemas {
-                            let heading = if prof.engine == EngineKind::MongoDb {
+                            let heading = if prof.engine == EngineKind::S3 {
+                                let prefix = prof.options.get("prefix").map_or("", String::as_str);
+                                format!("s3://{}/{prefix}", db.name)
+                            } else if prof.engine == EngineKind::MongoDb {
                                 db.name.clone()
                             } else if multi_schema || sc.name != db.name {
                                 format!("{} / {}", db.name, sc.name)

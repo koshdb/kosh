@@ -19,6 +19,7 @@ pub enum EngineKind {
     Valkey,
     ClickHouse,
     SqlServer,
+    S3,
     External(String),
 }
 
@@ -27,6 +28,7 @@ pub enum QueryLanguage {
     Sql,
     MongoJson,
     RedisCommand,
+    S3,
 }
 
 impl EngineKind {
@@ -43,6 +45,7 @@ impl EngineKind {
             EngineKind::Valkey,
             EngineKind::ClickHouse,
             EngineKind::SqlServer,
+            EngineKind::S3,
         ]
     }
 
@@ -59,6 +62,7 @@ impl EngineKind {
             EngineKind::Valkey => "valkey",
             EngineKind::ClickHouse => "clickhouse",
             EngineKind::SqlServer => "sqlserver",
+            EngineKind::S3 => "s3",
             EngineKind::External(id) => id.as_str(),
         }
     }
@@ -76,6 +80,7 @@ impl EngineKind {
             EngineKind::Valkey => "Valkey",
             EngineKind::ClickHouse => "ClickHouse",
             EngineKind::SqlServer => "SQL Server",
+            EngineKind::S3 => "Amazon S3",
             EngineKind::External(id) => id.as_str(),
         }
     }
@@ -93,6 +98,7 @@ impl EngineKind {
             EngineKind::Valkey => "Valkey",
             EngineKind::ClickHouse => "CH",
             EngineKind::SqlServer => "MSSQL",
+            EngineKind::S3 => "S3",
             EngineKind::External(_) => "EXT",
         }
     }
@@ -110,6 +116,7 @@ impl EngineKind {
             EngineKind::Valkey => "#6366F1",
             EngineKind::ClickHouse => "#F59E0B",
             EngineKind::SqlServer => "#DC2626",
+            EngineKind::S3 => "#65A30D",
             EngineKind::External(_) => "#8B5CF6",
         }
     }
@@ -118,6 +125,7 @@ impl EngineKind {
         match self {
             EngineKind::MongoDb => "Collections",
             EngineKind::Redis | EngineKind::Valkey => "Keyspaces",
+            EngineKind::S3 => "Objects",
             _ => "Tables",
         }
     }
@@ -139,6 +147,7 @@ impl EngineKind {
             EngineKind::Redis | EngineKind::Valkey => Some(6379),
             EngineKind::ClickHouse => Some(8123),
             EngineKind::SqlServer => Some(1433),
+            EngineKind::S3 => Some(443),
             EngineKind::External(_) => None,
         }
     }
@@ -147,6 +156,7 @@ impl EngineKind {
         match self {
             EngineKind::MongoDb => QueryLanguage::MongoJson,
             EngineKind::Redis | EngineKind::Valkey => QueryLanguage::RedisCommand,
+            EngineKind::S3 => QueryLanguage::S3,
             _ => QueryLanguage::Sql,
         }
     }
@@ -233,6 +243,7 @@ impl EngineKind {
                 "{\n  \"find\": \"users\",\n  \"filter\": {},\n  \"limit\": 50\n}"
             }
             EngineKind::Redis | EngineKind::Valkey => "INFO server",
+            EngineKind::S3 => "LIST",
         }
     }
 

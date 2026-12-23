@@ -446,6 +446,7 @@ mod tests {
             EngineKind::Redis,
             EngineKind::ClickHouse,
             EngineKind::SqlServer,
+            EngineKind::S3,
         ] {
             let pkg = package(&engine).context("Driver missing from the installed client")?;
             assert!(pkg.prepare(root, &engine, false).await.is_err());

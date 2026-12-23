@@ -42,6 +42,7 @@ impl KoshWorkspace {
             None
         };
 
+        let s3 = self.tabs.get(self.active_tab_idx).is_some_and(|tab| tab.engine == database_domain::EngineKind::S3);
         let insp_text = self.inspector_input.read(cx).value().to_string();
         let (insp_lines, insp_scopes) = if self.inspector_json_mode {
             if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&insp_text) {
@@ -254,7 +255,7 @@ impl KoshWorkspace {
                                         })),
                                 )
                             })
-                            .when(self.inspector_cell.is_some(), |h| {
+                            .when(!s3 && self.inspector_cell.is_some(), |h| {
                                 h.child(
                                     Button::new("insp-set-null")
                                         .ghost()

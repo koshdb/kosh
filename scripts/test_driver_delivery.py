@@ -40,7 +40,7 @@ def main():
         ["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
     index = json.loads((drivers / f"kosh-drivers-{version}-{target}.json").read_bytes())
     assets = {entry["asset"] for entry in index.values()}
-    if len(assets) != 8 or any(Path(name).name != name for name in assets):
+    if len(assets) != 9 or any(Path(name).name != name for name in assets):
         raise ValueError("Invalid fixture driver index")
     sqlite = index["sqlite"]["asset"]
     prefix = f"/koshdb/kosh/releases/download/v{version}/"
@@ -94,7 +94,7 @@ def main():
     expected[sqlite] += 3
     if requests != expected:
         raise ValueError(f"Unexpected requests: {requests}")
-    print("Eight verified packages, three rejected responses and one shared SQLite download.")
+    print("Nine verified packages, three rejected responses and one shared SQLite download.")
 
 
 if __name__ == "__main__":

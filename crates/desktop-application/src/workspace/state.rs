@@ -160,6 +160,10 @@ impl QueryTab {
         tab.table_context = saved.table_context;
         tab.active_table_where = saved.active_table_where;
         tab.view = saved.view;
+        if tab.engine == EngineKind::S3 {
+            tab.view.reset_paging();
+            tab.view.sort = None;
+        }
         tab.file_path = saved.file_path;
         tab.saved_query_id = saved.saved_query_id;
         tab.minimized = saved.minimized;

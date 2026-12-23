@@ -19,6 +19,7 @@ pure-rust = [
     "driver-redis",
     "driver-clickhouse",
     "driver-mssql",
+    "driver-s3",
 ]
 driver-sqlite = ["dep:rusqlite"]
 driver-libsql = ["dep:libsql-hrana", "dep:driver-http", "tokio-util/codec", "tokio-util/io"]
@@ -28,6 +29,7 @@ driver-mysql = ["dep:mysql_async"]
 driver-mongodb = ["dep:mongodb"]
 driver-redis = ["dep:redis"]
 driver-clickhouse = ["dep:clickhouse"]
+driver-s3 = ["dep:driver-http", "dep:rusty-s3"]
 driver-mssql = ["dep:tiberius"]
 
 [dependencies]
@@ -54,6 +56,7 @@ webpki-roots.workspace = true
 
 rusqlite = { workspace = true, optional = true, features = ["hooks"] }
 libsql-hrana = { workspace = true, optional = true }
+rusty-s3 = { version = "0.12.0", default-features = false, features = ["rustcrypto", "xml"], optional = true }
 driver-http = { workspace = true, optional = true }
 duckdb = { workspace = true, optional = true }
 tokio-postgres = { workspace = true, optional = true }

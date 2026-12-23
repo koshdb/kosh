@@ -52,7 +52,7 @@ MongoDB also uses a monitoring socket. The count measures reserved profiles. DNS
 
 Use **Parse URI** or press Enter in the URI field to fill the connection form. A saved URI takes precedence over a manually entered host and port. Clear the URI to use individual fields. Changing database engines clears the URI, password, file path and driver options. Masked fields accept paste and block copy and cut.
 
-MySQL, MariaDB, PostgreSQL, Redis, Valkey, MongoDB, ClickHouse, SQL Server and remote libSQL release idle browsing connections after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
+MySQL, MariaDB, PostgreSQL, Redis, Valkey, MongoDB, ClickHouse, SQL Server, S3 and remote libSQL release idle browsing connections after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
 
 Local and development SQLite profiles share one driver process in groups of up to four. Local libSQL files also use this SQLite package when they have no URI, credentials or custom driver options. Remote libSQL connections use the libSQL package. Every profile has a separate connection, even for in-memory databases. A worker crash disconnects that group. Kosh does not replay queries. For a separate process, select **Dedicated** under **SQLite process** with the mouse or the right arrow. Choose this mode for `ATTACH` and global SQLite settings. The left arrow switches back to **Shared**. Staging, production, URI profiles and community drivers always run separately.
 
@@ -77,6 +77,7 @@ The standard build accepts only a release asset whose length and SHA-256 digest 
 | redis | Redis, Valkey |
 | clickhouse | ClickHouse |
 | sqlserver | SQL Server |
+| s3 | [Amazon S3 and compatible endpoints](Database-Drivers.md#browse-s3-objects) |
 
 Source builds without an index can still use the included MySQL driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
 
@@ -148,7 +149,7 @@ Open **Diagnostics** to view recent events and memory totals. Kosh indexes up to
 
 ## Local tools for editors and agents
 
-For editors that support portable plugins, install [Kosh Tools](https://github.com/koshdb/plugins/tree/c26eee57fd95597c0ae69ef42637a0b76126fb26/plugins/kosh-tools) from the [plugin marketplace](https://github.com/koshdb/plugins). The editor must resolve `kosh` to a trusted 0.6.1 executable. The plugin uses the same local protocol as the manual settings below. Use one integration per editor.
+For editors that support portable plugins, install [Kosh Tools](https://github.com/koshdb/plugins/tree/71ad6d74fe55d66f946cd2f9e58bd2f712fe536a/plugins/kosh-tools) from the [plugin marketplace](https://github.com/koshdb/plugins). The editor must resolve `kosh` to a trusted Kosh executable (0.6.1 through 0.6.3). The plugin uses the same local protocol as the manual settings below. Use one integration per editor.
 
 Kosh implements a subset of the [Model Context Protocol over standard input and output](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Configure a client that supports local stdio servers to launch the installed binary with `--stdio`. This path skips the UI, driver startup and saved connection loading. It does not listen on a port.
 

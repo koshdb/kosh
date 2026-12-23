@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID
 from zipfile import ZipFile
 
-DRIVERS = {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis", "sqlite", "sqlserver"}
+DRIVERS = {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis", "sqlite", "sqlserver", "s3"}
 ARCHES = (("x86_64", "x64", "amd64"), ("aarch64", "arm64", "arm64"))
 PLATFORMS = ("apple-darwin", "pc-windows-msvc", "unknown-linux-gnu")
 

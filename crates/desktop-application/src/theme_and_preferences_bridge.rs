@@ -276,6 +276,7 @@ pub fn engine_icon(engine: &EngineKind) -> IconName {
         EngineKind::LibSql => IconName::DbLibSql,
         EngineKind::DuckDb => IconName::DbDuckDb,
         EngineKind::MongoDb => IconName::DbMongoDb,
+        EngineKind::S3 => IconName::Folder,
         EngineKind::Redis => IconName::DbRedis,
         EngineKind::Valkey => IconName::DbValkey,
         EngineKind::ClickHouse => IconName::DbClickHouse,

@@ -112,6 +112,7 @@ pub enum DataGridEvent {
     },
     RefreshRequested,
     OpenTableSql,
+    PreviewS3Object(String),
     PageRequested(i32),
     TableRequested(super::TableView),
     TableMode(bool),
@@ -284,6 +285,19 @@ pub(super) fn build_where_suggestions(
     let trimmed_end = raw_input.trim_end();
     let has_trailing_space = raw_input.len() > trimmed_end.len();
 
+    if *engine == EngineKind::S3 {
+        return history.iter().filter(|prefix| prefix.starts_with(raw_input))
+            .take(10)
+            .map(|prefix| WhereSuggestion {
+                label: prefix.clone(),
+                detail: "Recent prefix".into(),
+                insert_text: prefix.clone(),
+                replace_tail_chars: raw_input.chars().count(),
+                kind: WhereSuggestionKind::Recent,
+                data_type: String::new(),
+            })
+            .collect();
+    }
     if *engine == EngineKind::MongoDb {
         let trimmed = raw_input.trim();
         if trimmed.is_empty() || trimmed == "{}" {

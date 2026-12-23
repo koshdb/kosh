@@ -72,7 +72,7 @@ All official binaries and source archives are verified via [`SHA256SUMS.txt`](ht
 
 ## Supported Database Engines & Type Codecs
 
-Kosh supports 11 database backends through [native drivers](crates/database-drivers/Cargo.toml). The [driver catalog](https://kosh.cc.cd/drivers/) lists the engine families and their permissions.
+Kosh supports 11 database backends and [read-only S3 browsing](docs/wiki/Database-Drivers.md#browse-s3-objects) through [native drivers](crates/database-drivers/Cargo.toml). The [driver catalog](https://kosh.cc.cd/drivers/) lists the engine families and their permissions.
 
 | Engine | Driver Crate | Spatial, Nested & Complex Types Decoded | Schema Explorer Structure |
 | --- | --- | --- | --- |
@@ -86,6 +86,7 @@ Kosh supports 11 database backends through [native drivers](crates/database-driv
 | **Redis** | `redis` | Inline command execution, keyspace prefix grouping, structured JSON/scalar rendering | Keyspaces (`db0..`) -> Keys |
 | **Valkey** | `redis` | Linux Foundation Valkey wire & TLS keyspace/command compatibility | Keyspaces (`db0..`) -> Keys |
 | **ClickHouse** | `clickhouse` | `Int64`/`UInt64`/`Int128`, `UUID`, `Date`/`DateTime`, `Point`, `Array`, `Map`, `Tuple` | Databases -> Tables (MergeTree/Memory) & Views |
+| **Amazon S3** | `rusty-s3` | Object metadata and read-only UTF-8 previews | Bucket → objects |
 | **SQL Server (MSSQL)** | `tiberius` | `UNIQUEIDENTIFIER`, `XML`, `NUMERIC`, `DATE`/`TIME`/`DATETIME`/`DATETIME2`/`DATETIMEOFFSET`, `[MS-SSCLRT]` spatial UDT (`geometry`/`geography`) | Databases -> Schemas -> Tables, Views, Routines |
 
 ---
@@ -124,7 +125,7 @@ flowchart LR
     subgraph Engine["Core & Data Layer"]
         CORE["crates/database-domain — Value, GridData, GridSelection, StagedChanges, DDL"]
         EXT["crates/extension-runtime — Pure-Rust Rhai VM, 19 Themes, Snippets, Prefs"]
-        DRV["crates/database-drivers — 11 Async Engines & ConnectionManager (rustls)"]
+        DRV["crates/database-drivers — 11 database engines, S3 & ConnectionManager (rustls)"]
         SDK["crates/driver-plugin-sdk — JSON-RPC 2.0 Stdio ExternalDriver SDK"]
     end
 
@@ -140,7 +141,7 @@ flowchart LR
 | --- | --- |
 | [`crates/user-interface/components`](crates/user-interface/components) & [`assets`](crates/user-interface/assets) | Custom GPUI component library (split/dock panel compositor, flared tab bars, adaptive controls, overlay scrollbars, SQL AST highlighting, SVG icons, bundled IBM Plex Sans & Lilex fonts). |
 | [`crates/database-domain`](crates/database-domain) | Compact `Value`/`GridData` representation, multi-cell selection, transactional `StagedChanges` SQL generator, DDL templates, `sqlparser` intelligence. |
-| [`crates/database-drivers`](crates/database-drivers) | 11 supported database engines (`rustls`, strict timeouts, bounded pools) + shared OGC WKB/EWKB/WKT & complex type codecs + external JSON-RPC driver bridge. |
+| [`crates/database-drivers`](crates/database-drivers) | 11 database engines and S3 (`rustls`, strict timeouts, bounded pools) + shared OGC WKB/EWKB/WKT & complex type codecs + external JSON-RPC driver bridge. |
 | [`crates/driver-plugin-sdk`](crates/driver-plugin-sdk) | Out-of-process JSON-RPC 2.0 stdio SDK (`ExternalDriver` trait + `serve_stdio`) and example plugin (`examples/community_driver.rs`). |
 | [`crates/extension-runtime`](crates/extension-runtime) | Sandboxed pure-Rust **Rhai** engine (`100,000` ops cap), `extension.toml` manifest loader, 19 built-in themes, custom snippet packs, keymaps, and user preferences. |
 | [`crates/desktop-application`](crates/desktop-application) | Main `kosh` binary: Explorer, lazy SQL Console (`console_tabs.json`), Data Grid & Inspector, UI & Theme Studio, encrypted `credentials.vault`, Auto-Updater, and Diagnostics. |

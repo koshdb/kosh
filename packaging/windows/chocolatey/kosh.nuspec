@@ -2,7 +2,7 @@
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
   <metadata>
     <id>kosh</id>
-    <version>0.6.2</version>
+    <version>0.6.3</version>
     <packageSourceUrl>https://github.com/koshdb/kosh/tree/main/packaging/windows/chocolatey</packageSourceUrl>
     <owners>unstring</owners>
     <title>Kosh (Database IDE)</title>
@@ -15,10 +15,10 @@
     <projectSourceUrl>https://github.com/koshdb/kosh</projectSourceUrl>
     <docsUrl>https://kosh.cc.cd/docs</docsUrl>
     <bugTrackerUrl>https://github.com/koshdb/kosh/issues</bugTrackerUrl>
-    <tags>kosh database sql postgres mysql sqlite mongodb redis duckdb clickhouse ide admin</tags>
+    <tags>kosh database sql postgres mysql sqlite mongodb redis duckdb clickhouse s3 ide admin</tags>
     <summary>Native GPU-accelerated multi-database IDE built with Rust and GPUI.</summary>
-    <description>Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI. It connects natively over TLS to PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey, ClickHouse, and Microsoft SQL Server, featuring virtualized multi-cell editing, staged transactional SQL diffs, schema-aware WHERE filtering, encrypted local credential vaulting, and Pure-Rust Rhai extensions.</description>
-    <releaseNotes>https://github.com/koshdb/kosh/releases/tag/v0.6.2</releaseNotes>
+    <description>Kosh is a fast, native, memory-efficient multi-database client built with Rust and GPUI. It connects natively over TLS to PostgreSQL, MySQL, MariaDB, SQLite, libSQL/Turso, DuckDB, MongoDB, Redis, Valkey, ClickHouse, and Microsoft SQL Server, with optional read-only Amazon S3 browsing, virtualized multi-cell editing, staged transactional SQL diffs, schema-aware WHERE filtering, encrypted local credential vaulting, and Pure-Rust Rhai extensions.</description>
+    <releaseNotes>https://github.com/koshdb/kosh/releases/tag/v0.6.3</releaseNotes>
   </metadata>
   <files>
     <file src="tools\**" target="tools" />
