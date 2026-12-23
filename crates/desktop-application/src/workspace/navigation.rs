@@ -1,5 +1,6 @@
 use super::*;
 use ui_components::input::Input;
+use ui_components::menu::{DropdownMenu as _, PopupMenuItem};
 use workbench::MarketFilter;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -59,7 +60,7 @@ impl KoshWorkspace {
         } else {
             WorkspaceSection::QueryEditor
         };
-        self.restore_dock_panel(section, window, cx);
+        self.reveal_section(section, window, cx);
         self.schedule_console_save(window, cx);
         cx.notify();
     }
@@ -71,7 +72,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.sidebar = side;
-        self.restore_dock_panel(WorkspaceSection::Explorer, window, cx);
+        self.reveal_section(WorkspaceSection::Explorer, window, cx);
         match side {
             Sidebar::Explorer => self.explorer_filter.focus_handle(cx).focus(window),
             Sidebar::Projects => self.project_input.focus_handle(cx).focus(window),
@@ -80,14 +81,13 @@ impl KoshWorkspace {
         cx.notify();
     }
 
-    pub(super) fn rail(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn rail(&self, automatic_shelf: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
         let size = adaptive_control_size(&self.prefs);
-        let current = self
+        let open = self
             .dock_area
             .read(cx)
             .is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx);
-        let open = current;
         let mut buttons = v_flex()
             .id("activity-rail")
             .py_1()
@@ -138,7 +138,6 @@ impl KoshWorkspace {
                     })),
             );
         }
-        let _ = window;
         buttons
             .child(
                 Button::new("rail-search")
@@ -170,6 +169,57 @@ impl KoshWorkspace {
                     .tooltip("Manage sessions")
                     .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Sessions, w, cx))),
             )
+            .when(automatic_shelf, |rail| {
+                let workspace = cx.weak_entity();
+                rail.child(
+                    Button::new("rail-restore")
+                        .ghost()
+                        .icon(IconName::PanelBottomOpen)
+                        .tooltip("Restore minimized panels and tabs")
+                        .dropdown_menu(move |menu, window, cx| {
+                            let Some(ws) = workspace.upgrade() else {
+                                return menu;
+                            };
+                            let state = ws.read(cx);
+                            let mut menu = menu
+                                .label("Restore")
+                                .min_w(px(196.))
+                                .scrollable(true)
+                                .max_h((window.viewport_size().height - px(20.)).min(px(420.)));
+                            for (name, _) in &state.minimized_dock_panels {
+                                let Some(section) = WorkspaceSection::from_panel_id_name(name)
+                                else {
+                                    continue;
+                                };
+                                let target = workspace.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(state.panel_dynamic_title(section, cx))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |ws, cx| {
+                                                ws.reveal_section(section, window, cx)
+                                            });
+                                        }),
+                                );
+                            }
+                            for tab in state.tabs.iter().filter(|t| t.minimized) {
+                                let id = tab.id;
+                                let target = workspace.clone();
+                                menu = menu.item(PopupMenuItem::new(tab.title.clone()).on_click(
+                                    move |_, window, cx| {
+                                        let _ = target.update(cx, |ws, cx| {
+                                            if let Some(ix) =
+                                                ws.tabs.iter().position(|t| t.id == id)
+                                            {
+                                                ws.restore_or_focus_console_tab(ix, window, cx);
+                                            }
+                                        });
+                                    },
+                                ));
+                            }
+                            menu
+                        }),
+                )
+            })
             .child(div().flex_1())
             .child(
                 Button::new("rail-settings")

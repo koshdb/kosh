@@ -1305,6 +1305,7 @@ impl KoshWorkspace {
         let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
         self.active_tab_idx = ix;
+        self.tabs[ix].minimized = false;
         self.tabs[ix].last_used_seq = use_seq;
         self.prune_idle_tabs(cx);
         let conn_id = self.tabs[ix].connection_id;
@@ -1385,7 +1386,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) {
         if self.browsing() {
-            self.restore_dock_panel(WorkspaceSection::DataGrid, window, cx);
+            self.reveal_section(WorkspaceSection::DataGrid, window, cx);
             cx.notify();
             return;
         }

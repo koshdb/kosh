@@ -40,7 +40,7 @@ exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
     local frames=(layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved)
     if [[ ${2:-} == restored ]]; then
-        frames=(table panel-menu dismissed sql)
+        frames=(table panel-menu dismissed reopened minimized restored sql)
     fi
     mkdir -p "$output"
     xdotool windowfocus --sync "$window"
@@ -51,7 +51,12 @@ exercise_keyboard() {
         case "$name" in
             layout|table) key="" ;;
             workspace|closed|dismissed) key=Escape ;;
-            panel-menu) key=shift+F10 ;;
+            panel-menu|reopened) key=shift+F10 ;;
+            minimized)
+                xdotool key --clearmodifiers --delay 150 Up
+                key=Return
+                ;;
+            restored) key=ctrl+2 ;;
             sql) key=ctrl+Tab ;;
             drivers) key=ctrl+alt+m ;;
             extensions) key=e ;;
@@ -96,6 +101,22 @@ exercise_keyboard() {
             fi
         fi
         previous="$output/$name.png"
+        if [[ $name == minimized || $name == restored ]]; then
+            # Check the saved placement as well as the rendered frame.
+            python3 - "$XDG_CONFIG_HOME/kosh/workspace_layout.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+expected = [["KoshDataGridPanel", "center"]] if sys.argv[2] == "minimized" else []
+for _ in range(30):
+    layout = Path(sys.argv[1])
+    if layout.exists() and json.loads(layout.read_bytes())["minimized_panels"] == expected:
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Unexpected dock state after {sys.argv[2]}")
+PY
+        fi
     done
     if [[ ${2:-} == restored ]]; then
         # Allow for the debounced session save. A change of dock alone cannot pass.

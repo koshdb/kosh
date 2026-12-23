@@ -285,7 +285,9 @@ impl KoshWorkspace {
                     .and_then(|cid| self.profiles.iter().find(|p| p.id == cid))
                     .map(|p| p.name.as_str())
                     .unwrap_or("Detached");
-                let active_tag = if ix == self.active_tab_idx {
+                let active_tag = if tab.minimized {
+                    " · Minimized"
+                } else if ix == self.active_tab_idx {
                     " · Active"
                 } else {
                     ""
@@ -314,7 +316,7 @@ impl KoshWorkspace {
                         tab.title.clone(),
                         sub,
                     ),
-                    action: SearchAction::ActivateConsoleTab(tab.id, ix),
+                    action: SearchAction::ActivateConsoleTab(tab.id),
                 });
             }
         }
@@ -338,6 +340,22 @@ impl KoshWorkspace {
                         ),
                     ),
                     action: SearchAction::ActivatePanelTab(pid, tab_ix, pname),
+                });
+            }
+        }
+
+        // Minimized panels no longer appear in the dock tree.
+        if matches!(self.search_mode, SearchMode::PanelTabs | SearchMode::Everything | SearchMode::QuickOpen) {
+            for (name, _) in &self.minimized_dock_panels {
+                let Some(section) = WorkspaceSection::from_panel_id_name(name) else { continue };
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(
+                        format!("restore-{name}"),
+                        "Panel",
+                        format!("Restore {}", self.panel_dynamic_title(section, cx)),
+                        "Minimized",
+                    ),
+                    action: SearchAction::RevealSection(section),
                 });
             }
         }
@@ -449,15 +467,15 @@ impl KoshWorkspace {
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-exp", "Panel", "Focus Database Explorer", "Reveal & focus Database Explorer").shortcut(self.keymap.display_for("focus_explorer")),
-                    action: SearchAction::ToggleDock(DockPlacement::Left),
+                    action: SearchAction::Sidebar(super::navigation::Sidebar::Explorer),
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-bot", "Panel", "Focus Results Data Grid", "Reveal & focus Data Grid").shortcut(self.keymap.display_for("focus_data_grid")),
-                    action: SearchAction::ToggleDock(DockPlacement::Bottom),
+                    action: SearchAction::RevealSection(WorkspaceSection::DataGrid),
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-right", "Panel", "Focus Inspector & FK Relations", "Reveal & focus Inspector").shortcut(self.keymap.display_for("focus_inspector")),
-                    action: SearchAction::ToggleDock(DockPlacement::Right),
+                    action: SearchAction::RevealSection(WorkspaceSection::Inspector),
                 },
                 SearchCandidate {
                     entry: PaletteEntry::new("cmd-keys", "Help", "Keyboard Shortcuts", "View all IDE shortcuts").shortcut(self.keymap.display_for("shortcuts_help")),
@@ -549,24 +567,12 @@ impl KoshWorkspace {
         match action {
             SearchAction::Sidebar(side) => self.show_sidebar(side,window,cx),
             SearchAction::TableView(enabled) => self.show_table(enabled,window,cx),
-            SearchAction::ActivateConsoleTab(tab_id, fallback_ix) => {
-                // If duplicate title/tabs exist, always resolve the latest matching tab index.
-                let latest_title = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.id == tab_id)
-                    .or_else(|| self.tabs.get(fallback_ix))
-                    .map(|t| t.title.clone());
-                let resolved_ix = self
-                    .tabs
-                    .iter()
-                    .rposition(|t| t.id == tab_id)
-                    .or_else(|| {
-                        latest_title.and_then(|title| self.tabs.iter().rposition(|t| t.title == title))
-                    })
-                    .unwrap_or_else(|| fallback_ix.min(self.tabs.len().saturating_sub(1)));
-                self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
-                self.activate_console_tab(resolved_ix, true, window, cx);
+            SearchAction::ActivateConsoleTab(tab_id) => {
+                if let Some(ix) = self.tabs.iter().position(|tab| tab.id == tab_id) {
+                    self.restore_or_focus_console_tab(ix, window, cx);
+                } else {
+                    self.status_notice = "That tab has closed.".into();
+                }
             }
             SearchAction::ActivatePanelTab(pid, tab_ix, pname) => {
                 let switched = self.dock_area.update(cx, |area, cx| {
@@ -625,19 +631,6 @@ impl KoshWorkspace {
                 } else {
                     let prev = self.previous_focus.take();
                     self.ensure_valid_workspace_focus(prev, window, cx);
-                }
-            }
-            SearchAction::ToggleDock(pl) => {
-                if self.dock_area.read(cx).has_dock(pl) {
-                    self.dock_area.update(cx, |d, cx| d.toggle_dock(pl, window, cx));
-                } else {
-                    let sec = match pl {
-                        DockPlacement::Left => WorkspaceSection::Explorer,
-                        DockPlacement::Bottom => WorkspaceSection::DataGrid,
-                        DockPlacement::Right => WorkspaceSection::Inspector,
-                        DockPlacement::Center => WorkspaceSection::QueryEditor,
-                    };
-                    self.reveal_section(sec, window, cx);
                 }
             }
             SearchAction::CheckUpdates => {
@@ -1438,7 +1431,7 @@ impl KoshWorkspace {
                 .dock_area
                 .update(cx, |d, cx| d.select_tab_in_focused_panel(ix, window, cx));
             if !switched && ix < self.tabs.len() {
-                self.activate_console_tab(ix, true, window, cx);
+                self.restore_or_focus_console_tab(ix, window, cx);
             }
             cx.stop_propagation();
             return;

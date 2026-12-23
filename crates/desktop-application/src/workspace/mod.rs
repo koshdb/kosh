@@ -1453,39 +1453,6 @@ impl KoshWorkspace {
         }
     }
 
-    pub(crate) fn restore_dock_panel(
-        &mut self,
-        section: WorkspaceSection,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = section.panel_id_name();
-        if let Some(pos) = self.minimized_dock_panels.iter().position(|(n, _)| n == name) {
-            let (_, placement) = self.minimized_dock_panels.remove(pos);
-            let panel = self.dock_panels.get(name).cloned();
-            let siblings = Self::preferred_siblings_for(section);
-            self.dock_area.update(cx, |area, cx| {
-                if !area.focus_panel_by_name(name, window, cx)
-                    && let Some(panel) = panel
-                {
-                    match placement {
-                        DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom => {
-                            area.add_panel(panel, placement, None, window, cx);
-                        }
-                        DockPlacement::Center => {
-                            area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
-                        }
-                    }
-                    area.focus_panel_by_name(name, window, cx);
-                }
-            });
-            self.schedule_layout_save(window, cx);
-            cx.notify();
-        } else {
-            self.reveal_section(section, window, cx);
-        }
-    }
-
     pub(crate) fn minimize_console_tab(
         &mut self,
         ix: usize,
@@ -1522,20 +1489,21 @@ impl KoshWorkspace {
         if ix >= self.tabs.len() {
             return;
         }
-        self.tabs[ix].minimized = false;
         self.activate_console_tab(ix, true, window, cx);
         let target = if self.browsing() {
             WorkspaceSection::DataGrid
         } else {
             WorkspaceSection::QueryEditor
         };
-        self.restore_dock_panel(target, window, cx);
+        self.reveal_section(target, window, cx);
     }
 
     pub fn reveal_section(&mut self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {
         let name = section.panel_id_name();
         let panel = self.dock_panels.get(name).cloned();
         let siblings = Self::preferred_siblings_for(section);
+        let previous = self.minimized_dock_panels.iter().position(|(id, _)| id == name)
+            .map(|ix| self.minimized_dock_panels.remove(ix).1);
         self.dock_area.update(cx, |area, cx| {
             if let Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) =
                 area.find_panel_placement(name, cx)
@@ -1546,12 +1514,23 @@ impl KoshWorkspace {
             if !area.focus_panel_by_name(name, window, cx)
                 && let Some(panel) = panel
             {
-                area.add_panel_with_preferred_siblings(panel, siblings, window, cx);
+                match previous {
+                    Some(edge @ (DockPlacement::Left | DockPlacement::Right | DockPlacement::Bottom)) => {
+                        area.add_panel(panel, edge, None, window, cx);
+                        if !area.is_dock_open(edge, cx) {
+                            area.toggle_dock(edge, window, cx);
+                        }
+                    }
+                    _ => area.add_panel_with_preferred_siblings(panel, siblings, window, cx),
+                }
                 area.focus_panel_by_name(name, window, cx);
             }
         });
-        if let Some(h) = self.section_focus_handle(section, cx)
-        {
+        if previous.is_some() {
+            self.schedule_layout_save(window, cx);
+            cx.notify();
+        }
+        if let Some(h) = self.section_focus_handle(section, cx) {
             h.focus(window);
         }
     }
@@ -1685,7 +1664,7 @@ impl KoshWorkspace {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
-                        this.restore_dock_panel(sec, window, cx);
+                        this.reveal_section(sec, window, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -1697,7 +1676,7 @@ impl KoshWorkspace {
                             .find_panel_placement(sec.panel_id_name(), cx)
                             .is_none();
                         if currently_minimized {
-                            this.restore_dock_panel(sec, window, cx);
+                            this.reveal_section(sec, window, cx);
                         } else {
                             this.minimize_dock_panel(sec.panel_id_name(), window, cx);
                         }
@@ -1940,8 +1919,8 @@ impl Render for KoshWorkspace {
         let shelf_pos = self.prefs.tab_shelf_position.as_str();
         let show_shelf_top = shelf_pos == "top";
         let show_rail = self.prefs.show_activity_bar;
-        let show_shelf_left =
-            shelf_pos == "left" || (shelf_pos == "auto" && has_minimized_for_shelf);
+        let automatic_shelf = shelf_pos == "auto" && has_minimized_for_shelf;
+        let show_shelf_left = shelf_pos == "left" || (automatic_shelf && !show_rail);
         let show_shelf_right = shelf_pos == "right";
         let show_shelf_bottom = shelf_pos == "bottom";
 
@@ -2518,7 +2497,7 @@ impl Render for KoshWorkspace {
                     .py(chrome_gap)
                     .px(chrome_gap)
                     .gap(chrome_gap)
-                    .when(show_rail, |row| row.child(self.rail(window, cx)))
+                    .when(show_rail, |row| row.child(self.rail(automatic_shelf, cx)))
                     .when(show_shelf_left, |row| {
                         row.child(self.render_tab_shelf(&theme, true, window, cx))
                     })

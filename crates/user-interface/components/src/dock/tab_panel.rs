@@ -182,6 +182,11 @@ impl Panel for TabPanel {
         self.visible_panels(cx).next().is_some()
     }
 
+    fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = zoomed;
+        cx.notify();
+    }
+
     fn dropdown_menu(
         &mut self,
         menu: PopupMenu,
@@ -1831,19 +1836,7 @@ impl TabPanel {
         } else {
             cx.emit(PanelEvent::ZoomOut)
         }
-        self.zoomed = !self.zoomed;
-
-        cx.spawn_in(window, {
-            let zoomed = self.zoomed;
-            async move |view, cx| {
-                _ = cx.update(|window, cx| {
-                    _ = view.update(cx, |view, cx| {
-                        view.set_zoomed(zoomed, window, cx);
-                    });
-                });
-            }
-        })
-        .detach();
+        self.set_zoomed(!self.zoomed, window, cx);
     }
 
     fn on_action_close_panel(

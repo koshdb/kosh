@@ -728,7 +728,7 @@ impl PopupMenu {
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.selected_index {
-            let item = self.menu_items.get(index);
+            let item = self.menu_items.get(index).filter(|item| item.is_clickable());
             match item {
                 Some(PopupMenuItem::Item {
                     handler, action, ..
@@ -798,22 +798,13 @@ impl PopupMenu {
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        let Some(ix) = self.selected_index else {
-            self.set_selected_index(0, cx);
-            return;
-        };
-
-        if let Some((next_ix, _)) = self
-            .menu_items
-            .iter()
-            .enumerate()
-            .find(|(i, item)| *i > ix && item.is_clickable())
-        {
-            self.set_selected_index(next_ix, cx);
-            return;
+        let next = self.clickable_menu_items()
+            .find(|(i, _)| self.selected_index.is_none_or(|ix| *i > ix))
+            .or_else(|| self.clickable_menu_items().next())
+            .map(|(ix, _)| ix);
+        if let Some(ix) = next {
+            self.set_selected_index(ix, cx);
         }
-
-        self.set_selected_index(0, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {

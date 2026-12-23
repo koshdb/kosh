@@ -11,7 +11,6 @@ use database_domain::{
 };
 use ui_components::{
     command_palette::PaletteEntry,
-    dock::DockPlacement,
     input::InputState,
 };
 
@@ -231,7 +230,7 @@ pub(crate) enum SearchMode {
 pub(crate) enum SearchAction {
     Sidebar(super::Sidebar),
     TableView(bool),
-    ActivateConsoleTab(Uuid, usize),
+    ActivateConsoleTab(Uuid),
     ActivatePanelTab(EntityId, usize, String),
     OpenFile(PathBuf),
     OpenTable(Uuid, String, String),
@@ -252,7 +251,6 @@ pub(crate) enum SearchAction {
     OpenDesigner,
     GenerateUuid,
     ToggleShortcuts,
-    ToggleDock(DockPlacement),
     CheckUpdates,
     OpenReleaseNotesModal,
     OpenDiagnosticsPanel,
