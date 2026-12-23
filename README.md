@@ -8,15 +8,15 @@
 
 Kosh is an open-source desktop database client for macOS, Windows and Linux. Browse tables, run queries and review pending cell changes in a native Rust workspace.
 
-[Download 0.6.3](https://kosh.cc.cd/download) · [Workbench guide](docs/wiki/Workbench.md) · [Marketplace](https://kosh.cc.cd/marketplace/) · [Editor integration](docs/wiki/Workbench.md#local-tools-for-editors-and-agents)
+[Download 0.6.3](https://kosh.cc.cd/download) · [Workbench guide](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md) · [Marketplace](https://kosh.cc.cd/marketplace/) · [Editor integration](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#local-tools-for-editors-and-agents)
 
 The standard installer includes one driver for MySQL and MariaDB. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
 
-Use the upper-left grip to switch or move a docked panel. Press **Shift+F10** for panel actions. [See workspace settings](docs/wiki/Workbench.md#choose-a-workspace).
+Use the upper-left grip to switch or move a docked panel. Press **Shift+F10** for panel actions. [See workspace settings](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#choose-a-workspace).
 
-Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. Each running copy of Kosh reserves one profile per server address or database file. Disconnect before switching profiles on the same address. [See how limits work](docs/wiki/Workbench.md#control-server-load).
+Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. Each running copy of Kosh reserves one profile per server address or database file. Disconnect before switching profiles on the same address. [See how limits work](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#control-server-load).
 
-[Release notes](https://github.com/koshdb/kosh/releases/tag/v0.6.3) · [Test results](docs/wiki/Release-0.6.3.md) · [Checksums](https://github.com/koshdb/kosh/releases/download/v0.6.3/SHA256SUMS.txt) · [Documentation](docs/wiki/Home.md) · [Discussions](https://github.com/koshdb/kosh/discussions) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
+[Release notes](https://github.com/koshdb/kosh/releases/tag/v0.6.3) · [Test results](https://github.com/koshdb/kosh/blob/main/docs/wiki/Release-0.6.3.md) · [Checksums](https://github.com/koshdb/kosh/releases/download/v0.6.3/SHA256SUMS.txt) · [Documentation](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · [Discussions](https://github.com/koshdb/kosh/discussions) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
 ---
 
@@ -29,13 +29,13 @@ Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows an
 | [Packages](https://github.com/koshdb/packages) | Edit the theme catalog or test package verification. |
 | [Registry](https://github.com/koshdb/registry/blob/main/CONTRIBUTING.md) | Register a public source revision and declare its permissions. |
 
-The desktop and website display the same reviewed [source index](packaging/registry/index.json). Registration makes source discoverable. Only official driver assets pinned in a desktop build can be installed through its driver catalog. See [updating components](docs/wiki/Components.md) for the release process.
+The desktop and website display the same reviewed [source index](packaging/registry/index.json). Registration makes source discoverable. Only official driver assets pinned in a desktop build can be installed through its driver catalog. See [updating components](https://github.com/koshdb/kosh/blob/main/docs/wiki/Components.md) for the release process.
 
 ## Highlights & Capabilities
 
 - **On-demand connections**. Restoring tabs and opening cached schemas work offline. A query or table read connects on demand. Use **Connect / Refresh Schema** for current metadata or **Disconnect Session** to release a profile. Separate saved profiles have separate sessions.
 - **MySQL, MariaDB, PostgreSQL, Redis and Valkey** release browsing sockets after two idle minutes. Custom SQL and filtered reads retain the session until disconnect to preserve state. Refreshing an active profile reuses the session.
-- **Query previews**. Plain table reads on MySQL, MariaDB, PostgreSQL and remote libSQL stop at the console cap plus one row. DuckDB and ClickHouse limit query results before the grid receives them. [See which queries still need an explicit limit](docs/wiki/Workbench.md#start-with-a-connection).
+- **Query previews**. Plain table reads on MySQL, MariaDB, PostgreSQL and remote libSQL stop at the console cap plus one row. DuckDB and ClickHouse limit query results before the grid receives them. [See which queries still need an explicit limit](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#start-with-a-connection).
 - **Memory use** varies with results and edits. The first-page cache shares grid cells until edited and holds up to three pages with an estimated 3 MiB cell budget. Clean inactive tabs can unload their grids. Redis and Valkey show collection sizes and up to 4 KiB per string in previews.
 - **Drivers and extensions**. Search Marketplace for database drivers, 19 built-in themes and SQL Essentials completions.
 - **Keyboard layouts**. Choose VS Code, DataGrip, DBeaver or Kosh bindings on first launch. Change individual commands in Settings.
@@ -72,7 +72,7 @@ All official binaries and source archives are verified via [`SHA256SUMS.txt`](ht
 
 ## Supported Database Engines & Type Codecs
 
-Kosh supports 11 database backends and [read-only S3 browsing](docs/wiki/Database-Drivers.md#browse-s3-objects) through [native drivers](crates/database-drivers/Cargo.toml). The [driver catalog](https://kosh.cc.cd/drivers/) lists the engine families and their permissions.
+Kosh supports 11 database backends and [read-only S3 browsing](https://github.com/koshdb/kosh/blob/main/docs/wiki/Database-Drivers.md#browse-s3-objects) through [native drivers](crates/database-drivers/Cargo.toml). The [driver catalog](https://kosh.cc.cd/drivers/) lists the engine families and their permissions.
 
 | Engine | Driver Crate | Spatial, Nested & Complex Types Decoded | Schema Explorer Structure |
 | --- | --- | --- | --- |
@@ -108,7 +108,7 @@ All defaults use lowercase keys with modifiers and can be rebound live in **UI &
 | Copy Selection (TSV / SQL INSERT) | `Mod+c` / `Mod+Shift+c` | Refresh Active Grid / Explorer | `Mod+r` |
 | Toggle Left / Bottom / Right Docks | `Mod+b` / `Mod+j` / `Mod+Shift+b` | UI Zoom Scale (+ / - / Reset) | `Mod+=` / `Mod+-` / `Mod+0` |
 
-Full shortcut list: [`docs/wiki/Keyboard-Shortcuts.md`](docs/wiki/Keyboard-Shortcuts.md).
+Full shortcut list: [`docs/wiki/Keyboard-Shortcuts.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Keyboard-Shortcuts.md).
 
 ---
 
@@ -200,7 +200,7 @@ Every git tag `vX.Y.Z` triggers [`.github/workflows/release.yml`](.github/workfl
   - Offline Flatpak: `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml`
   - Arch AUR (`kosh` / `kosh-bin`): `cd packaging/linux/arch && makepkg -si`
 
-More details: [`docs/wiki/Package-Registries.md`](docs/wiki/Package-Registries.md) & [`docs/wiki/Packaging-and-Signing.md`](docs/wiki/Packaging-and-Signing.md).
+More details: [`docs/wiki/Package-Registries.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Package-Registries.md) & [`docs/wiki/Packaging-and-Signing.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Packaging-and-Signing.md).
 
 ---
 
