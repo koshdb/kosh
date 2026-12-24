@@ -30,8 +30,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak ostree appstream desktop-file-utils python3-aiohttp python3-tomlkit
-          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub \
+          sudo flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install --system -y flathub \
             org.flatpak.Builder \
             org.freedesktop.Platform//25.08 \
             org.freedesktop.Sdk//25.08 \
@@ -52,7 +52,7 @@ jobs:
           local_sources = """    sources:\n      - type: dir\n        path: ../../..\n      - cargo-sources.json\n"""
           Path("packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml").write_text(prefix + local_sources)
           '
-          flatpak run --user org.flatpak.Builder --user --force-clean --disable-rofiles-fuse \
+          dbus-run-session -- flatpak run --system org.flatpak.Builder --force-clean --disable-rofiles-fuse \
             --compose-url-policy=full --mirror-screenshots-url=https://dl.flathub.org/media \
             --repo=flatpak-repo flatpak-build packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
           media=flatpak-build/files/share/app-info/media
