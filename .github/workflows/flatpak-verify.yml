@@ -15,18 +15,24 @@ on:
       - ".github/workflows/flatpak-verify.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   flatpak:
     name: Build Offline Flatpak & Run Flathub Linter
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Flatpak, flatpak-builder, and AppStream tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak flatpak-builder appstream desktop-file-utils python3-aiohttp python3-tomlkit
-          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub \
+          sudo apt-get install -y flatpak ostree appstream desktop-file-utils python3-aiohttp python3-tomlkit
+          sudo flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install --system -y flathub \
+            org.flatpak.Builder \
             org.freedesktop.Platform//25.08 \
             org.freedesktop.Sdk//25.08 \
             org.freedesktop.Sdk.Extension.rust-stable//25.08 \
@@ -46,11 +52,29 @@ jobs:
           local_sources = """    sources:\n      - type: dir\n        path: ../../..\n      - cargo-sources.json\n"""
           Path("packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml").write_text(prefix + local_sources)
           '
-          flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=flatpak-repo flatpak-build packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
+          dbus-run-session -- flatpak run --system org.flatpak.Builder --force-clean --disable-rofiles-fuse \
+            --compose-url-policy=full --mirror-screenshots-url=https://dl.flathub.org/media \
+            --repo=flatpak-repo flatpak-build packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
+          media=flatpak-build/files/share/app-info/media
+          test -n "$(find "$media" -type f -print -quit)"
+          ostree commit --repo=flatpak-repo --canonical-permissions \
+            --branch="screenshots/$(flatpak --default-arch)" "$media"
           rm -f packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
       - name: Validate AppStream MetaInfo and built OSTree repo with flatpak-builder-lint
         run: |
           appstreamcli validate --pedantic packaging/linux/cd.cc.kosh.Kosh.metainfo.xml
           desktop-file-validate packaging/linux/cd.cc.kosh.Kosh.desktop
           docker run --rm -v "$PWD:/work:ro" ghcr.io/flathub/flatpak-builder-lint:latest appstream /work/packaging/linux/cd.cc.kosh.Kosh.metainfo.xml
-          docker run --rm -v "$PWD:/work:ro" ghcr.io/flathub/flatpak-builder-lint:latest repo /work/flatpak-repo || true
+          docker run --rm -v "$PWD:/work:ro" ghcr.io/flathub/flatpak-builder-lint:latest repo /work/flatpak-repo
+
+      - name: Export verified offline bundle
+        run: |
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            flatpak-repo Kosh-x86_64.flatpak cd.cc.kosh.Kosh
+          sha256sum Kosh-x86_64.flatpak > Kosh-x86_64.flatpak.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: flatpak-x86_64
+          path: Kosh-x86_64.flatpak*
+          if-no-files-found: error
+          retention-days: 7
