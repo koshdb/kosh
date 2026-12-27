@@ -261,7 +261,12 @@ impl ExtensionHost {
             st.ui_overrides = None;
         }
 
-        let mut loaded_list: Vec<LoadedExtension> = Vec::new();
+        let disabled = crate::shell::disabled(&self.config_dir).unwrap_or_else(|err| {
+            self.state.lock().report_issue(&format!("Cannot read feature settings: {err}"));
+            crate::shell::BUILTINS.into_iter().map(String::from).collect()
+        });
+        let mut loaded_list = crate::shell::defaults(&disabled);
+        let mut pending = Vec::new();
 
         for dir in paths {
             if !dir.join("extension.toml").exists() {
@@ -276,6 +281,11 @@ impl ExtensionHost {
                     continue;
                 }
             };
+            pending.push((dir, manifest));
+        }
+        // Resolve consumers before drivers, regardless of directory names.
+        pending.sort_by_key(|(_, m)| m.kind == crate::ExtensionKind::Driver || m.driver.is_some());
+        for (dir, manifest) in pending {
             if loaded_list.iter().any(|ext| ext.manifest.id == manifest.id) {
                 self.state
                     .lock()
@@ -284,7 +294,8 @@ impl ExtensionHost {
             }
             let status = if !manifest.enabled {
                 "Disabled".into()
-            } else if let Err(err) = self.activate(&dir, &manifest, &mut engine) {
+            } else if let Err(err) = crate::shell::check_driver(&manifest, &loaded_list)
+                .and_then(|_| self.activate(&dir, &manifest, &mut engine)) {
                 let message = format!("{} failed: {err}", manifest.id);
                 self.state.lock().report_issue(&message);
                 message
@@ -398,6 +409,10 @@ impl ExtensionHost {
         self.state.lock().drivers.clone()
     }
 
+    pub fn active(&self, id: &str) -> bool {
+        self.loaded.lock().iter().any(|e| e.manifest.id == id && e.status == "Active")
+    }
+
     pub fn loaded_extensions(&self) -> Vec<LoadedExtension> {
         self.loaded.lock().clone()
     }
@@ -445,6 +460,13 @@ impl ExtensionHost {
 
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let _guard = self.changes.lock();
+        if crate::shell::BUILTINS.contains(&ext_id) {
+            let mut disabled = crate::shell::disabled(&self.config_dir)?;
+            if enabled { disabled.remove(ext_id); } else { disabled.insert(ext_id.into()); }
+            write_file(&self.config_dir.join(crate::shell::STATE_FILE), &serde_json::to_vec(&disabled)?)?;
+            self.reload()?;
+            return self.check_loaded(ext_id, enabled);
+        }
         let dir = self.extension_dir(ext_id)?;
         let path = dir.join("extension.toml");
         let original = read_asset(&dir, "extension.toml")?;
@@ -543,6 +565,7 @@ impl ExtensionHost {
             entry_script: None,
             theme_file: Some("theme.json".to_string()),
             driver: None,
+            contributes: Default::default(),
             snippets: Vec::new(),
         };
         extension_slug(&manifest.id)?;
@@ -613,6 +636,7 @@ impl ExtensionHost {
             entry_script: Some("init.rhai".to_string()),
             theme_file: None,
             driver: None,
+            contributes: Default::default(),
             snippets: Vec::new(),
         };
         let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
@@ -680,6 +704,7 @@ impl ExtensionHost {
             anyhow::ensure!(
                 staged.entry_script.is_none()
                     && staged.driver.is_none()
+                    && staged.contributes.is_empty()
                     && matches!(
                         staged.kind,
                         crate::ExtensionKind::Theme | crate::ExtensionKind::DialectPack
@@ -688,6 +713,7 @@ impl ExtensionHost {
                 "GitHub installs support themes and snippets only. Review scripts or drivers before installing from a trusted local folder."
             );
         }
+        crate::shell::check_driver(&staged, &self.loaded.lock())?;
         self.commit_install(stage, &staged, &slug)?;
         Ok(staged)
     }
@@ -804,7 +830,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 fn read_manifest(dir: &Path) -> Result<ExtensionManifest> {
     let raw = read_asset(dir, "extension.toml")?;
     let manifest: ExtensionManifest = toml::from_str(&raw).context("Invalid extension.toml")?;
-    extension_slug(&manifest.id)?;
+    let slug = extension_slug(&manifest.id)?;
+    anyhow::ensure!(!crate::shell::BUILTINS.iter().any(|id| id.replace('.', "-") == slug), "Reserved extension ID");
+    manifest.contributes.validate(&manifest)?;
     if manifest.id == "sql-essentials" {
         let shipped = include_str!("../../../packaging/extensions/sql-essentials/extension.toml");
         let mut doc: toml::Table = toml::from_str(&raw)?;

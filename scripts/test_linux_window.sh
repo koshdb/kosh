@@ -40,7 +40,7 @@ trap 'stop_window; tail -c 8192 "$HOME/launch.log"; rm -rf "$HOME"' EXIT
 # state so a live window with an unresponsive keyboard cannot pass.
 exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
-    local frames=(layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved)
+    local frames=(layout workspace activities activity-next activity-mcp activity-back drivers extensions themes registry closed sessions profile select-edit edit limit saved)
     if [[ ${2:-} == restored ]]; then
         frames=(table panel-menu dismissed reopened minimized restored combined table-only sql quick-open draft worksheet projects packages files)
     fi
@@ -70,6 +70,10 @@ exercise_keyboard() {
                 xdotool type --clearmodifiers --delay 12 'Restore Draft'
                 key=Return
                 ;;
+            activities) key=ctrl+9 ;;
+            activity-next) key=Down ;;
+            activity-mcp) key=Right ;;
+            activity-back) key=Escape ;;
             drivers) key=ctrl+alt+m ;;
             extensions) key=e ;;
             themes) key=t ;;

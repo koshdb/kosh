@@ -49,6 +49,8 @@ pub struct ExtensionManifest {
     pub driver: Option<DriverManifest>,
     #[serde(default)]
     pub snippets: Vec<ExtensionSnippet>,
+    #[serde(default, skip_serializing_if = "crate::Contributions::is_empty")]
+    pub contributes: crate::Contributions,
 }
 
 fn default_true() -> bool {
@@ -211,6 +213,8 @@ pub struct UiPreferences {
     pub open_tables_in_browser: bool,
     #[serde(default = "default_true")]
     pub show_activity_bar: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub hidden_activities: std::collections::BTreeSet<String>,
     #[serde(default = "default_true")]
     pub link_active_panels_only: bool,
     #[serde(default = "default_true")]
@@ -409,6 +413,7 @@ impl Default for UiPreferences {
             single_tab_header_mode: default_single_tab_header_mode(),
             open_tables_in_browser: true,
             show_activity_bar: true,
+            hidden_activities: Default::default(),
             link_active_panels_only: true,
             link_explorer_to_active_tab: true,
             auto_reveal_inspector_on_click: false,
@@ -514,9 +519,12 @@ mod table_layout_tests {
             assert!(saved.open_tables_in_browser && saved.show_activity_bar);
             saved.open_tables_in_browser = false;
             saved.show_activity_bar = false;
+            assert!(saved.hidden_activities.is_empty());
+            saved.hidden_activities.insert("koshdb.mcp/mcp".into());
             let restored: UiPreferences =
                 serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap();
             assert!(!restored.open_tables_in_browser && !restored.show_activity_bar);
+            assert!(restored.hidden_activities.contains("koshdb.mcp/mcp"));
             assert_eq!(restored.layout_preset, preset);
         }
     }

@@ -5,7 +5,6 @@ use extension_runtime::ExtensionHost;
 use serde_json::json;
 use std::{
     fs,
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -14,12 +13,7 @@ use uuid::Uuid;
 fn fixture(isolated: bool) -> (tempfile::TempDir, Arc<ExtensionHost>) {
     let home = tempfile::tempdir().expect("temporary session directory");
     let root = home.path();
-    let package = crate::driver_store::package(&EngineKind::Sqlite).expect("packaged SQLite");
-    let dest = package.path(root);
-    let source = PathBuf::from(std::env::var_os("KOSH_DRIVER_DIR").expect("KOSH_DRIVER_DIR"))
-        .join(dest.file_name().unwrap());
-    fs::create_dir_all(dest.parent().unwrap()).unwrap();
-    fs::copy(source, dest).unwrap();
+    assert!(crate::driver_store::package(&EngineKind::Sqlite).is_none());
 
     let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
     let mut options = json!({"seed_sample": "true"});
@@ -59,6 +53,9 @@ fn fixture(isolated: bool) -> (tempfile::TempDir, Arc<ExtensionHost>) {
 
 /// Run on the main thread so the normal desktop renderer and event loop are used.
 pub fn measure_session() {
+    if crate::dispatch_sqlite_worker() {
+        return;
+    }
     let manager = crate::runtime();
     let isolated = std::env::args().any(|arg| arg == "--isolated");
     let (home, extensions) = fixture(isolated);
@@ -74,7 +71,7 @@ pub fn measure_session() {
             let total = ids.iter().fold(desktop, |sum, pid| {
                 sum + resident_bytes(*pid).expect("driver memory")
             });
-            if ids.is_empty() {
+            if monitor.active_connection_count() == 0 {
                 offline = offline.max(desktop);
             }
             peak = peak.max(total);
@@ -123,7 +120,7 @@ pub fn measure_session() {
                             let pids = ws.manager.driver_pids();
                             let connections = (i + 1).min(3);
                             assert_eq!(ws.manager.active_connection_count(), connections);
-                            assert_eq!(pids.len(), if isolated { connections } else { 1 });
+                            assert_eq!(pids.len(), if isolated { connections } else { 0 });
                             assert!(drivers.iter().all(|id| pids.contains(id)));
                             drivers = pids;
                             true
@@ -155,7 +152,7 @@ pub fn measure_session() {
                 }
                 Ok(())
             }).await.unwrap();
-            // Verify the grid on an actual packaged SQLite session. The first
+            // Verify the grid on an actual SQLite session. The first
             // write violates a unique key. The corrected write runs once even
             // when the user presses Apply twice and immediately changes tabs.
             let sql = "SELECT id, email FROM main.customers ORDER BY id LIMIT 2";
@@ -410,7 +407,7 @@ pub fn measure_session() {
                 assert!(ws.status_notice.ends_with("disconnected"));
                 assert_eq!(ws.tabs.len(), 12);
                 assert_eq!(ws.manager.active_connection_count(), 2);
-                assert_eq!(ws.manager.driver_pids().len(), if isolated { 2 } else { 1 });
+                assert_eq!(ws.manager.driver_pids().len(), if isolated { 2 } else { 0 });
                 ws.manager.get_session(ws.profiles[0].id).unwrap()
             }).unwrap();
             super::persistence_helpers::run_on_tokio(manager.runtime(), async move {

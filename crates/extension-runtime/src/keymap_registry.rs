@@ -246,6 +246,12 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+5",
     },
     ShortcutDescriptor {
+        id: "focus_activities",
+        label: "Focus extension activities",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+9",
+    },
+    ShortcutDescriptor {
         id: "open_projects",
         label: "Switch projects",
         category: ShortcutCategory::Navigation,

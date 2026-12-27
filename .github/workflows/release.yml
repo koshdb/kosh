@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (e.g. v0.6.3)"
+        description: "Release tag to build (e.g. v0.6.4)"
         required: true
-        default: "v0.6.3"
+        default: "v0.6.4"
       intel_rehearsal:
         description: "Run macOS verification on Intel when Apple silicon hosts are unavailable (rehearsals only)"
         type: boolean
@@ -164,6 +164,7 @@ jobs:
       - name: Build and pin optional drivers
         run: |
           cargo xtask build --target ${{ matrix.target }}
+          cargo xtask verify --target ${{ matrix.target }}
           cargo xtask smoke
       - name: Test the native Marketplace and extension lifecycle
         run: |
@@ -358,6 +359,7 @@ jobs:
       - name: Build and pin optional drivers
         run: |
           cargo xtask build
+          cargo xtask verify
           cargo xtask smoke
       - name: Test the native Marketplace and extension lifecycle
         run: |
@@ -435,10 +437,17 @@ jobs:
           set -euo pipefail
           set --
           if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
-          python3 scripts/test_linux_session.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
-            dist/drivers/kosh-driver-sqlite-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION" "$@"
+          python3 scripts/test_linux_session.py "$RUNNER_TEMP/rpm/usr/bin/kosh" "$@"
           python3 scripts/test_s3_workbench.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
             dist/drivers/kosh-driver-s3-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION"
+      - name: Export and re-import the standalone Flatpak
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          sudo apt-get install -y flatpak ostree
+          sudo flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install --system -y flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
+          dbus-run-session -- bash scripts/package_flatpak.sh target/release/kosh "$KOSH_VERSION" "${{ matrix.file_arch }}"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-linux-${{ matrix.file_arch }}
@@ -448,6 +457,7 @@ jobs:
             dist/linux/*.rpm
             dist/linux/*.AppImage
             dist/linux/*.tar.gz
+            dist/flatpak/*.flatpak
 
   stage:
     name: Verify installers and stage registry manifests
@@ -542,8 +552,8 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
-            - The standard installer includes the MySQL driver, which also supports MariaDB. Install other drivers from Marketplace when you need them.
-            - Browse S3 objects by prefix and preview up to 64 KiB of text. The optional Rust driver supports Amazon S3 and compatible endpoints.
+            - SQLite is ready offline. Install other drivers from Marketplace as needed. MySQL and MariaDB share one verified package.
+            - Browse S3 folders and preview text and images. Stream audio or video with the controls in your browser.
             - Open tables directly in a grid, filter rows and page through results. Use the corner handle on a single panel to move it or open its actions.
             - Shared sessions release idle connections. Check the connection state before reconnecting.
             - Kosh Tools now recognizes the S3 driver alongside the 11 database engines.
@@ -567,7 +577,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   publish-registries:
-    name: Push Chocolatey, Homebrew Tap & Scoop Bucket
+    # The tap and bucket verify stable releases independently with their own
+    # repository tokens. This job never needs a cross-repository credential.
+    name: Publish Chocolatey
+    if: needs.meta.outputs.is_prerelease == 'false'
     needs: [meta, release]
     runs-on: windows-latest
     steps:
@@ -575,10 +588,6 @@ jobs:
         with:
           name: kosh-windows-x86_64
           path: win-x64
-      - uses: actions/download-artifact@v8
-        with:
-          name: generated-registry-manifests
-          path: reg
       - name: Push Chocolatey package when CHOCOLATEY_API_KEY is configured
         shell: pwsh
         env:
@@ -589,43 +598,5 @@ jobs:
             exit 0
           }
           $nupkg = Get-ChildItem -Path "win-x64" -Filter "*.nupkg" -Recurse | Select-Object -First 1
-          if ($nupkg) {
-            choco push $nupkg.FullName --source https://push.chocolatey.org/ --api-key "$env:CHOCO_KEY" --force
-          }
-      - name: Sync Homebrew Tap and Scoop Bucket when REGISTRY_PUSH_TOKEN is configured
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.REGISTRY_PUSH_TOKEN }}
-          KOSH_VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          if [[ -z "${GH_TOKEN:-}" ]]; then
-            echo "Skipping remote tap/bucket sync (REGISTRY_PUSH_TOKEN not set)."
-            exit 0
-          fi
-          git config --global user.name "Amit Anand"
-          git config --global user.email "87363834+Unstring@users.noreply.github.com"
-
-          if gh repo view koshdb/homebrew-tap >/dev/null 2>&1; then
-            gh repo clone koshdb/homebrew-tap /tmp/homebrew-tap
-            mkdir -p /tmp/homebrew-tap/Casks
-            cp reg/kosh.rb /tmp/homebrew-tap/Casks/kosh.rb
-            cd /tmp/homebrew-tap
-            git add Casks/kosh.rb
-            if ! git diff --cached --quiet; then
-              git commit -m "chore(cask): update kosh to v${KOSH_VERSION}"
-              git push origin HEAD
-            fi
-            cd "$GITHUB_WORKSPACE"
-          fi
-
-          if gh repo view koshdb/scoop-bucket >/dev/null 2>&1; then
-            gh repo clone koshdb/scoop-bucket /tmp/scoop-bucket
-            mkdir -p /tmp/scoop-bucket/bucket
-            cp reg/kosh.json /tmp/scoop-bucket/bucket/kosh.json
-            cd /tmp/scoop-bucket
-            git add bucket/kosh.json
-            if ! git diff --cached --quiet; then
-              git commit -m "chore(scoop): update kosh to v${KOSH_VERSION}"
-              git push origin HEAD
-            fi
-          fi
+          if (-not $nupkg) { throw "Missing verified Chocolatey package" }
+          choco push $nupkg.FullName --source https://push.chocolatey.org/ --api-key "$env:CHOCO_KEY"

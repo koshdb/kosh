@@ -63,6 +63,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.6.4" date="2026-12-27">
+      <description>
+        <p>Open SQLite databases offline. Install additional drivers from the Marketplace or a verified local file. Browse S3 folders and preview text, images and media. Work with SQL and table results together.</p>
+      </description>
+    </release>
     <release version="0.6.3" date="2026-12-23">
       <description>
         <p>Browse S3 objects by prefix and preview text. Open tables in a compact grid, move panels using the corner handle and share one database session across tabs.</p>

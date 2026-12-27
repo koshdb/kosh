@@ -76,12 +76,35 @@ pub enum DriverRpcResult {
     Affected(u64),
 }
 
+/// An admission refusal survives the short-lived login worker. It carries
+/// only the scope and server code, never the URI, user or original message.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoginLimit {
+    ServerFull,
+    AccountFull,
+    AccountQuota,
+}
+
+impl std::fmt::Display for LoginLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ServerFull => "MySQL server is full (1040)",
+            Self::AccountFull => "MySQL account has reached its connection limit (1203)",
+            Self::AccountQuota => "MySQL account has reached its connection limit (1226)",
+        })
+    }
+}
+
+impl std::error::Error for LoginLimit {}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcResponse {
     pub id: u64,
     pub ok: bool,
     pub result: Option<DriverRpcResult>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_limit: Option<LoginLimit>,
     /// Effective context after this call. Missing on older drivers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_database: Option<String>,
@@ -202,6 +225,7 @@ pub async fn serve_stdio<D: ExternalDriver>(driver: D) -> Result<()> {
                     capabilities: None,
                     ok: false,
                     result: None,
+                    login_limit: None,
                     error: Some(format!("Invalid RPC envelope: {err}")),
                 };
                 let encoded = encode_frame(&resp)?;
@@ -235,6 +259,7 @@ pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) 
             active_database: driver.active_database(),
             capabilities: login.then(|| driver.capabilities().iter().map(|s| s.to_string()).collect()),
             result: Some(payload),
+            login_limit: None,
             error: None,
         },
         Err(err) => RpcResponse {
@@ -243,6 +268,7 @@ pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) 
             capabilities: None,
             ok: false,
             result: None,
+            login_limit: if login { err.downcast_ref::<LoginLimit>().copied() } else { None },
             error: Some(format!("{err:#}")),
         },
     };
@@ -251,6 +277,7 @@ pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) 
         id: resp.id, ok: false, result: None,
         active_database: resp.active_database.clone(),
         capabilities: None,
+        login_limit: None,
         error: Some("Cannot encode result within 16 MiB. Select fewer rows or columns. Check transaction state before retrying.".into()),
     }))?;
     drop(resp);

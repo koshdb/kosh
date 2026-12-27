@@ -47,7 +47,7 @@ url.workspace = true
 uuid.workspace = true
 database-domain = { path = "../database-domain" }
 driver-plugin-sdk = { path = "../driver-plugin-sdk" }
-database-drivers = { path = "../database-drivers", default-features = false, features = ["driver-mysql"] }
+database-drivers = { path = "../database-drivers", default-features = false, features = ["driver-sqlite"] }
 extension-runtime = { path = "../extension-runtime" }
 ui-components.workspace = true
 ui-assets.workspace = true

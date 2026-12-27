@@ -2,6 +2,40 @@
 
 Open Marketplace with **Mod+Alt+M**. Mod is Command on macOS and Control on Linux and Windows. Press **E** to install or toggle SQL Essentials, **T** to choose a theme or **D** to select a database driver. The 19 built-in themes work offline. The SQL Essentials manifest ships with Kosh and the host reads it as data. These actions do not start the script engine.
 
+## Sidebar activities in development builds
+
+Database Client and MCP are enabled on first launch. The database extension provides the SQLite connection menu and hosts optional engines. Disconnect sessions and finish installs before disabling it. The MCP extension enables the local standard input and output interface. No server port opens on launch.
+
+To add a sidebar menu, save this as `extension.toml` in its own folder and install the folder locally. Use **Mod+9** and the arrow keys to explore enabled activities. **Focus and navigation** in Settings remembers which icons you hide.
+
+```toml
+id = "local.browse"
+name = "Browse"
+version = "1.0.0"
+author = "Local"
+description = "Inspect tables and queries."
+kind = "ui_profile"
+
+[[contributes.activities]]
+id = "browse"
+name = "Browse"
+icon = "table"
+items = [
+  { label = "Open table", action = "table" },
+  { label = "SQL and grid", action = "worksheet" },
+  { label = "Show history", action = "history" }
+]
+```
+
+Each package can contribute up to eight activities with one to 24 commands each. Activity IDs are unique within a package. Labels and names have a 48-character limit. The desktop supplies the icons, focus behavior and commands. Menu entries cannot launch arbitrary executables.
+
+| Field | Allowed values |
+| --- | --- |
+| `icon` | `database`, `table`, `terminal`, `folder`, `layers`, `puzzle`, `palette`, `settings`, `history`, `search` |
+| `action` | `explorer`, `projects`, `query`, `table`, `worksheet`, `files`, `sessions`, `history`, `diagram`, `drivers`, `extensions`, `themes`, `settings`, `keys`, `quick_open`, `mcp_config` |
+
+A driver defaults to `koshdb.db-client`. For a different host, the driver declares `requires_extension = "example.client"` under `[contributes]`. The client declares `accepts_drivers = ["example.engine"]` in its own `[contributes]` section, using the driver's manifest ID. Install and enable the client first. Kosh checks the pairing on install and reload. This dependency check does not sandbox native code. Only install native binaries you trust.
+
 ## Install a package
 
 In the tools panel, choose **Open Folder** to see the active profile’s extension directory. Use **Install URL / Path** to install a copy of an extension from a separate folder or a GitHub repository. The installer checks the manifest and staged files. It rejects duplicate IDs, linked files and source folders that overlap the managed extension directory.

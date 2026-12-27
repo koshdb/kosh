@@ -338,9 +338,13 @@ impl KoshWorkspace {
                 Err(error) => self.status_notice = format!("{row_title} · {error:#}"),
             },
             Choice::TogglePack(id, enabled) => {
+                if !self.may_toggle(&id, enabled, cx) {
+                    return;
+                }
                 match self.extensions.set_extension_enabled(&id, enabled) {
                     Ok(()) => {
                         self.sync_completion_context();
+                        self.refresh_extension_views(cx);
                         self.status_notice = format!(
                             "{} {}",
                             row_title,
@@ -360,6 +364,9 @@ impl KoshWorkspace {
             }
             Choice::Theme(id) => self.select_theme(&id, window, cx),
             Choice::Driver(engine) => {
+                if !self.require_db_extension(window, cx) {
+                    return;
+                }
                 if let Page::Install(id, run) = page {
                     self.connect_with_consent(id, run, true, window, cx);
                 } else if let Some(pkg) = package(&engine) {

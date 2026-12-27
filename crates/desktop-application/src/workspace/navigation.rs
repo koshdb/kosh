@@ -8,6 +8,7 @@ pub(crate) enum Sidebar {
     Explorer,
     Projects,
     Marketplace,
+    Activity(usize),
 }
 
 impl KoshWorkspace {
@@ -251,12 +252,17 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if side != Sidebar::Marketplace {
-            self.hide_catalog();
+        if side == Sidebar::Explorer && !self.require_db_extension(window, cx) {
+            return;
+        }
+        if self.sidebar != side {
+            self.activity_cursor = 0;
         }
         self.sidebar = side;
+        self.invalidate_sidebar(cx);
         self.reveal_section(WorkspaceSection::Explorer, window, cx);
         match side {
+            Sidebar::Activity(_) => self.activity_focus.focus(window),
             Sidebar::Explorer => self.explorer_filter.focus_handle(cx).focus(window),
             Sidebar::Projects => self.project_input.focus_handle(cx).focus(window),
             Sidebar::Marketplace => self.market_input.focus_handle(cx).focus(window),
@@ -294,6 +300,9 @@ impl KoshWorkspace {
                 Sidebar::Marketplace,
             ),
         ] {
+            if side == Sidebar::Explorer && !self.extensions.active(extension_runtime::DB_CLIENT) {
+                continue;
+            }
             let selected = open && self.sidebar == side;
             buttons = buttons.child(
                 Button::new(id)
@@ -310,6 +319,27 @@ impl KoshWorkspace {
                     })),
             );
         }
+        for (index, label, glyph) in self.rail_items() {
+            let side = Sidebar::Activity(index);
+            let selected = open && self.sidebar == side;
+            buttons = buttons.child(
+                Button::new(("rail-activity", index))
+                    .ghost()
+                    .icon(glyph)
+                    .tooltip(format!(
+                        "{label} · {}",
+                        self.keymap.display_for("focus_activities")
+                    ))
+                    .when(selected, |b| b.primary())
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if selected {
+                            this.hide_sidebar(w, cx)
+                        } else {
+                            this.show_sidebar(side, w, cx)
+                        }
+                    })),
+            );
+        }
         buttons
             .child(
                 Button::new("rail-search")
@@ -319,46 +349,6 @@ impl KoshWorkspace {
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.open_search_with_mode(SearchMode::QuickOpen, w, cx)
                     })),
-            )
-            .child(
-                Button::new("rail-table")
-                    .ghost()
-                    .icon(IconName::Table2)
-                    .tooltip("Table view")
-                    .on_click(cx.listener(|this, _, w, cx| this.show_table(true, w, cx))),
-            )
-            .child(
-                Button::new("rail-worksheet")
-                    .ghost()
-                    .icon(IconName::PanelBottom)
-                    .tooltip("SQL and grid together")
-                    .on_click(cx.listener(|this, _, w, cx| this.show_worksheet(w, cx))),
-            )
-            .when(
-                self.profiles.iter().any(|p| p.engine == EngineKind::S3),
-                |rail| {
-                    rail.child(
-                        Button::new("rail-files")
-                            .ghost()
-                            .icon(IconName::FolderOpen)
-                            .tooltip("Browse S3 files and folders")
-                            .on_click(cx.listener(|this, _, w, cx| this.show_files(w, cx))),
-                    )
-                },
-            )
-            .child(
-                Button::new("rail-sql")
-                    .ghost()
-                    .icon(IconName::SquareTerminal)
-                    .tooltip("SQL editor and full grid toolbar")
-                    .on_click(cx.listener(|this, _, w, cx| this.show_table(false, w, cx))),
-            )
-            .child(
-                Button::new("rail-sessions")
-                    .ghost()
-                    .icon(IconName::Layers)
-                    .tooltip("Manage sessions")
-                    .on_click(cx.listener(|this, _, w, cx| this.open_sheet(Page::Sessions, w, cx))),
             )
             .when(automatic_shelf, |rail| {
                 let workspace = cx.weak_entity();
@@ -679,6 +669,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         match self.sidebar {
+            Sidebar::Activity(i) => self.activity_panel(i, cx),
             Sidebar::Explorer => self
                 .render_explorer_pane(&self.theme, window, cx)
                 .into_any_element(),

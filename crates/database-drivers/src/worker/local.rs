@@ -2,7 +2,6 @@
 //! connection. Independent queries run on SQLite's blocking threads.
 use super::{Connector, Driver};
 use anyhow::{Context, Result, ensure};
-use database_domain::EngineKind;
 use driver_plugin_sdk::{DriverRpcRequest, RpcEnvelope, encode_reply, read_frame};
 use std::{collections::HashMap, sync::Arc};
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -23,7 +22,7 @@ pub(super) async fn serve(connect: Connector) -> Result<()> {
         let session = match &envelope.request {
             DriverRpcRequest::Connect { profile } => {
                 ensure!(
-                    crate::external_driver_process::package_engine(profile) == &EngineKind::Sqlite,
+                    crate::external_driver_process::shared_local_file(profile),
                     "Expected a local SQLite file"
                 );
                 ensure!(

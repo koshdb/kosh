@@ -8,7 +8,7 @@ use std::path::Path;
 // points at a different release, or disagrees with the upload directory.
 fn verified_index(dir: &Path, target: &str) -> anyhow::Result<Vec<u8>> {
     const REQUIRED: &[&str] = &[
-        "sqlite",
+        "mysql",
         "postgresql",
         "libsql",
         "duckdb",

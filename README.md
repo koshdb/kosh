@@ -10,7 +10,7 @@ Kosh is an open-source desktop database client for macOS, Windows and Linux. Bro
 
 [Download 0.6.3](https://kosh.cc.cd/download) · [Workbench guide](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md) · [Marketplace](https://kosh.cc.cd/marketplace/) · [Editor integration](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#local-tools-for-editors-and-agents)
 
-The standard installer includes one driver for MySQL and MariaDB. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
+The 0.6.3 installer includes MySQL and MariaDB. The development build starts with SQLite, Database Client and MCP. Open [the sidebar](docs/wiki/Workbench.md#combined-view-and-sidebar-in-development-builds) to browse extensions and drivers. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
 
 Use the upper-left grip to switch or move a docked panel. Press **Shift+F10** for panel actions. [See workspace settings](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#choose-a-workspace).
 

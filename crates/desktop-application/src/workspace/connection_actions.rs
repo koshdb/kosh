@@ -55,6 +55,10 @@ impl KoshWorkspace {
         &mut self, profile_id: Uuid, run_active_tab_after: bool, consent: bool,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        if !self.require_db_extension(window, cx) {
+            self.pending_operations.remove(&profile_id);
+            return;
+        }
         if self.closing_ids.contains(&profile_id) {
             self.pending_operations.remove(&profile_id);
             self.status_notice = "Disconnecting. Wait for the session to close, then try again.".into();
@@ -70,7 +74,8 @@ impl KoshWorkspace {
         let engine = database_drivers::external_driver_process::package_engine(&profile).clone();
         let package = crate::driver_store::package(&engine);
         let root = self.extensions.config_dir().to_owned();
-        if !consent && package.is_some_and(|pkg| !pkg.path(&root).exists()) {
+        let missing = package.is_some_and(|pkg| !pkg.path(&root).exists());
+        if !consent && missing {
             self.open_sheet(super::Page::Install(profile_id, run_active_tab_after), window, cx);
             return;
         }
@@ -97,6 +102,7 @@ impl KoshWorkspace {
         let catalog = manager.load_catalog(profile.clone(), cached);
         cx.spawn_in(window, async move |this, cx| {
             let register = manager.clone();
+            let installed = missing.then(|| (engine.clone(), root.clone()));
             let outcome = run_on_tokio(manager.runtime(), async move {
                 if let Some(pkg) = package {
                     let driver = pkg.prepare(&root, &engine, consent).await?;
@@ -105,6 +111,10 @@ impl KoshWorkspace {
                 catalog.await
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if let Some((engine, dir)) = installed
+                    && package.is_some_and(|pkg| pkg.path(&dir).is_file()) {
+                    this.note_driver_install(&engine, cx);
+                }
                 if this.connecting_ids.get(&profile_id) != Some(&attempt) {
                     return;
                 }

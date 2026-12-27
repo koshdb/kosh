@@ -57,6 +57,7 @@ use crate::theme_and_preferences_bridge::{
 use crate::release_auto_updater::{AutoUpdater, PostUpdateNotes, ReleaseInfo, UpdateStatus};
 
 
+mod activities;
 mod appearance_studio_panel;
 mod connection_actions;
 mod explorer_panel;
@@ -115,6 +116,10 @@ pub struct KoshWorkspace {
     closing_ids: HashSet<Uuid>,
     pub(crate) expanded_nodes: HashSet<String>,
     sidebar: Sidebar,
+    activities: Vec<activities::View>,
+    activity_settings: Vec<activities::Visibility>,
+    activity_focus: FocusHandle,
+    activity_cursor: usize,
     files: Option<object_browser::Browser>,
     file_focus: FocusHandle,
     project_input: Entity<InputState>,
@@ -310,11 +315,7 @@ impl KoshWorkspace {
                 .options
                 .insert("seed_sample".to_string(), "true".to_string());
 
-            let demo_duckdb_path = extensions.config_dir().join("kosh_analytics.duckdb");
-            let mut duck_demo = ConnectionProfile::new("Kosh Analytics DuckDB", EngineKind::DuckDb);
-            duck_demo.file_path = Some(demo_duckdb_path.to_string_lossy().to_string());
-            duck_demo.database = demo_duckdb_path.to_string_lossy().to_string();
-            profiles = vec![sqlite_demo, duck_demo];
+            profiles = vec![sqlite_demo];
             profile_error = save_profiles(extensions.config_dir(), &profiles).err();
         }
 
@@ -328,7 +329,7 @@ impl KoshWorkspace {
         let initial_engine = initial_conn_id
             .and_then(|id| profiles.iter().find(|p| p.id == id))
             .map(|p| p.engine.clone())
-            .unwrap_or(EngineKind::MySql);
+            .unwrap_or(EngineKind::Sqlite);
 
         let completion_snapshot = Arc::new(RwLock::new(CompletionSnapshot {
             engine: initial_engine.clone(),
@@ -875,6 +876,7 @@ impl KoshWorkspace {
 
         let max_history_limit = prefs.max_history_entries;
         let now = chrono::Utc::now();
+        let (activities, activity_settings) = activities::views(&extensions, &prefs);
         let mut ws = Self {
             focus_handle: cx.focus_handle(),
             manager,
@@ -898,7 +900,11 @@ impl KoshWorkspace {
             connecting_ids: HashMap::new(),
             closing_ids: HashSet::new(),
             expanded_nodes: HashSet::new(),
-            sidebar: Sidebar::Explorer,
+            sidebar: if extensions.active(extension_runtime::DB_CLIENT) { Sidebar::Explorer } else { Sidebar::Marketplace },
+            activities,
+            activity_settings,
+            activity_focus: cx.focus_handle(),
+            activity_cursor: 0,
             files: None,
             file_focus: cx.focus_handle(),
             project_input,
@@ -1018,6 +1024,7 @@ impl KoshWorkspace {
         ws.sample_memory();
         // Never run restored SQL or open a remote connection on startup.
         if first_launch
+            && ws.extensions.active(extension_runtime::DB_CLIENT)
             && let Some(profile) = ws.profiles.iter().find(|p| Some(p.id) == initial_conn_id)
             && profile.engine == EngineKind::Sqlite
             && profile.options.get("seed_sample").is_some_and(|v| v == "true")
@@ -1568,6 +1575,8 @@ impl KoshWorkspace {
         match section {
             WorkspaceSection::Files => Some(self.file_focus.clone()),
             WorkspaceSection::Explorer => Some(match self.sidebar {
+                Sidebar::Activity(i) if self.activities.get(i).is_some() => self.activity_focus.clone(),
+                Sidebar::Activity(_) => self.market_input.focus_handle(cx),
                 Sidebar::Explorer => self.explorer_filter.focus_handle(cx),
                 Sidebar::Projects => self.project_input.focus_handle(cx),
                 Sidebar::Marketplace => self.market_input.focus_handle(cx),
@@ -1611,6 +1620,7 @@ impl KoshWorkspace {
             WorkspaceSection::Explorer => match self.sidebar {
                 Sidebar::Projects => "Projects",
                 Sidebar::Marketplace => self.catalog_title(),
+                Sidebar::Activity(i) => self.activity_title(i),
                 Sidebar::Explorer => "Explorer",
             }.to_string(),
             WorkspaceSection::History => format!("History ({})", self.history.len()),
@@ -1977,6 +1987,7 @@ impl Render for KoshWorkspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseActiveQueryTab, win, cx| {
+                if this.close_catalog_tab(win, cx) { return; }
                 if this.tabs.len() > 1 {
                     this.tabs.remove(this.active_tab_idx);
                     let next = this.active_tab_idx.min(this.tabs.len() - 1);
@@ -2065,6 +2076,7 @@ impl Render for KoshWorkspace {
                 this.open_search_with_mode(SearchMode::PanelTabs, win, cx);
             }))
             .on_action(cx.listener(|this, _: &NextTabInFocusedPanel, win, cx| {
+                if this.cycle_catalog_tab(false, win, cx) { return; }
                 let handled = this
                     .dock_area
                     .update(cx, |d, cx| d.switch_tab_in_focused_panel(false, win, cx))
@@ -2076,6 +2088,7 @@ impl Render for KoshWorkspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevTabInFocusedPanel, win, cx| {
+                if this.cycle_catalog_tab(true, win, cx) { return; }
                 let handled = this
                     .dock_area
                     .update(cx, |d, cx| d.switch_tab_in_focused_panel(true, win, cx))

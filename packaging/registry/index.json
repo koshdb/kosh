@@ -77,9 +77,9 @@
       "id": "koshdb/mysql",
       "kind": "driver",
       "name": "MySQL and MariaDB",
-      "version": "0.6.2",
+      "version": "0.6.4",
       "repository": "https://github.com/koshdb/driver-mysql",
-      "revision": "b9bc135e2a43d7f4e8a4fb397441f9833651aec0",
+      "revision": "88187f0fd6ee4430d0af7389a2fbf821ae386f3f",
       "ownerId": 366121442,
       "permissions": [
         "native-code",

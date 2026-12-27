@@ -10,7 +10,7 @@ import tempfile
 LIMIT = 150_000_000
 
 
-def verify(output, require_budget, mode="shared"):
+def verify(output, require_budget, mode="built-in"):
     matches = re.findall(r"^KOSH_SESSION offline=(\d+) combined=(\d+) samples=(\d+)$",
                          output, re.MULTILINE)
     if len(matches) != 1:
@@ -31,7 +31,7 @@ def main():
     parser.add_argument("example", type=Path)
     parser.add_argument("--require-budget", action="store_true")
     args = parser.parse_args()
-    for mode in ("shared", "dedicated"):
+    for mode in ("built-in", "dedicated"):
         with tempfile.TemporaryDirectory(prefix="kosh-check-") as home:
             env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                        TMP=home, TEMP=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)

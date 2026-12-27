@@ -95,7 +95,6 @@ async fn check(exe: &Path, engine: Option<&str>) -> Result<()> {
 pub(super) async fn run(dir: &Path, target: &str) -> Result<()> {
     for &(family, _) in FAMILIES {
         let engine = match family {
-            "sqlite" => Some("Sqlite"),
             "libsql" => Some("LibSql"),
             "duckdb" => Some("DuckDb"),
             _ => None,

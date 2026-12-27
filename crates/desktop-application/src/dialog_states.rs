@@ -141,7 +141,7 @@ impl ConnectionModalState {
             preserved_hidden: false,
             preserved_options: BTreeMap::new(),
             preserved_limits: None,
-            engine: EngineKind::MySql,
+            engine: EngineKind::Sqlite,
             environment: EnvironmentTag::Development,
             tls_mode: TlsMode::Prefer,
             read_only: false,
@@ -151,12 +151,12 @@ impl ConnectionModalState {
                     .placeholder("Paste a connection URI")
             }),
             name_input: cx.new(|cx| {
-                InputState::new(window, cx).default_value("MySQL Local")
+                InputState::new(window, cx).default_value("SQLite Local")
             }),
             host_input: cx.new(|cx| InputState::new(window, cx).default_value("127.0.0.1")),
-            port_input: cx.new(|cx| InputState::new(window, cx).default_value("3306")),
+            port_input: cx.new(|cx| InputState::new(window, cx)),
             db_input: cx.new(|cx| InputState::new(window, cx)),
-            user_input: cx.new(|cx| InputState::new(window, cx).default_value("root")),
+            user_input: cx.new(|cx| InputState::new(window, cx)),
             pass_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)

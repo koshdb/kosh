@@ -40,9 +40,28 @@ pub fn app_version() -> &'static str {
 #[cfg(feature = "session-check")]
 pub use workspace::session_check::measure_session;
 
+fn dispatch_sqlite_worker() -> bool {
+    use database_drivers::worker::{SQLITE_WORKER_ARG, serve_isolated_sqlite};
+    if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new(SQLITE_WORKER_ARG)) {
+        return false;
+    }
+    if let Err(error) = serve_isolated_sqlite() {
+        eprintln!("SQLite worker: {error}");
+        std::process::exit(1);
+    }
+    true
+}
+
 pub fn run() {
+    if dispatch_sqlite_worker() {
+        return;
+    }
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--stdio")) {
+        if !extension_runtime::builtin_enabled_on_disk("koshdb.mcp") {
+            eprintln!("MCP is disabled. Enable it in Extensions before using --stdio.");
+            std::process::exit(1);
+        }
         if let Err(error) = stdio::serve(args.next().map(Into::into)) {
             eprintln!("Schema tools: {error}");
             std::process::exit(1);
@@ -64,7 +83,11 @@ fn runtime() -> Arc<ConnectionManager> {
                 .unwrap_or_else(|_| "kosh=info,warn".into()),
         )
         .init();
-    Arc::new(ConnectionManager::new().expect("Failed initializing async database runtime"))
+    Arc::new(
+        ConnectionManager::new()
+            .expect("Failed initializing async database runtime")
+            .with_desktop_sqlite(),
+    )
 }
 
 fn launch(

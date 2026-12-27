@@ -135,7 +135,7 @@ impl KoshWorkspace {
                     )
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.catalog.selected = Some(key.clone());
-                        this.show_catalog_item(w, cx);
+                        this.show_catalog_item(false, w, cx);
                     }))
             }));
         v_flex()
@@ -151,7 +151,46 @@ impl KoshWorkspace {
                     .child(header)
                     .child(search)
                     .child(categories)
-                    .child(filters),
+                    .child(filters)
+                    .when(
+                        !self.catalog_visible()
+                            && (self.catalog.tabs.count() > 0 || self.catalog.tabs.can_reopen()),
+                        |pane| {
+                            pane.child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_1()
+                                    .when(self.catalog.tabs.count() > 0, |row| {
+                                        row.child(
+                                            Button::new("return-packages")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Layers)
+                                                .label(format!(
+                                                    "Open tabs ({})",
+                                                    self.catalog.tabs.count()
+                                                ))
+                                                .tooltip("Return to package tabs · Ctrl+Tab")
+                                                .on_click(cx.listener(|this, _, w, cx| {
+                                                    this.resume_catalog(w, cx)
+                                                })),
+                                        )
+                                    })
+                                    .when(self.catalog.tabs.can_reopen(), |row| {
+                                        row.child(
+                                            Button::new("reopen-package")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Undo)
+                                                .tooltip("Reopen last package tab")
+                                                .on_click(cx.listener(|this, _, w, cx| {
+                                                    this.reopen_catalog_tab(w, cx)
+                                                })),
+                                        )
+                                    }),
+                            )
+                        },
+                    ),
             )
             .child(rows)
     }

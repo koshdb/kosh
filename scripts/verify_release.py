@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import UUID
 from zipfile import ZipFile
 
-DRIVERS = {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis", "sqlite", "sqlserver", "s3"}
+DRIVERS = {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis", "mysql", "sqlserver", "s3"}
 ARCHES = (("x86_64", "x64", "amd64"), ("aarch64", "arm64", "arm64"))
 PLATFORMS = ("apple-darwin", "pc-windows-msvc", "unknown-linux-gnu")
 
@@ -21,6 +21,8 @@ def digest(path: Path) -> str:
 
 def verify(version: str, assets: Path, metadata: Path) -> None:
     expected = set()
+    # Preserve verification of 0.6.3 when validating a rollback.
+    families = DRIVERS - {"mysql"} | {"sqlite"} if version == "0.6.3" else DRIVERS
 
     def require(name: str) -> Path:
         path = assets / name
@@ -39,6 +41,8 @@ def verify(version: str, assets: Path, metadata: Path) -> None:
         for suffix in (f"{arch}.AppImage", f"{arch}.rpm", f"{deb}.deb",
                        f"{arch}-windows.zip", f"{arch}.msix"):
             require(prefix + suffix)
+        if version != "0.6.3":
+            require(f"{prefix}{arch}.flatpak")
         msi = require(f"{prefix}{arch}.msi")
         info = json.loads((metadata / f"msi-metadata-{arch}.json").read_bytes())
         code = UUID(info["product_code"])
@@ -60,7 +64,7 @@ def verify(version: str, assets: Path, metadata: Path) -> None:
                 require(f"{prefix}{target}.tar.gz")
             index = require(f"kosh-drivers-{version}-{target}.json")
             entries = json.loads(index.read_bytes())
-            if set(entries) != DRIVERS:
+            if set(entries) != families:
                 raise ValueError(f"Unexpected driver list in {index.name}")
             for family, entry in entries.items():
                 driver = require(f"kosh-driver-{family}-{version}-{target}{ext}")

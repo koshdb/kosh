@@ -94,7 +94,7 @@ fn failed_extension_leaves_no_script_state_or_partial_install() -> Result<()> {
     let script = source.path().join("init.rhai");
     fs::write(&script, r#"kosh::log("pending"); throw "stopped";"#)?;
     assert!(host.install_extension_from_folder(source.path()).is_err());
-    assert!(host.loaded_extensions().is_empty());
+    assert!(host.loaded_extensions().iter().all(|ext| ext.is_builtin));
     assert!(host.logs().is_empty());
     assert_eq!(fs::read_dir(dir.path().join("extensions"))?.count(), 0);
     fs::write(&script, r#"kosh::log("original");"#)?;
@@ -175,5 +175,98 @@ fn reload_reports_invalid_manifests_and_preserves_state_if_folder_disappears() -
     fs::remove_dir_all(bad)?;
     host.reload_all()?;
     assert!(host.load_issue().is_none());
+    Ok(())
+}
+
+#[test]
+fn builtin_state_survives_restart_and_rejects_impersonation() -> Result<()> {
+    use extension_runtime::{DB_CLIENT, MCP};
+    let root = tempdir()?;
+    let host = open(root.path())?;
+    assert_eq!(host.loaded_extensions().len(), 2);
+    assert!(host.active(DB_CLIENT) && host.active(MCP));
+    host.set_extension_enabled(DB_CLIENT, false)?;
+    host.set_extension_enabled(MCP, false)?;
+    let host = open(root.path())?;
+    assert!(!host.active(DB_CLIENT) && !host.active(MCP));
+    assert!(host.remove_extension(MCP).is_err());
+    let source = tempdir()?;
+    let manifest = source.path().join("extension.toml");
+    let meta = "name='Demo'\nversion='1'\nauthor='Test'\ndescription='Demo'";
+    for id in [DB_CLIENT, "KOSHDB-MCP"] {
+        fs::write(&manifest, format!("id='{id}'\n{meta}\nkind='ui_profile'"))?;
+        assert!(host.install_extension_from_folder(source.path()).is_err());
+    }
+    fs::write(
+        &manifest,
+        format!("id='test.engine'\n{meta}\nkind='driver'"),
+    )?;
+    let error = host
+        .install_extension_from_folder(source.path())
+        .unwrap_err();
+    assert!(error.to_string().contains(DB_CLIENT));
+    host.set_extension_enabled(DB_CLIENT, true)?;
+    host.install_extension_from_folder(source.path())?;
+    assert!(host.active("test.engine"));
+    host.set_extension_enabled(DB_CLIENT, false)?;
+    assert!(!host.active("test.engine"));
+    host.set_extension_enabled(DB_CLIENT, true)?;
+    assert!(host.active("test.engine") && !host.active(MCP));
+    fs::write(host.config_dir().join("disabled-features.json"), "{")?;
+    host.reload_all()?;
+    assert!(!host.active(MCP) && !host.active(DB_CLIENT) && host.load_issue().is_some());
+    Ok(())
+}
+
+#[test]
+fn only_compatible_enabled_consumers_activate_driver_menus() -> Result<()> {
+    let source = tempdir()?;
+    let root = tempdir()?;
+    let host = open(root.path())?;
+    let file = source.path().join("extension.toml");
+    let meta = "name='Demo'\nversion='1'\nauthor='Test'\ndescription='Demo'";
+    let provider = format!(
+        "id='a.engine'\n{meta}\nkind='driver'\n[contributes]\nrequires_extension='z.client'"
+    );
+    let client = format!(
+        r#"id='z.client'
+{meta}
+kind='ui_profile'
+[contributes]
+accepts_drivers=['a.engine']
+[[contributes.activities]]
+id='browse'
+name='Browse'
+icon='table'
+items=[{{label='Open table', action='table'}}, {{label='Query', action='worksheet'}}]
+"#
+    );
+    for invalid in [
+        client.replace("worksheet", "run_shell"),
+        client.replace("Browse", " "),
+        client.replace("icon='table'", "icon='https://example.com'"),
+        client.replace("a.engine", "../a"),
+        client.replace("id='browse'", "id='bad name'"),
+    ] {
+        fs::write(&file, invalid)?;
+        assert!(host.install_extension_from_folder(source.path()).is_err());
+    }
+    fs::write(&file, client.replace("a.engine", "b.engine"))?;
+    host.install_extension_from_folder(source.path())?;
+    fs::write(&file, &provider)?;
+    assert!(host.install_extension_from_folder(source.path()).is_err());
+    host.remove_extension("z.client")?;
+    fs::write(&file, &client)?;
+    host.install_extension_from_folder(source.path())?;
+    fs::write(&file, provider)?;
+    host.install_extension_from_folder(source.path())?;
+    let host = open(root.path())?;
+    assert!(host.active("a.engine"));
+    host.set_extension_enabled("z.client", false)?;
+    assert!(!host.active("a.engine"));
+    host.set_extension_enabled("z.client", true)?;
+    assert!(host.active("a.engine"));
+    host.remove_extension("z.client")?;
+    assert!(!host.active("a.engine"));
     Ok(())
 }

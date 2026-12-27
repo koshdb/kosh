@@ -163,7 +163,7 @@ mod tests {
         let valid = archive(&[("repo-main/plugins/sql-essentials/extension.toml", shipped)])?;
         for bad in [script.as_slice(), &ambiguous, &valid[..valid.len() - 4]] {
             assert!(unpack(bad, &host).is_err());
-            assert!(host.loaded_extensions().is_empty());
+            assert!(host.loaded_extensions().iter().all(|ext| ext.is_builtin));
             assert!(host.logs().is_empty());
         }
         unpack(valid.as_slice(), &host)?;

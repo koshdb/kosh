@@ -719,6 +719,31 @@ impl KoshWorkspace {
                         this.apply_preferences(cx);
                     }),
                 );
+                let icons = self.activity_settings.iter().map(|item| {
+                    let key = item.key.clone();
+                    self.toggle_setting_row(
+                        format!("sw-activity-{key}"),
+                        &item.title,
+                        &item.owner,
+                        !self.prefs.hidden_activities.contains(&key),
+                        theme,
+                        cx.listener(move |this, checked, _, cx| {
+                            let mut prefs = this.prefs.clone();
+                            if *checked {
+                                prefs.hidden_activities.remove(&key);
+                            } else {
+                                prefs.hidden_activities.insert(key.clone());
+                            }
+                            if let Err(err) = this.extensions.save_preferences(&prefs) {
+                                this.status_notice = format!("Could not save activity visibility: {err}");
+                                cx.notify();
+                                return;
+                            }
+                            this.prefs = prefs;
+                            this.refresh_extension_views(cx);
+                        }),
+                    ).into_any_element()
+                }).collect::<Vec<_>>();
                 let link_active_toggle = self.toggle_setting_row(
                     "sw-link-active-only",
                     "Active-Only Panel Linking",
@@ -783,7 +808,13 @@ impl KoshWorkspace {
                         theme,
                         cx,
                         move |card| card.child(card_body),
-                    )),
+                    )).when(!icons.is_empty(), |panel| panel.child(self.setting_card(
+                        "Activity icons",
+                        "Hide individual views without disabling their extensions.",
+                        theme,
+                        cx,
+                        move |card| card.children(icons),
+                    ))),
                 )
             } else {
                 None

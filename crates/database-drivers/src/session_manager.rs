@@ -11,6 +11,7 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResult};
 use driver_plugin_sdk::DriverManifest;
+pub use driver_plugin_sdk::LoginLimit;
 use tokio_util::sync::CancellationToken;
 
 mod idle;
@@ -281,6 +282,8 @@ impl SessionEntry {
 /// Manages active database sessions, external driver manifests, and the shared Tokio runtime.
 pub struct ConnectionManager {
     runtime: Option<Runtime>,
+    #[cfg(feature = "driver-sqlite")]
+    desktop_sqlite: bool,
     sessions: RwLock<HashMap<Uuid, SessionSlot>>,
     server_limits: ServerLimits,
     packaged_pool: crate::external_driver_process::PackagedDriverPool,
@@ -309,6 +312,8 @@ impl ConnectionManager {
 
         Ok(Self {
             runtime: Some(runtime),
+            #[cfg(feature = "driver-sqlite")]
+            desktop_sqlite: false,
             sessions: RwLock::new(HashMap::new()),
             server_limits: ServerLimits::default(),
             packaged_pool: Default::default(),
@@ -317,13 +322,21 @@ impl ConnectionManager {
         })
     }
 
+    /// Enable only in a binary that dispatches SQLITE_WORKER_ARG before starting the UI.
+    #[cfg(feature = "driver-sqlite")]
+    pub fn with_desktop_sqlite(mut self) -> Self {
+        self.desktop_sqlite = true;
+        self
+    }
+
     pub fn runtime(&self) -> &Runtime {
         self.runtime.as_ref().expect("runtime active until Drop")
     }
 
     /// Kept separate so community manifest IDs cannot override a native engine.
     pub fn register_packaged_driver(&self, engine: EngineKind, manifest: DriverManifest) {
-        self.packaged_drivers.write().insert(engine, manifest);
+        let family = crate::external_driver_process::package_family(&engine);
+        self.packaged_drivers.write().insert(family.clone(), manifest);
     }
 
     pub fn replace_external_drivers(&self, drivers: Vec<DriverManifest>) {
@@ -392,7 +405,11 @@ impl ConnectionManager {
             result = async {
                 let permit = self.server_limits.reserve(profile).await?;
                 self.check_current(profile.id, slot)?;
-                let inner = self.open_session(profile).await?;
+                let inner = self.open_session(profile).await.inspect_err(|err| {
+                    if let Some(limit) = err.downcast_ref::<LoginLimit>() {
+                        self.server_limits.refused(profile, *limit);
+                    }
+                })?;
                 Ok(ManagedSession::new(inner, permit, slot.cancelled.clone()))
             } => result,
         };
@@ -478,6 +495,15 @@ impl ConnectionManager {
         ensure_tls_crypto_provider();
         let fut = async {
             let session: Arc<dyn DatabaseSession> = match &profile.engine {
+                #[cfg(feature = "driver-sqlite")]
+                EngineKind::Sqlite if self.desktop_sqlite => {
+                    if crate::external_driver_process::shared_local_file(profile) {
+                        // Apply per-handle cache and authorizer protections inside the app.
+                        Arc::new(crate::sqlite_driver::SqliteSession::connect_local(profile).await?)
+                    } else {
+                        Arc::new(crate::external_driver_process::ExternalProcessSession::isolated_sqlite(profile).await?)
+                    }
+                }
                 engine if is_builtin(engine) => open_native_session(profile).await?,
                 EngineKind::External(driver_id) => {
                     let manifest = self
