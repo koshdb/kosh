@@ -11,11 +11,17 @@ use database_domain::{
     TlsMode, Value,
 };
 use driver_http::{Client, StatusCode, header};
-use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle, actions::ListObjectsV2};
+use rusty_s3::{
+    Bucket, Credentials, S3Action, UrlStyle,
+    actions::{ListObjectsV2, ListObjectsV2Response},
+};
 use std::{collections::VecDeque, net::IpAddr, sync::Arc, time::Duration};
 use tokio::{sync::Mutex, time::Instant};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+mod browser;
+use browser::ByteRange;
 
 const OBJECTS: &str = "objects";
 const FIELDS: [(&str, &str); 5] = [
@@ -192,7 +198,7 @@ impl S3Session {
         &self,
         state: &mut State,
         url: Url,
-        range: Option<&str>,
+        range: Option<ByteRange<'_>>,
     ) -> Result<(Vec<u8>, bool)> {
         ensure!(
             !self.closed.is_cancelled(),
@@ -221,15 +227,57 @@ impl S3Session {
         let client = state.client.as_ref().context("Missing S3 client")?;
         let mut req = client.get(url);
         if let Some(range) = range {
-            req = req.header(header::RANGE, range);
+            req = req.header(header::RANGE, range.value());
+            if let Some(tag) = range.etag {
+                req = req.header(header::IF_MATCH, tag);
+            }
         }
         let result = self
             .closed
-            .run_until_cancelled(read_response(req, range.is_some()))
+            .run_until_cancelled(read_response(req, range))
             .await
             .context("S3 session closed.")?;
         state.used = Instant::now();
         result
+    }
+
+    async fn listing(
+        &self,
+        state: &mut State,
+        prefix: &str,
+        limit: usize,
+        token: Option<&str>,
+        folders: bool,
+    ) -> Result<ListObjectsV2Response> {
+        let mut action = self.bucket.list_objects_v2(state.credentials.as_ref());
+        action.with_max_keys(limit);
+        if !prefix.is_empty() {
+            action.with_prefix(prefix);
+        }
+        if folders {
+            action.with_delimiter("/");
+        }
+        if let Some(token) = token {
+            action.with_continuation_token(token);
+        }
+        let url = action.sign(URL_LIFETIME);
+        drop(action);
+        let (body, _) = self.request(state, url, None).await?;
+        let xml =
+            std::str::from_utf8(&body).map_err(|_| anyhow!("Invalid S3 response encoding."))?;
+        let response = ListObjectsV2::parse_response(xml)
+            .map_err(|_| anyhow!("Invalid S3 object listing. Check the bucket endpoint."))?;
+        ensure!(
+            response.contents.len() + response.common_prefixes.len() <= limit,
+            "S3 returned too many objects."
+        );
+        if let Some(next) = response.next_continuation_token.as_deref() {
+            ensure!(
+                !next.is_empty() && next.len() <= 8192 && Some(next) != token,
+                "Invalid S3 pagination response. Refresh the first page."
+            );
+        }
+        Ok(response)
     }
 
     async fn list(
@@ -247,30 +295,19 @@ impl S3Session {
         let prefix = format!("{}{suffix}", self.prefix);
         let limit = limit.clamp(1, 1000);
         let mut state = self.state.lock().await;
-        let mut action = self.bucket.list_objects_v2(state.credentials.as_ref());
-        action.with_max_keys(limit);
-        if !prefix.is_empty() {
-            action.with_prefix(prefix.as_str());
-        }
-        if offset != 0 {
+        let token = if offset == 0 {
+            None
+        } else {
             let page = state
                 .pages
                 .iter()
                 .find(|p| p.prefix == prefix && p.offset == offset)
                 .context("S3 needs a continuation token. Return to the first page and use Next.")?;
-            action.with_continuation_token(page.token.as_str());
-        }
-        let url = action.sign(URL_LIFETIME);
-        drop(action);
-        let (body, _) = self.request(&mut state, url, None).await?;
-        let xml =
-            std::str::from_utf8(&body).map_err(|_| anyhow!("Invalid S3 response encoding."))?;
-        let response = ListObjectsV2::parse_response(xml)
-            .map_err(|_| anyhow!("Invalid S3 object listing. Check the bucket endpoint."))?;
-        ensure!(
-            response.contents.len() <= limit,
-            "S3 returned too many objects."
-        );
+            Some(page.token.clone())
+        };
+        let response = self
+            .listing(&mut state, &prefix, limit, token.as_deref(), false)
+            .await?;
         let mut grid = GridData::with_capacity(FIELDS.len(), response.contents.len());
         for obj in response.contents {
             ensure!(
@@ -292,12 +329,7 @@ impl S3Session {
         let has_more = response.next_continuation_token.is_some();
         if browse && let Some(token) = response.next_continuation_token {
             ensure!(
-                grid.row_count > 0
-                    && token.len() <= 8192
-                    && !state
-                        .pages
-                        .iter()
-                        .any(|p| p.prefix == prefix && p.offset == offset && p.token == token),
+                grid.row_count > 0,
                 "Invalid S3 pagination response. Refresh the first page."
             );
             let offset = offset
@@ -336,8 +368,7 @@ impl S3Session {
         Ok(result)
     }
 
-    async fn get(&self, key: &str) -> Result<QueryResult> {
-        let started = Instant::now();
+    async fn object_bytes(&self, key: &str, range: ByteRange<'_>) -> Result<(Vec<u8>, bool)> {
         // URL normalization of a dot segment can otherwise change the bucket or key.
         ensure!(
             !key.is_empty()
@@ -348,11 +379,20 @@ impl S3Session {
         );
         let mut state = self.state.lock().await;
         let mut action = self.bucket.get_object(state.credentials.as_ref(), key);
-        let range = format!("bytes=0-{}", TEXT_LIMIT - 1);
-        action.headers_mut().insert("range", range.as_str());
+        action.headers_mut().insert("range", range.value());
+        if let Some(tag) = range.etag {
+            action.headers_mut().insert("if-match", tag);
+        }
         let url = action.sign(URL_LIFETIME);
         drop(action);
-        let (body, truncated) = self.request(&mut state, url, Some(&range)).await?;
+        self.request(&mut state, url, Some(range)).await
+    }
+
+    async fn get(&self, key: &str) -> Result<QueryResult> {
+        let started = Instant::now();
+        let (body, truncated) = self
+            .object_bytes(key, ByteRange::new(0, TEXT_LIMIT, None)?)
+            .await?;
         let text = match std::str::from_utf8(&body) {
             Ok(text) => text,
             Err(e) if truncated && e.error_len().is_none() => {
@@ -387,7 +427,10 @@ impl S3Session {
 
 // Signed URLs carry credentials and object keys. Never propagate an HTTP
 // library's URL, a redirect location, or a server-supplied error document.
-async fn read_response(req: driver_http::RequestBuilder, preview: bool) -> Result<(Vec<u8>, bool)> {
+async fn read_response(
+    req: driver_http::RequestBuilder,
+    range: Option<ByteRange<'_>>,
+) -> Result<(Vec<u8>, bool)> {
     let mut response = req.send().await.map_err(|e| {
         if e.is_timeout() {
             anyhow!("S3 request timed out.")
@@ -396,38 +439,49 @@ async fn read_response(req: driver_http::RequestBuilder, preview: bool) -> Resul
         }
     })?;
     let status = response.status();
-    let range = response
+    let content_range = response
         .headers()
         .get(header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok());
-    let total = match status {
-        StatusCode::OK => None,
-        StatusCode::PARTIAL_CONTENT if preview => {
-            let (span, total) = range
-                .and_then(|s| s.strip_prefix("bytes 0-"))
-                .and_then(|s| s.split_once('/'))
-                .context("Invalid S3 byte range.")?;
-            let end: usize = span.parse().context("Invalid S3 byte range.")?;
-            let total: u64 = total.parse().context("Invalid S3 object size.")?;
+    let expected = match (status, range) {
+        (StatusCode::OK, requested) => {
             ensure!(
-                end < TEXT_LIMIT && total > end as u64,
-                "Inconsistent S3 byte range."
+                requested.is_none_or(|r| r.start == 0) && content_range.is_none(),
+                "S3 did not honor the requested byte range."
             );
-            Some((end + 1, total))
+            None
         }
-        StatusCode::RANGE_NOT_SATISFIABLE if preview && range == Some("bytes */0") => {
+        (StatusCode::PARTIAL_CONTENT, Some(requested)) => {
+            Some(requested.validate(content_range.context("Missing S3 byte range.")?)?)
+        }
+        (StatusCode::RANGE_NOT_SATISFIABLE, Some(requested))
+            if requested.start == 0 && content_range == Some("bytes */0") =>
+        {
             return Ok((vec![], false));
         }
-        StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
+        (StatusCode::PRECONDITION_FAILED, _) => {
+            bail!("S3 object changed. Refresh the folder and reopen it.")
+        }
+        (StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED, _) => {
             bail!("S3 access denied. Check the region, keys and permissions.")
         }
-        StatusCode::NOT_FOUND => bail!("S3 bucket or object not found."),
-        status if status.is_redirection() => {
+        (StatusCode::NOT_FOUND, _) => bail!("S3 bucket or object not found."),
+        (s, _) if s.is_redirection() => {
             bail!("S3 redirected the request. Check the bucket endpoint and region.")
         }
         _ => bail!("S3 returned HTTP {}.", status.as_u16()),
     };
-    let cap = if preview { TEXT_LIMIT } else { PREVIEW_BYTES };
+    if let Some(tag) = range.and_then(|r| r.etag) {
+        ensure!(
+            response
+                .headers()
+                .get(header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                == Some(tag),
+            "S3 object changed. Refresh the folder and reopen it."
+        );
+    }
+    let cap = range.map_or(PREVIEW_BYTES, |r| r.len());
     ensure!(
         response
             .content_length()
@@ -447,9 +501,9 @@ async fn read_response(req: driver_http::RequestBuilder, preview: bool) -> Resul
         body.extend_from_slice(&chunk);
     }
     let mut truncated = false;
-    if let Some((expected, size)) = total {
-        ensure!(expected == body.len(), "Incomplete S3 byte range.");
-        truncated = size > expected as u64;
+    if let Some((length, more)) = expected {
+        ensure!(length == body.len(), "Incomplete S3 byte range.");
+        truncated = more;
     }
     Ok((body, truncated))
 }
@@ -545,6 +599,9 @@ impl DatabaseSession for S3Session {
             .split_once(char::is_whitespace)
             .unwrap_or((query.trim(), ""));
         let arg = arg.trim();
+        if command.eq_ignore_ascii_case("BROWSE") || command.eq_ignore_ascii_case("READ") {
+            return self.browser_command(command, arg, max_rows).await;
+        }
         let quoted;
         let arg = if arg.starts_with('"') {
             // A JSON escape for one ASCII byte can be six characters.

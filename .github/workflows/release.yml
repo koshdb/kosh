@@ -437,6 +437,8 @@ jobs:
           if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
           python3 scripts/test_linux_session.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
             dist/drivers/kosh-driver-sqlite-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION" "$@"
+          python3 scripts/test_s3_workbench.py "$RUNNER_TEMP/rpm/usr/bin/kosh" \
+            dist/drivers/kosh-driver-s3-"${KOSH_VERSION}"-*-unknown-linux-gnu "$KOSH_VERSION"
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-linux-${{ matrix.file_arch }}

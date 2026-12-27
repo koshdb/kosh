@@ -1,11 +1,16 @@
 //! The registry is a source directory. Only the desktop build can authorize
 //! executable drivers and the exact data packs offered for offline import.
+mod catalog;
+pub(in crate::workspace) use catalog::CatalogState;
+pub(super) use catalog::engine_family;
+
 use super::*;
 use anyhow::{Result, ensure};
 use std::{fs, io::Read, path::Path};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::workspace) enum MarketFilter {
+    #[default]
     All,
     Installed,
     Available,
@@ -240,22 +245,26 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_marketplace(Page::Themes, MarketFilter::Installed, window, cx);
-        if let Some(sheet) = &mut self.sheet
-            && let Some(index) = sheet
-                .rows
-                .iter()
-                .position(|r| matches!(&r.action, Choice::Theme(t) if t == id))
-        {
-            sheet.selected = index;
-        }
+        self.reveal_installed_pack(Page::Themes, id, window, cx);
     }
 
     pub(super) fn install_from_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sheet) = self.sheet.as_ref() else {
+        let (id, page) = if let Some(sheet) = self.sheet.as_ref() {
+            (Some(sheet.id), sheet.page)
+        } else if let Some(page) = self.selected_catalog_page(cx) {
+            (None, page)
+        } else {
             return;
         };
-        let (id, page) = (sheet.id, sheet.page);
+        let origin = self.catalog_origin(cx);
+        let active = move |this: &Self, cx: &App| match id {
+            Some(id) => this.sheet.as_ref().is_some_and(|s| s.id == id),
+            None => {
+                this.catalog_visible()
+                    && !this.has_modal_open()
+                    && this.catalog_origin(cx) == origin
+            }
+        };
         if !page.install_from_file() {
             return;
         }
@@ -275,7 +284,7 @@ impl KoshWorkspace {
                 let [path] = &paths[..] else { return Ok(None) };
                 let path = path.clone();
                 let valid = this.update_in(cx, |this, _, cx| {
-                    if this.sheet.as_ref().is_none_or(|s| s.id != id) {
+                    if !active(this, cx) {
                         return false;
                     }
                     this.status_notice = "Verifying package…".into();
@@ -299,28 +308,37 @@ impl KoshWorkspace {
                     } else {
                         let pack = match_pack(page, &path)?;
                         pack.install(&host)?;
-                        Ok(Some((pack.name, pack.theme.map(|_| pack.id))))
+                        Ok(Some((pack.name, Some(pack.id))))
                     }
                 })
                 .await
             }
             .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let active = this.sheet.as_ref().is_some_and(|s| s.id == id);
+                let active = active(this, cx);
                 let (level, message) = match result {
                     Ok(None) => return,
-                    Ok(Some((name, theme))) => {
+                    Ok(Some((name, pack_id))) => {
                         this.sync_completion_context();
                         if active {
-                            if let Some(theme) = theme {
-                                this.choose_installed_theme(theme, window, cx);
+                            if let Some(pack_id) = pack_id {
+                                this.reveal_installed_pack(page, pack_id, window, cx);
                             } else {
                                 let page = if matches!(page, Page::Repair(_)) {
                                     Page::Drivers
                                 } else {
                                     page
                                 };
-                                this.open_marketplace(page, MarketFilter::Installed, window, cx);
+                                let engine = EngineKind::all_builtin()
+                                    .iter()
+                                    .find(|e| e.display_name() == name);
+                                this.open_catalog(
+                                    page,
+                                    MarketFilter::Installed,
+                                    engine.map(|e| e.id()),
+                                    window,
+                                    cx,
+                                );
                             }
                         }
                         (ToastLevel::Success, format!("{name} installed"))

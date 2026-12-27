@@ -10,6 +10,7 @@ use crate::workspace::KoshWorkspace;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WorkspaceSection {
     Explorer,
+    Files,
     QueryEditor,
     DataGrid,
     Plan,
@@ -25,6 +26,7 @@ impl WorkspaceSection {
     pub const fn panel_id_name(self) -> &'static str {
         match self {
             Self::Explorer => "KoshExplorerPanel",
+            Self::Files => "KoshFilesPanel",
             Self::QueryEditor => "KoshQueryEditorPanel",
             Self::DataGrid => "KoshDataGridPanel",
             Self::Plan => "KoshPlanPanel",
@@ -40,6 +42,7 @@ impl WorkspaceSection {
     pub fn from_panel_id_name(id: &str) -> Option<Self> {
         match id {
             "KoshExplorerPanel" | "DBSutraExplorerPanel" => Some(Self::Explorer),
+            "KoshFilesPanel" => Some(Self::Files),
             "KoshQueryEditorPanel" | "DBSutraQueryEditorPanel" => Some(Self::QueryEditor),
             "KoshDataGridPanel" | "DBSutraDataGridPanel" => Some(Self::DataGrid),
             "KoshPlanPanel" | "DBSutraPlanPanel" => Some(Self::Plan),
@@ -56,6 +59,7 @@ impl WorkspaceSection {
     pub fn title_label(self) -> &'static str {
         match self {
             Self::Explorer => "Explorer",
+            Self::Files => "Files",
             Self::QueryEditor => "SQL Console",
             Self::DataGrid => "Data Grid",
             Self::Plan => "Execution Plan",
@@ -71,6 +75,7 @@ impl WorkspaceSection {
     pub const fn all_sections() -> &'static [WorkspaceSection] {
         &[
             Self::Explorer,
+            Self::Files,
             Self::QueryEditor,
             Self::DataGrid,
             Self::Plan,
@@ -86,6 +91,7 @@ impl WorkspaceSection {
     pub const fn icon(self) -> IconName {
         match self {
             Self::Explorer => IconName::FolderOpen,
+            Self::Files => IconName::File,
             Self::QueryEditor => IconName::SquareTerminal,
             Self::DataGrid => IconName::Table2,
             Self::Plan => IconName::Layers,
@@ -171,7 +177,7 @@ impl Render for WorkspaceDockPanel {
         let section = self.section;
         let (content, forward_target) = ws.update(cx, |workspace, cx| {
             let elem = workspace.render_dock_section(section, window, cx);
-            let fwd = if matches!(section, WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid) {
+            let fwd = if matches!(section, WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid | WorkspaceSection::Files) {
                 workspace.section_focus_handle(section, cx)
             } else {
                 None
@@ -191,7 +197,7 @@ impl Render for WorkspaceDockPanel {
             .size_full()
             .track_focus(&panel_focus)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                if !matches!(section, WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid)
+                if !matches!(section, WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid | WorkspaceSection::Files)
                     && !panel_focus.contains_focused(window, cx)
                 {
                     panel_focus.focus(window);

@@ -102,7 +102,10 @@ impl KoshWorkspace {
             return true;
         }
         let dock = self.dock_area.read(cx);
-        let editor_open = dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx);
+        if dock.is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx)
+            && self.is_file_focus(fh,cx) { return true; }
+        let editor_open = (!self.catalog_visible() && dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx))
+            || (self.worksheet() && dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(),cx));
         let grid_open = dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx);
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
             if editor_open
@@ -157,6 +160,16 @@ impl KoshWorkspace {
             return;
         }
         let dock = self.dock_area.read(cx);
+        if dock.is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx) {
+            self.file_focus.focus(window);
+            return;
+        }
+        if self.catalog_visible()
+            && dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
+        {
+            self.focus_handle.focus(window);
+            return;
+        }
         if dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
             && let Some(tab) = self.tabs.get(self.active_tab_idx)
             && let Some(ed) = &tab.editor
@@ -211,7 +224,7 @@ impl KoshWorkspace {
         let query = self.search_input.read(cx).value().to_string();
         let mode = self.search_mode;
         let catalogs = if matches!(mode, SearchMode::Everything | SearchMode::QuickOpen) {
-            self.profiles.iter().filter(|p| self.prefs.active_project.is_none() || p.folder == self.prefs.active_project).filter_map(|p| {
+            self.profiles.iter().filter(|p| (!p.hidden || self.show_hidden_connections) && (self.prefs.active_project.is_none() || p.folder == self.prefs.active_project)).filter_map(|p| {
                 Some((p.id, p.name.clone(), self.catalogs.get(&p.id)?.clone()))
             }).collect::<Vec<_>>()
         } else {
@@ -365,7 +378,36 @@ impl KoshWorkspace {
 
         // 3. Tables, Collections, Views & Routines (QuickOpen & Everything)
         if matches!(self.search_mode, SearchMode::QuickOpen | SearchMode::Everything) {
+            let projects = self.project_names();
+            let profile = self.active_connection_id.and_then(|id| self.profiles.iter().find(|p| p.id == id && !p.hidden));
+            if !projects.is_empty() || self.prefs.active_project.is_some() {
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new("projects-all", "Project", "Show all connections", "Explorer"),
+                    action: SearchAction::Project(None),
+                });
+            }
+            for (i, project) in projects.into_iter().enumerate() {
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(format!("project-{i}"), "Project", format!("Switch to {project}"), "Explorer"),
+                    action: SearchAction::Project(Some(project.clone())),
+                });
+                if let Some(p) = profile {
+                    let assigned = p.folder.as_ref() == Some(&project);
+                    let label = if assigned { format!("Remove {} from {project}", p.name) } else { format!("Move {} to {project}", p.name) };
+                    all.push(SearchCandidate {
+                        entry: PaletteEntry::new(format!("assign-{}-{i}",p.id), "Project", label, "Change connection folder"),
+                        action: SearchAction::AssignProject(p.id, (!assigned).then_some(project)),
+                    });
+                }
+            }
             for prof in &self.profiles {
+                if prof.hidden && !self.show_hidden_connections { continue; }
+                if self.visible_bucket(prof) {
+                    all.push(SearchCandidate {
+                        entry: PaletteEntry::new(format!("bucket-{}",prof.id), "Files", format!("Browse {}", prof.name), prof.database.clone()),
+                        action: SearchAction::OpenBucket(prof.id),
+                    });
+                }
                 if self.prefs.active_project.is_some() && prof.folder != self.prefs.active_project { continue; }
                 all.push(SearchCandidate {
                     entry: PaletteEntry::new(
@@ -513,6 +555,8 @@ impl KoshWorkspace {
             for (id,label,action) in [
                 ("projects","Switch project",SearchAction::Sidebar(super::Sidebar::Projects)),
                 ("packages","Browse installed and available extensions",SearchAction::Sidebar(super::Sidebar::Marketplace)),
+                ("files","Browse S3 files and folders",SearchAction::Files),
+                ("worksheet","Open SQL and grid together",SearchAction::Worksheet),
                 ("table","Open table view",SearchAction::TableView(true)),
                 ("split","Show docked panels, SQL and results",SearchAction::TableView(false)),
             ] {
@@ -568,7 +612,12 @@ impl KoshWorkspace {
         self.show_search_everywhere = false;
         self.cached_search_results.clear();
         match action {
+            SearchAction::Project(name) => self.select_project(name, window, cx),
+            SearchAction::AssignProject(id, name) => self.assign_project(id, name, cx),
+            SearchAction::OpenBucket(id) => self.open_files(id, window, cx),
             SearchAction::Sidebar(side) => self.show_sidebar(side,window,cx),
+            SearchAction::Files => self.show_files(window,cx),
+            SearchAction::Worksheet => self.show_worksheet(window,cx),
             SearchAction::TableView(enabled) => self.show_table(enabled,window,cx),
             SearchAction::ActivateConsoleTab(tab_id) => {
                 if let Some(ix) = self.tabs.iter().position(|tab| tab.id == tab_id) {
@@ -776,6 +825,8 @@ impl KoshWorkspace {
 
     pub(super) fn any_text_input_focused(&self, window: &Window, cx: &App) -> bool {
         if self.explorer_filter.read(cx).focus_handle(cx).is_focused(window)
+            || self.market_input.focus_handle(cx).is_focused(window)
+            || self.project_input.focus_handle(cx).is_focused(window)
             || self.inspector_input.read(cx).focus_handle(cx).is_focused(window)
             || self.ddl_editor.read(cx).focus_handle(cx).is_focused(window)
             || self.font_filter_input.read(cx).focus_handle(cx).is_focused(window)
@@ -854,6 +905,9 @@ impl KoshWorkspace {
                     input.focus(window);
                 }
             }
+            WorkspaceSection::QueryEditor if self.catalog_visible() => {
+                self.show_sidebar(super::navigation::Sidebar::Marketplace, window, cx);
+            }
             WorkspaceSection::QueryEditor => {
                 self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
                 if let Some(tab) = self.tabs.get(self.active_tab_idx)
@@ -893,6 +947,7 @@ impl KoshWorkspace {
                     self.ddl_editor.update(cx, |ed, cx| ed.open_search(window, cx));
                 }
             }
+            WorkspaceSection::Files => self.find_file_text(window, cx),
             WorkspaceSection::Tools => {
                 self.tools_filter_input.update(cx, |inp, cx| inp.focus(window, cx));
             }
@@ -959,7 +1014,28 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
+        if !self.has_modal_open() && self.files_key(ev, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.has_modal_open() && self.catalog_key(ev, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if !self.has_modal_open() {
+            for id in ["open_projects", "open_files", "open_worksheet", "open_table_view", "focus_packages"] {
+                if shortcut_matches(cx, id, &ev.keystroke) {
+                    match id {
+                        "open_projects" => self.show_sidebar(super::Sidebar::Projects,window,cx),
+                        "open_files" => self.show_files(window,cx),
+                        "open_worksheet" => self.show_worksheet(window,cx),
+                        "open_table_view" => self.show_table(true,window,cx),
+                        _ => self.show_sidebar(super::Sidebar::Marketplace,window,cx),
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             for (id, page) in [("connection_sessions", Page::Sessions), ("marketplace", Page::Drivers), ("schema_diagram", Page::Diagram), ("keyboard_layout", Page::Keys)] {
                 if shortcut_matches(cx, id, &ev.keystroke) {
                     self.open_sheet(page, window, cx);

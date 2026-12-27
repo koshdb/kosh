@@ -63,6 +63,8 @@ mod explorer_panel;
 mod inspector_panel;
 mod memory;
 mod navigation;
+mod object_browser;
+mod media;
 use navigation::Sidebar;
 #[cfg(feature = "session-check")]
 pub(crate) mod session_check;
@@ -113,8 +115,11 @@ pub struct KoshWorkspace {
     closing_ids: HashSet<Uuid>,
     pub(crate) expanded_nodes: HashSet<String>,
     sidebar: Sidebar,
+    files: Option<object_browser::Browser>,
+    file_focus: FocusHandle,
     project_input: Entity<InputState>,
     market_input: Entity<InputState>,
+    catalog: workbench::CatalogState,
     pub(crate) explorer_filter: Entity<InputState>,
     pub(crate) explorer_scroll: UniformListScrollHandle,
     pub(crate) history_scroll: UniformListScrollHandle,
@@ -550,7 +555,10 @@ impl KoshWorkspace {
                 inp
             };
         let project_input = make_filter_input("New project", &mut subs, window, cx);
-        let market_input = make_filter_input("Find extensions", &mut subs, window, cx);
+        let market_input = make_filter_input("Search packages", &mut subs, window, cx);
+        subs.push(cx.subscribe_in(&market_input, window, |this, _, ev: &InputEvent, w, cx| {
+            this.on_catalog_input(ev, w, cx);
+        }));
         subs.push(cx.subscribe_in(&project_input,window,|this,_,event:&InputEvent,window,cx|{
             if matches!(event, InputEvent::PressEnter { .. }) { this.add_project(window,cx); }
         }));
@@ -750,20 +758,8 @@ impl KoshWorkspace {
 
         // Create all dockable panels wired to this workspace
         let ws_weak = cx.entity().downgrade();
-        let sections = [
-            WorkspaceSection::Explorer,
-            WorkspaceSection::QueryEditor,
-            WorkspaceSection::DataGrid,
-            WorkspaceSection::Plan,
-            WorkspaceSection::SqlDiff,
-            WorkspaceSection::History,
-            WorkspaceSection::Inspector,
-            WorkspaceSection::Ddl,
-            WorkspaceSection::Customize,
-            WorkspaceSection::Tools,
-        ];
         let mut dock_panels: HashMap<&'static str, Arc<dyn PanelView>> = HashMap::new();
-        for sec in sections {
+        for &sec in WorkspaceSection::all_sections() {
             let panel = cx.new(|cx| WorkspaceDockPanel::new(sec, ws_weak.clone(), cx));
             let reg_panel = panel.clone();
             ui_components::dock::register_panel(cx, sec.panel_id_name(), move |_, _, _, _, _| {
@@ -903,8 +899,11 @@ impl KoshWorkspace {
             closing_ids: HashSet::new(),
             expanded_nodes: HashSet::new(),
             sidebar: Sidebar::Explorer,
+            files: None,
+            file_focus: cx.focus_handle(),
             project_input,
             market_input,
+            catalog: Default::default(),
             explorer_filter,
             explorer_scroll: UniformListScrollHandle::new(),
             history_scroll: UniformListScrollHandle::new(),
@@ -1031,7 +1030,7 @@ impl KoshWorkspace {
             ws.focus_handle.focus(window);
         } else if offer_keys && first_launch && !ws.has_modal_open() {
             ws.open_sheet(Page::Keys, window, cx);
-        } else if ws.browsing() && !ws.has_modal_open() {
+        } else if (ws.browsing() || ws.worksheet()) && !ws.has_modal_open() {
             if !restored_dock {
                 ws.reveal_section(WorkspaceSection::DataGrid, window, cx);
             } else {
@@ -1381,7 +1380,7 @@ impl KoshWorkspace {
         self.minimized_dock_panels.retain(|(name, _)| {
             !self.dock_area.read(cx).is_panel_open(name, cx)
         });
-        let section = if self.browsing() { WorkspaceSection::DataGrid } else { WorkspaceSection::QueryEditor };
+        let section = if self.browsing() || self.worksheet() { WorkspaceSection::DataGrid } else { WorkspaceSection::QueryEditor };
         self.reveal_section(section, window, cx);
         let _ = self.extensions.save_preferences(&self.prefs);
         self.persist_workspace_layout_now(Some(window), cx);
@@ -1399,7 +1398,8 @@ impl KoshWorkspace {
                     WorkspaceSection::Tools.panel_id_name(),
                 ]
             },
-            WorkspaceSection::DataGrid
+            WorkspaceSection::Files
+            | WorkspaceSection::DataGrid
             | WorkspaceSection::SqlDiff
             | WorkspaceSection::Plan
             | WorkspaceSection::History => const {
@@ -1440,6 +1440,7 @@ impl KoshWorkspace {
             .dock_area
             .update(cx, |area, cx| area.remove_panel_by_name(panel_name, window, cx));
         if let Some(placement) = removed_placement {
+            if panel_name == WorkspaceSection::Files.panel_id_name() { self.clear_files(cx); }
             self.minimized_dock_panels
                 .retain(|(n, _)| n != panel_name);
             self.minimized_dock_panels
@@ -1490,7 +1491,7 @@ impl KoshWorkspace {
             return;
         }
         self.activate_console_tab(ix, true, window, cx);
-        let target = if self.browsing() {
+        let target = if self.browsing() || self.worksheet() {
             WorkspaceSection::DataGrid
         } else {
             WorkspaceSection::QueryEditor
@@ -1499,6 +1500,10 @@ impl KoshWorkspace {
     }
 
     pub fn reveal_section(&mut self, section: WorkspaceSection, window: &mut Window, cx: &mut Context<Self>) {
+        if section == WorkspaceSection::QueryEditor && self.catalog_visible() {
+            self.hide_catalog();
+            cx.notify();
+        }
         self.show_section(section, true, window, cx);
     }
 
@@ -1561,6 +1566,7 @@ impl KoshWorkspace {
 
     pub fn section_focus_handle(&self, section: WorkspaceSection, cx: &App) -> Option<FocusHandle> {
         match section {
+            WorkspaceSection::Files => Some(self.file_focus.clone()),
             WorkspaceSection::Explorer => Some(match self.sidebar {
                 Sidebar::Explorer => self.explorer_filter.focus_handle(cx),
                 Sidebar::Projects => self.project_input.focus_handle(cx),
@@ -1571,6 +1577,7 @@ impl KoshWorkspace {
             WorkspaceSection::Plan => Some(self.plan_filter_input.focus_handle(cx)),
             WorkspaceSection::SqlDiff => Some(self.diff_filter_input.focus_handle(cx)),
             WorkspaceSection::Tools => Some(self.tools_filter_input.focus_handle(cx)),
+            WorkspaceSection::QueryEditor if self.catalog_visible() => Some(self.focus_handle.clone()),
             WorkspaceSection::QueryEditor => self
                 .tabs
                 .get(self.active_tab_idx)
@@ -1598,10 +1605,12 @@ impl KoshWorkspace {
                     "SQL Diff".to_string()
                 }
             }
+            WorkspaceSection::QueryEditor if self.catalog_visible() => self.catalog_title().to_owned(),
+            WorkspaceSection::DataGrid if self.worksheet() => "SQL + grid".into(),
             WorkspaceSection::DataGrid if self.browsing() => "Table".to_string(),
             WorkspaceSection::Explorer => match self.sidebar {
                 Sidebar::Projects => "Projects",
-                Sidebar::Marketplace => "Extensions",
+                Sidebar::Marketplace => self.catalog_title(),
                 Sidebar::Explorer => "Explorer",
             }.to_string(),
             WorkspaceSection::History => format!("History ({})", self.history.len()),
@@ -2497,7 +2506,7 @@ impl Render for KoshWorkspace {
                     .overflow_hidden()
                     .py(chrome_gap)
                     .px(chrome_gap)
-                    .gap(chrome_gap)
+                    .when(!show_rail || show_shelf_left, |row| row.gap(chrome_gap))
                     .when(show_rail, |row| row.child(self.rail(automatic_shelf, cx)))
                     .when(show_shelf_left, |row| {
                         row.child(self.render_tab_shelf(&theme, true, window, cx))

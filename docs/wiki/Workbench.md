@@ -16,6 +16,16 @@ Type a condition such as `id > 900000` in **WHERE** and press Enter. Click a col
 
 Restoring a tab does not run SQL or contact the database. Choose **Load rows** to reload a saved table. Review pending changes before switching filters or pages.
 
+### Combined view and sidebar in development builds
+
+Table view stays the default. Press **Mod+4** to open SQL above the current result. Drag the divider to resize the editor. The clock opens query history. Use **Mod+Enter** in the editor to run a selection or the statement at the cursor. Focus the table to refresh the current filter. **Mod+8** restores the table view. Switching presentations preserves staged edits and uses the same session. Restoring a layout never runs the saved query.
+
+**Mod+6** opens Projects. Type a name and press Enter to create a project. Select a project to filter Explorer, then open Projects again to assign or remove individual connections. Each connection belongs to at most one folder. In Quick Open, type “Switch to” and a project name or “Show all connections”. To move a connection, activate it first and search for “Move”. Quick Open offers this action only for the active, non-hidden connection. Kosh selects a recently used matching tab when possible. Open documents keep their original connection, including when the selected project has no tabs.
+
+**Mod+7** focuses the package search. Choose All, Installed or Available and narrow the list by package type. Press Enter to open the selected details in the work area. From there use **/** to search again, **1**, **2** and **3** to change the filter, or **F** to install a matching file. The minus button hides the sidebar. Select the same activity icon to bring it back. View changes do not run hidden SQL.
+
+See [S3 folders and media](Database-Drivers.md#files-panel-in-development-builds) for **Mod+5**.
+
 ## Start with a connection
 
 The default desktop build includes the MySQL driver. MariaDB uses the same client. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
@@ -82,6 +92,8 @@ The standard build accepts only a release asset whose length and SHA-256 digest 
 Source builds without an index can still use the included MySQL driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
 
 ## Keyboard and mouse
+
+The default shortcuts Mod+4 through Mod+8 now open workbench views. To restore numbered tab selection, clear or reassign those bindings in Settings. Mod means Command on macOS and Control on Linux and Windows.
 
 In **Settings → Fonts**, filter by family, then choose **Preview** to see a SQL sample without changing preferences. Apply a family to the interface or choose a monospaced family for the editor. Only selected and previewed fonts are registered for the session.
 

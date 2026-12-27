@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kosh · Media preview</title>
+<style nonce="{nonce}">
+:root {{ color-scheme:dark; font:15px/1.5 system-ui,sans-serif; color:#e2e6ee; background:#121418 }}
+body {{ margin:0; display:grid; place-items:center; min-height:100dvh }}
+main {{ width:min(90vw,68rem) }}
+main:has(audio) {{ max-width:32rem }}
+h1 {{ font-size:1rem; font-weight:550; margin:0 0 1rem }}
+video,audio {{ display:block; width:100%; max-height:72vh }}
+:focus-visible {{ outline:2px solid #70afff; outline-offset:4px }}
+p {{ color:#b6bfcc; margin:1rem 0; font-size:.875rem }}
+</style>
+</head>
+<body>
+<main>
+<h1>Kosh · Media preview</h1>
+<{tag} controls playsinline tabindex="0" preload="none" src="{path}/content"></{tag}>
+<p>Keep the object open in Kosh while playing. Use Tab to reach playback controls. Playback depends on your browser’s codecs.</p>
+</main>
+</body>
+</html>

@@ -233,7 +233,12 @@ pub(crate) enum SearchMode {
 #[derive(Clone)]
 pub(crate) enum SearchAction {
     Sidebar(super::Sidebar),
+    Project(Option<String>),
+    AssignProject(Uuid, Option<String>),
+    OpenBucket(Uuid),
     TableView(bool),
+    Files,
+    Worksheet,
     ActivateConsoleTab(Uuid),
     ActivatePanelTab(EntityId, usize, String),
     OpenFile(PathBuf),

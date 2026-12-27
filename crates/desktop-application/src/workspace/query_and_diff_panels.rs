@@ -57,8 +57,11 @@ impl KoshWorkspace {
     ) -> gpui::AnyElement {
         let theme = self.theme.clone();
         match section {
+            WorkspaceSection::Files => self.files_panel(window, cx),
             WorkspaceSection::Explorer => self.sidebar_body(window,cx),
+            WorkspaceSection::QueryEditor if self.catalog_visible() => self.catalog_body(window, cx),
             WorkspaceSection::QueryEditor => self.render_editor_pane(&theme, window, cx).into_any_element(),
+            WorkspaceSection::DataGrid if self.worksheet() => self.worksheet_panel(window,cx),
             WorkspaceSection::DataGrid if self.browsing() => self.table_panel(window, cx),
             WorkspaceSection::DataGrid => {
                 if let Some(tab) = self.tabs.get(self.active_tab_idx)

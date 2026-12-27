@@ -1836,7 +1836,7 @@ impl Render for DockArea {
                                     .flex_row()
                                     .size_full()
                                     .bg(dock_gap_bg)
-                                    .when(panel_gap > gpui::px(0.0), |d| d.gap(panel_gap).p(panel_gap))
+                                    .when(panel_gap > gpui::px(0.0), |d| d.gap(panel_gap))
                                     // Left dock (only reserve slot when open so closed docks don't double panel_gap)
                                     .when_some(
                                         self.left_dock

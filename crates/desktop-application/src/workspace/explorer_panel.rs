@@ -524,14 +524,17 @@ impl KoshWorkspace {
             .rounded_br(cx.theme().panel_radius)
             .bg(gpui::transparent_black())
             .overflow_hidden()
-            .when_some(self.prefs.active_project.clone(),|pane,project|pane.child(
-                Button::new("project-current").ml(cx.theme().panel_grip_inset()).compact().ghost().icon(IconName::FolderOpen)
-                    .label(project).tooltip("Switch project").on_click(cx.listener(|this,_,w,cx|this.show_sidebar(super::Sidebar::Projects,w,cx)))))
+            .child(self.sidebar_header(
+                &self.prefs.active_project.as_ref().map_or_else(
+                    || "Explorer".to_owned(),
+                    |name| format!("Explorer · {name}"),
+                ),
+                cx,
+            ))
             .child(
                 h_flex()
                     .id("exp-toolbar-scroll")
                     .px_1p5()
-                    .pl(cx.theme().panel_grip_inset().max(px(6.)))
                     .py_1()
                     .gap_1()
                     .overflow_x_scroll()

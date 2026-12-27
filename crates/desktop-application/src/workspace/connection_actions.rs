@@ -1,4 +1,5 @@
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
+use database_domain::EngineKind;
 use uuid::Uuid;
 
 use crate::crash_diagnostics::{
@@ -168,6 +169,9 @@ impl KoshWorkspace {
                                     }
                                 }
                             }
+                        } else if profile.engine == EngineKind::S3 && this.active_connection_id == Some(profile_id)
+                            && !this.has_modal_open() {
+                            this.open_files(profile_id,window,cx);
                         }
                     }
                     Err(err) => {
@@ -305,10 +309,11 @@ impl KoshWorkspace {
             || self.destructive_sql_modal.is_some()
     }
 
-    fn disconnect_profile(&mut self, id: Uuid) -> tokio::task::JoinHandle<anyhow::Result<()>> {
+    fn disconnect_profile(&mut self, id: Uuid, cx: &mut App) -> tokio::task::JoinHandle<anyhow::Result<()>> {
         self.connecting_ids.remove(&id);
         self.table_cache.retain(|(cid, _, _), _| *cid != id);
         self.pending_operations.remove(&id);
+        if self.files.as_ref().is_some_and(|f| f.id == id) { self.clear_files(cx); }
         let close = self.manager.disconnect(id);
         let task = self.manager.runtime().spawn(async move {
             let result = close.await;
@@ -361,7 +366,7 @@ impl KoshWorkspace {
         }
         let name = self.profiles.iter().find(|p| p.id == id)
             .map_or_else(|| "session".to_string(), |p| p.name.clone());
-        let task = self.disconnect_profile(id);
+        let task = self.disconnect_profile(id, cx);
         self.expanded_nodes.remove(&format!("conn:{id}"));
         let notice = if reconnect { format!("Reconnecting {name}…") } else { format!("Disconnecting {name}…") };
         self.status_notice = notice.clone();
@@ -434,7 +439,7 @@ impl KoshWorkspace {
         }
         self.connection_modal = None;
         if editing {
-            drop(self.disconnect_profile(id));
+            drop(self.disconnect_profile(id, cx));
             remove_single_cached_catalog(self.extensions.config_dir(), id);
         }
         self.close_all_modals(window, cx);
@@ -519,7 +524,7 @@ impl KoshWorkspace {
         if !self.persist_profiles(profiles, cx) {
             return;
         }
-        drop(self.disconnect_profile(profile_id));
+        drop(self.disconnect_profile(profile_id, cx));
         self.expanded_nodes.remove(&format!("conn:{profile_id}"));
         remove_single_cached_catalog(self.extensions.config_dir(), profile_id);
         if self.active_connection_id == Some(profile_id) {

@@ -668,6 +668,21 @@ impl KoshWorkspace {
         self.run_active_query(window, cx);
     }
 
+    // A global shortcut on a package or file must never run the last SQL document.
+    fn query_target_available(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let active = self.dock_area.read(cx).active_panel_name(window, cx);
+        let files = active.as_deref() == Some(WorkspaceSection::Files.panel_id_name());
+        let worksheet_focused = self.worksheet() && self.tabs.get(self.active_tab_idx)
+            .and_then(|t| t.editor.as_ref())
+            .is_some_and(|ed| ed.focus_handle(cx).is_focused(window));
+        if files || (self.catalog_visible() && !worksheet_focused) || self.market_input.focus_handle(cx).is_focused(window) {
+            self.status_notice = "Focus a SQL document before running this command.".into();
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn run_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_active_query_mode(false, window, cx);
     }
@@ -678,6 +693,19 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A focused, visible grid can refresh its own table even when the
+        // catalog occupies the SQL panel. Never execute a hidden editor.
+        if self.browsing() && self.catalog_visible()
+            && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
+            && self.tabs.get(self.active_tab_idx).and_then(|t| t.grid.as_ref())
+                .is_some_and(|g| g.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.refresh_table_view(window, cx);
+            return;
+        }
+        if !self.query_target_available(window, cx) {
+            return;
+        }
         if self.browsing()
             && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
             && !self.tabs[self.active_tab_idx].editor.as_ref().is_some_and(|e| e.focus_handle(cx).is_focused(window))
@@ -851,7 +879,9 @@ impl KoshWorkspace {
         let ctx_lbl = self.format_context_label(Some(conn_id), hist_db_name.as_deref(), None);
         let next_gen = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.active_table_where = None;
+            let worksheet = tab.view.worksheet;
             tab.view = TableView::default();
+            tab.view.worksheet = worksheet;
             tab.result_generation = tab.result_generation.wrapping_add(1);
             if let Some(grid) = &tab.grid {
                 grid.update(cx, |g, cx| {
@@ -1071,6 +1101,9 @@ impl KoshWorkspace {
     }
 
     pub(super) fn format_active_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query_target_available(window, cx) {
+            return;
+        }
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         if let Some(tab) = self.tabs.get(self.active_tab_idx)
             && let Some(ed_ent) = &tab.editor
@@ -1297,6 +1330,9 @@ impl KoshWorkspace {
     }
 
     pub(super) fn explain_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query_target_available(window, cx) {
+            return;
+        }
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
@@ -1371,6 +1407,7 @@ impl KoshWorkspace {
                 self.section_focus_handle(*section, cx)
                     .is_some_and(|handle| handle.is_focused(window))
             });
+        self.hide_catalog();
         self.tab_use_seq = self.tab_use_seq.wrapping_add(1);
         let use_seq = self.tab_use_seq;
         self.ensure_tab_hydrated(ix, window, cx);
@@ -1409,7 +1446,7 @@ impl KoshWorkspace {
         self.sync_active_dock_panels_lazily(window, cx);
         if let Some(section) = focused_section
             && let Some(handle) = self.section_focus_handle(
-                if self.browsing() { WorkspaceSection::DataGrid } else { section }, cx
+                if self.browsing() || self.worksheet() { WorkspaceSection::DataGrid } else { section }, cx
             )
         {
             handle.focus(window);
@@ -1457,7 +1494,7 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.browsing() {
+        if self.browsing() || self.worksheet() {
             self.reveal_section(WorkspaceSection::DataGrid, window, cx);
             cx.notify();
             return;
@@ -1960,6 +1997,7 @@ impl KoshWorkspace {
                             // A pending page must not undo a presentation change.
                             let mut view = view;
                             view.browser = tab.view.browser;
+                            view.worksheet = tab.view.worksheet;
                             tab.view = view.clone();
                             tab.origin = Some(ResultOrigin::new(conn_id, &session, where_clause.is_none() && offset == 0));
                             if let Some(grid) = &tab.grid {
@@ -2448,6 +2486,9 @@ impl KoshWorkspace {
     }
 
     pub(super) fn toggle_comment_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query_target_available(window, cx) {
+            return;
+        }
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
@@ -2501,6 +2542,9 @@ impl KoshWorkspace {
     }
 
     pub(super) fn duplicate_line_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query_target_available(window, cx) {
+            return;
+        }
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(editor) = self.tabs.get(self.active_tab_idx).and_then(|t| t.editor.clone()) else {
             return;
