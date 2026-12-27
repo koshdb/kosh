@@ -4,7 +4,7 @@ Open Marketplace with **Mod+Alt+M**. Mod is Command on macOS and Control on Linu
 
 ## Sidebar activities in development builds
 
-Database Client and MCP are enabled on first launch. The database extension provides the SQLite connection menu and hosts optional engines. Disconnect sessions and finish installs before disabling it. The MCP extension enables the local standard input and output interface. No server port opens on launch.
+Database Client and MCP are enabled on first launch. The database extension provides the SQLite connection menu and hosts optional engines. Disconnect sessions and finish driver installs in all windows that share this profile before disabling it. New connections check the saved policy even if another window still shows an older menu. Use Reload Extensions to refresh that menu. The MCP extension enables the local standard input and output interface. No server port opens on launch.
 
 To add a sidebar menu, save this as `extension.toml` in its own folder and install the folder locally. Use **Mod+9** and the arrow keys to explore enabled activities. **Focus and navigation** in Settings remembers which icons you hide.
 

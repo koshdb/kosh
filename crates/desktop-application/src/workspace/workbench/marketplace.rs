@@ -325,6 +325,7 @@ impl KoshWorkspace {
                 }
                 run_on_tokio(manager.runtime(), async move {
                     if matches!(page, Page::Drivers | Page::Repair(_)) {
+                        let _client = host.acquire_database_client()?;
                         let repair = if let Page::Repair(engine) = page {
                             Some(engine)
                         } else {

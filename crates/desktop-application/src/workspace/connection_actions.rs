@@ -79,6 +79,24 @@ impl KoshWorkspace {
             self.open_sheet(super::Page::Install(profile_id, run_active_tab_after), window, cx);
             return;
         }
+        let needs_client = match &profile.engine {
+            EngineKind::External(driver) => self.extensions.driver_packages(driver)
+                .is_some_and(|(_, host)| host == extension_runtime::DB_CLIENT),
+            _ => true,
+        };
+        let client = if needs_client {
+            match self.extensions.acquire_database_client() {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    self.pending_operations.remove(&profile_id);
+                    self.status_notice = format!("{error:#}");
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         if profile.query_timeout_secs == 0 {
             profile.query_timeout_secs = self.prefs.query_timeout_secs.max(5);
         }
@@ -119,6 +137,15 @@ impl KoshWorkspace {
                     return;
                 }
                 this.connecting_ids.remove(&profile_id);
+                // Catalog loading can fail after a connection has opened.
+                // Keep the lock for that session even if the catalog failed.
+                if this.manager.is_connected(profile_id) {
+                    if let Some(file) = client {
+                        this.database_client_users.insert(profile_id, file);
+                    }
+                } else {
+                    this.database_client_users.remove(&profile_id);
+                }
                 let pending = this.pending_operations.remove(&profile_id);
                 match outcome {
                     Ok(catalog) => {
@@ -325,8 +352,10 @@ impl KoshWorkspace {
         self.pending_operations.remove(&id);
         if self.files.as_ref().is_some_and(|f| f.id == id) { self.clear_files(cx); }
         let close = self.manager.disconnect(id);
+        let client = self.database_client_users.remove(&id);
         let task = self.manager.runtime().spawn(async move {
             let result = close.await;
+            drop(client);
             if let Err(err) = &result {
                 tracing::warn!("Error closing database session: {err}");
             }

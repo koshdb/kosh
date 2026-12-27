@@ -479,22 +479,48 @@ impl ExtensionHost {
         Ok(dir)
     }
 
+    fn feature_lock(&self, name: &str) -> Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.config_dir.join(name))
+            .context("Could not open the extension settings lock")
+    }
+
+    /// Hold the returned handle through driver setup, use and disconnect.
+    /// Recheck policy under the lock since another desktop may have changed it.
+    pub fn acquire_database_client(&self) -> Result<fs::File> {
+        let file = self.feature_lock("database-client.lock")?;
+        file.try_lock_shared().context("Database Client settings are changing. Try again.")?;
+        anyhow::ensure!(
+            self.active(crate::shell::DB_CLIENT)
+                && !crate::shell::disabled(&self.config_dir)?.contains(crate::shell::DB_CLIENT),
+            "Database Client is disabled. Reload extensions and enable Database Client first."
+        );
+        Ok(file)
+    }
+
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let _guard = self.changes.lock();
         if crate::shell::BUILTINS.contains(&ext_id) {
             // The state file is atomically replaced. Lock a stable sibling
             // across read, validation and publish so two desktops cannot
             // overwrite each other's changes to the MCP launch policy.
-            let policy_lock = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(self.config_dir.join("disabled-features.lock"))
-                .context("Could not open the extension settings lock")?;
+            let policy_lock = self.feature_lock("disabled-features.lock")?;
             policy_lock.try_lock().context(
                 "Could not lock extension settings. Retry after the other window finishes saving.",
             )?;
+            let _exclusive = if ext_id == crate::shell::DB_CLIENT && !enabled {
+                let lock = self.feature_lock("database-client.lock")?;
+                lock.try_lock().context(
+                    "Disconnect sessions and finish driver installs in all windows before disabling Database Client.",
+                )?;
+                Some(lock)
+            } else {
+                None
+            };
             let path = self.config_dir.join(crate::shell::STATE_FILE);
             let mut disabled = crate::shell::disabled(&self.config_dir)?;
             if enabled { disabled.remove(ext_id); } else { disabled.insert(ext_id.into()); }

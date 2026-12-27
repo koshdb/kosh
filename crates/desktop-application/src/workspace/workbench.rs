@@ -370,6 +370,14 @@ impl KoshWorkspace {
                 if let Page::Install(id, run) = page {
                     self.connect_with_consent(id, run, true, window, cx);
                 } else if let Some(pkg) = package(&engine) {
+                    let client = match self.extensions.acquire_database_client() {
+                        Ok(file) => file,
+                        Err(error) => {
+                            self.status_notice = format!("{error:#}");
+                            cx.notify();
+                            return;
+                        }
+                    };
                     let family = engine_family(&engine).to_owned();
                     if !self.catalog.busy.insert(family.clone()) {
                         return;
@@ -384,6 +392,7 @@ impl KoshWorkspace {
                     cx.spawn_in(window, async move |this, cx| {
                         let selected = engine.clone();
                         let result = run_on_tokio(manager.runtime(), async move {
+                            let _client = client;
                             if repair {
                                 pkg.repair(&root).await?;
                             }

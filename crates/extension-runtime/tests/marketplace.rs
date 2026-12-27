@@ -284,11 +284,36 @@ fn concurrent_builtin_writers_preserve_mcp_disable() -> Result<()> {
     assert!(second.active(DB_CLIENT));
     drop(lock);
     first.set_extension_enabled(MCP, false)?;
-    assert!(second.active(MCP));
+    // Deliberately leave the second host's snapshot stale. Saving another
+    // setting must merge with the current disk policy, even without a reload.
     second.set_extension_enabled(DB_CLIENT, false)?;
     let reopened = open(dir.path())?;
     assert!(!second.active(MCP));
     assert!(!reopened.active(MCP) && !reopened.active(DB_CLIENT));
+    Ok(())
+}
+
+#[test]
+fn disabling_database_client_waits_for_every_user_and_blocks_stale_hosts() -> Result<()> {
+    use extension_runtime::{DB_CLIENT, MCP};
+    let root = tempdir()?;
+    let editor = open(root.path())?;
+    let settings = open(root.path())?;
+    let session = editor.acquire_database_client()?;
+    let install = editor.acquire_database_client()?;
+    assert!(settings.set_extension_enabled(DB_CLIENT, false).is_err());
+    settings.set_extension_enabled(MCP, false)?;
+    drop(install);
+    assert!(settings.set_extension_enabled(DB_CLIENT, false).is_err());
+    assert!(settings.active(DB_CLIENT));
+    drop(session);
+    settings.set_extension_enabled(DB_CLIENT, false)?;
+    assert!(editor.acquire_database_client().is_err());
+    editor.reload_all()?;
+    assert!(!editor.active(DB_CLIENT) && !editor.active(MCP));
+    settings.set_extension_enabled(DB_CLIENT, true)?;
+    editor.reload_all()?;
+    drop(editor.acquire_database_client()?);
     Ok(())
 }
 
