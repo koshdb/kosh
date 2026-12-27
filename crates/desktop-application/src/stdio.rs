@@ -103,7 +103,7 @@ fn reply(msg: Value, state: &mut State, cat: Option<&CatalogSnapshot>) -> Option
                 _ => VERSION,
             };
             json!({"protocolVersion":protocol,"capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"kosh","version":env!("CARGO_PKG_VERSION")}})
+                "serverInfo":{"name":"kosh","version":crate::app_version()}})
         }
         "ping" => json!({}),
         _ if !matches!(state, State::Ready) => return error(-32600, "Initialize first"),
@@ -171,7 +171,8 @@ mod tests {
         let mut state = State::New;
         let request = |id, method: &str| json!({"jsonrpc":"2.0","id":id,"method":method});
         assert!(reply(request(1, "tools/list"), &mut state, None).unwrap()["error"].is_object());
-        reply(request(2, "initialize"), &mut state, None);
+        let init = reply(request(2, "initialize"), &mut state, None).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["version"], crate::app_version());
         assert!(
             reply(
                 json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
