@@ -672,7 +672,10 @@ impl KoshWorkspace {
     fn query_target_available(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let active = self.dock_area.read(cx).active_panel_name(window, cx);
         let files = active.as_deref() == Some(WorkspaceSection::Files.panel_id_name());
-        if files || self.catalog_visible() || self.market_input.focus_handle(cx).is_focused(window) {
+        let worksheet_focused = self.worksheet() && self.tabs.get(self.active_tab_idx)
+            .and_then(|t| t.editor.as_ref())
+            .is_some_and(|ed| ed.focus_handle(cx).is_focused(window));
+        if files || (self.catalog_visible() && !worksheet_focused) || self.market_input.focus_handle(cx).is_focused(window) {
             self.status_notice = "Focus a SQL document before running this command.".into();
             cx.notify();
             return false;

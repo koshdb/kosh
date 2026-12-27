@@ -91,7 +91,7 @@ impl KoshWorkspace {
                     ),
             )
             .child(div().text_color(theme.text_secondary).child(if busy {
-                self.status_notice.clone()
+                format!("Installing {}…", item.row.title)
             } else {
                 item.row.detail.clone()
             }));

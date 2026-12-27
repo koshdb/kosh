@@ -515,7 +515,9 @@ impl KoshWorkspace {
             let ids = self
                 .profiles
                 .iter()
-                .filter(|p| p.folder.as_ref() == Some(name) && !p.hidden)
+                .filter(|p| {
+                    p.folder.as_ref() == Some(name) && (!p.hidden || self.show_hidden_connections)
+                })
                 .map(|p| p.id)
                 .collect::<HashSet<_>>();
             if let Some((index, _)) = self
@@ -625,7 +627,12 @@ impl KoshWorkspace {
                     .text_color(theme.text_muted)
                     .child(format!("Assign connections to {project}")),
             );
-            for (ix, p) in self.profiles.iter().enumerate().filter(|(_, p)| !p.hidden) {
+            for (ix, p) in self
+                .profiles
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !p.hidden || self.show_hidden_connections)
+            {
                 let assigned = p.folder.as_ref() == Some(&project);
                 let id = p.id;
                 let next = (!assigned).then(|| project.clone());

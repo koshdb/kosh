@@ -104,8 +104,8 @@ impl KoshWorkspace {
         let dock = self.dock_area.read(cx);
         if dock.is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx)
             && self.is_file_focus(fh,cx) { return true; }
-        let editor_open = !self.catalog_visible() && (dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
-            || (self.worksheet() && dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(),cx)));
+        let editor_open = (!self.catalog_visible() && dock.is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx))
+            || (self.worksheet() && dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(),cx));
         let grid_open = dock.is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx);
         if let Some(tab) = self.tabs.get(self.active_tab_idx) {
             if editor_open

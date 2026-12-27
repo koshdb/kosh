@@ -77,6 +77,9 @@ pub(super) async fn start(
         session.engine() == &EngineKind::S3,
         "Select an S3 connection."
     );
+    let etag = etag
+        .filter(|tag| !tag.trim().is_empty() && tag.trim() != "*")
+        .context("Playback requires an object ETag. Refresh the folder and try again.")?;
     let kind = mime(&key).context("Unsupported media type.")?;
     let (sender, mut reads) = mpsc::channel::<Read>(1);
     let player = listen(kind, size, sender).await?;
@@ -90,7 +93,7 @@ pub(super) async fn start(
             let Ok(bytes) = read_chunk(
                 session.as_ref(),
                 &key,
-                etag.as_deref(),
+                Some(&etag),
                 read.offset,
                 read.length,
             )

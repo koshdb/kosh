@@ -124,6 +124,15 @@ impl CatalogState {
 }
 
 impl KoshWorkspace {
+    pub(super) fn catalog_origin(&self, cx: &App) -> impl PartialEq + use<> {
+        (
+            self.catalog.category,
+            self.catalog.filter,
+            self.catalog.selected.clone(),
+            self.market_input.read(cx).value().to_string(),
+        )
+    }
+
     pub(in crate::workspace) fn catalog_visible(&self) -> bool {
         self.catalog.visible
     }

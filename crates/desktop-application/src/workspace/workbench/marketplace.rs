@@ -256,9 +256,14 @@ impl KoshWorkspace {
         } else {
             return;
         };
-        let active = move |this: &Self| match id {
+        let origin = self.catalog_origin(cx);
+        let active = move |this: &Self, cx: &App| match id {
             Some(id) => this.sheet.as_ref().is_some_and(|s| s.id == id),
-            None => this.catalog_visible() && !this.has_modal_open(),
+            None => {
+                this.catalog_visible()
+                    && !this.has_modal_open()
+                    && this.catalog_origin(cx) == origin
+            }
         };
         if !page.install_from_file() {
             return;
@@ -279,7 +284,7 @@ impl KoshWorkspace {
                 let [path] = &paths[..] else { return Ok(None) };
                 let path = path.clone();
                 let valid = this.update_in(cx, |this, _, cx| {
-                    if !active(this) {
+                    if !active(this, cx) {
                         return false;
                     }
                     this.status_notice = "Verifying package…".into();
@@ -310,7 +315,7 @@ impl KoshWorkspace {
             }
             .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let active = active(this);
+                let active = active(this, cx);
                 let (level, message) = match result {
                     Ok(None) => return,
                     Ok(Some((name, pack_id))) => {
