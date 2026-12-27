@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(default)]
 pub struct TableView {
     pub browser: bool,
+    pub worksheet: bool,
     pub pages: bool,
     pub size: Option<usize>,
     pub offset: usize,

@@ -2036,6 +2036,7 @@ dependencies = [
  "futures",
  "gpui",
  "hex",
+ "image",
  "libc",
  "lsp-types",
  "objc",

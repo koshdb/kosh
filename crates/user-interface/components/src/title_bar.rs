@@ -270,7 +270,7 @@ impl RenderOnce for TitleBar {
                 .items_center()
                 .justify_between()
                 .h(TITLE_BAR_HEIGHT)
-                .pl(TITLE_BAR_LEFT_PADDING)
+                .pl(if is_macos && window.is_fullscreen() { px(8.) } else { TITLE_BAR_LEFT_PADDING })
                 .border_b_1()
                 .border_color(cx.theme().title_bar_border)
                 .bg(cx.theme().title_bar)
@@ -311,7 +311,6 @@ impl RenderOnce for TitleBar {
                         .when(handles_window_drag, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                         })
-                        .when(window.is_fullscreen(), |this| this.pl_3())
                         .h_full()
                         .justify_between()
                         .flex_shrink_0()

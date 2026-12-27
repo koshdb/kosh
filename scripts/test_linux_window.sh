@@ -42,7 +42,7 @@ exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
     local frames=(layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved)
     if [[ ${2:-} == restored ]]; then
-        frames=(table panel-menu dismissed reopened minimized restored sql quick-open draft)
+        frames=(table panel-menu dismissed reopened minimized restored combined table-only sql quick-open draft worksheet projects packages files)
     fi
     mkdir -p "$output"
     xdotool windowfocus --sync "$window"
@@ -59,6 +59,11 @@ exercise_keyboard() {
                 key=Return
                 ;;
             restored) key=ctrl+2 ;;
+            combined|worksheet) key=ctrl+4 ;;
+            table-only) key=ctrl+8 ;;
+            projects) key=ctrl+6 ;;
+            packages) key=ctrl+7 ;;
+            files) key=ctrl+5 ;;
             sql) key=ctrl+Tab ;;
             quick-open) key=ctrl+p ;;
             draft)
@@ -122,6 +127,25 @@ for _ in range(30):
     time.sleep(0.1)
 else:
     raise SystemExit(f"Unexpected dock state after {sys.argv[2]}")
+PY
+        fi
+        if [[ $name == combined || $name == table-only || $name == worksheet ]]; then
+            # A layout change preserves drafts and never executes restored SQL.
+            python3 - "$XDG_CONFIG_HOME/kosh/console_tabs.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+active = 2 if sys.argv[2] == "worksheet" else 0
+for _ in range(30):
+    session = json.loads(Path(sys.argv[1]).read_bytes())
+    tabs = session["tabs"]
+    if (session["active_idx"] == active and tabs[2]["sql"] == "SELECT 42"
+            and tabs[0]["view"]["browser"]
+            and tabs[active]["view"].get("worksheet", False) == (sys.argv[2] != "table-only")):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Unexpected presentation after {sys.argv[2]}")
 PY
         fi
         if [[ $name == sql || $name == draft ]]; then

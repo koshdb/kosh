@@ -15,6 +15,18 @@ All default bindings use lowercase keystrokes with explicit modifiers (`Cmd`/`Ct
 | Toggle Schema Explorer / Inspector / Properties Docks | `Mod+b` / `Mod+j` / `Mod+Shift+b` |
 | Focus SQL Console / Data Grid / Explorer | `Mod+1` / `Mod+2` / `Mod+3` |
 
+### Development builds
+
+Use Command on macOS and Control on Windows or Linux for `Mod`. All five bindings are configurable in Settings.
+
+| Action | Default binding |
+| --- | --- |
+| Combine SQL and results on the current tab | `Mod+4` |
+| Browse S3 folders | `Mod+5` |
+| Open Projects | `Mod+6` |
+| Search drivers, extensions and themes | `Mod+7` |
+| Return a table tab to Table view | `Mod+8` |
+
 ## SQL Console & Data Grid
 
 | Action | Default Binding |

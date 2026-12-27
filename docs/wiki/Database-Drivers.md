@@ -29,3 +29,19 @@ For a connection with prefix `reports/`, open **objects** and page through the r
 | `GET "reports/2026/sales & tax.csv"` | A UTF-8 preview of up to 64 KiB using the full key |
 
 Use a JSON string to preserve leading or trailing spaces. The driver issues read requests only and refuses redirects. Connecting makes a small list request. Listings use continuation tokens and fetch up to 1,000 keys per page. Requests, retrieval, transfer and optional audit logging can incur charges. To audit object reads in AWS, configure [CloudTrail data events](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html) for the relevant bucket. Treat keys and query history as potentially sensitive.
+
+### Files panel in development builds
+
+The published 0.6.3 desktop uses the objects table. Folder navigation requires a desktop built with the matching S3 worker from the development checkout. The standalone [driver source](https://github.com/koshdb/driver-s3) describes the folder and range commands. A source listing alone does not install a worker.
+
+Connect to a bucket or press **Mod+5**. Select a folder or file with the arrow keys, then press **Enter** or double-click. Use the breadcrumbs or **Backspace** to go up. **Page Down** and **Page Up** move through up to 200 entries at a time. The panel keeps the last 64 page tokens. **F5** starts again at the first page. **Mod+C** copies a selected key. The grid button opens the flat objects table.
+
+Opening a folder fetches names and metadata. Opening an object requests bytes on the existing session.
+
+| Preview | Behavior |
+| --- | --- |
+| Text | Select and search the first 256 KiB of UTF-8 text. |
+| Image | PNG, JPEG, GIF, WebP, BMP, ICO and TIFF. The preview shows one frame. Images must fit within 12 MiB, 12 megapixels, 8,192 pixels per side and the decoder's allocation limit. |
+| Audio and video | The system browser supplies playback controls and codecs. Kosh serves a single object over a temporary loopback URL. Playback and seeking can request additional ranges. |
+
+For media, keep the URL private. Anyone on this device who obtains the URL can request that object while the player is active. The URL contains no storage credentials. **Esc** or **Back to folder** closes the preview and stops serving media. Disconnecting also stops it. An unused player expires after ten minutes. If the object changes during a read, refresh the folder before reopening it.

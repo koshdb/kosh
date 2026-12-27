@@ -1,7 +1,8 @@
 mod marketplace;
 mod sessions;
 
-pub(super) use marketplace::MarketFilter;
+pub(super) use marketplace::CatalogState;
+use marketplace::{MarketFilter, engine_family};
 
 use super::schema_view::{Diagram, Relationship};
 use super::*;
@@ -65,19 +66,12 @@ impl Sheet {
 }
 
 impl KoshWorkspace {
-    pub(super) fn package_summaries(&self,page:Page,filter:MarketFilter)->Vec<(String,String,IconName)> {
-        self.market_rows(page,filter).into_iter().map(|r|(r.title,r.detail,r.icon)).collect()
-    }
-
-    pub(super) fn highlight_package(&mut self,page:Page,filter:MarketFilter,name:&str,window:&mut Window,cx:&mut Context<Self>){
-        self.open_marketplace(page,filter,window,cx);
-        if let Some(sheet)=&mut self.sheet && let Some(i)=sheet.rows.iter().position(|row|row.title==name) {
-            sheet.selected=i;
-        }
-    }
-
     pub(super) fn open_sheet(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_marketplace(page, MarketFilter::All, window, cx);
+        if page.is_market() {
+            self.open_catalog(page, MarketFilter::All, None, window, cx);
+        } else {
+            self.open_marketplace(page, MarketFilter::All, window, cx);
+        }
     }
 
     pub(super) fn open_marketplace(
@@ -318,6 +312,17 @@ impl KoshWorkspace {
             self.sheet = None;
         }
         self.close_all_modals(window, cx);
+        self.apply_choice(page, row_title, action, window, cx);
+    }
+
+    fn apply_choice(
+        &mut self,
+        page: Page,
+        row_title: String,
+        action: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Choice::Open(_) => unreachable!(),
             Choice::Edit(id) => self.open_edit_connection_modal(id, window, cx),
@@ -328,9 +333,7 @@ impl KoshWorkspace {
                 Ok(()) => {
                     self.sync_completion_context();
                     self.status_notice = format!("{} installed", row_title);
-                    if page == Page::Themes {
-                        self.choose_installed_theme(pack.id, window, cx);
-                    }
+                    self.reveal_installed_pack(page, pack.id, window, cx);
                 }
                 Err(error) => self.status_notice = format!("{row_title} · {error:#}"),
             },
@@ -360,6 +363,10 @@ impl KoshWorkspace {
                 if let Page::Install(id, run) = page {
                     self.connect_with_consent(id, run, true, window, cx);
                 } else if let Some(pkg) = package(&engine) {
+                    let family = engine_family(&engine).to_owned();
+                    if !self.catalog.busy.insert(family.clone()) {
+                        return;
+                    }
                     let root = self.extensions.config_dir().to_owned();
                     let manager = self.manager.clone();
                     let name = engine.display_name().to_owned();
@@ -377,6 +384,7 @@ impl KoshWorkspace {
                         })
                         .await;
                         let _ = this.update_in(cx, |this, window, cx| {
+                            this.catalog.busy.remove(&family);
                             let (level, msg) = match result {
                                 Ok(_) if verify => {
                                     if !this.has_modal_open() {
@@ -387,7 +395,10 @@ impl KoshWorkspace {
                                     }
                                     (ToastLevel::Success, format!("{name} verified"))
                                 }
-                                Ok(_) => (ToastLevel::Success, format!("{name} installed")),
+                                Ok(_) => {
+                                    this.driver_ready(&selected, window, cx);
+                                    (ToastLevel::Success, format!("{name} installed"))
+                                }
                                 Err(e) => {
                                     if verify
                                         && !this.has_modal_open()

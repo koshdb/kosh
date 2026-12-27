@@ -234,6 +234,36 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+3",
     },
     ShortcutDescriptor {
+        id: "open_worksheet",
+        label: "SQL and grid together",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+4",
+    },
+    ShortcutDescriptor {
+        id: "open_files",
+        label: "S3 files and folders",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+5",
+    },
+    ShortcutDescriptor {
+        id: "open_projects",
+        label: "Switch projects",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+6",
+    },
+    ShortcutDescriptor {
+        id: "focus_packages",
+        label: "Find extensions, drivers and themes",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+7",
+    },
+    ShortcutDescriptor {
+        id: "open_table_view",
+        label: "Show table view",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+8",
+    },
+    ShortcutDescriptor {
         id: "focus_next_panel",
         label: "Focus Next Dock Panel",
         category: ShortcutCategory::Navigation,
