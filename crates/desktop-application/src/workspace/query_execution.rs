@@ -693,6 +693,16 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A focused, visible grid can refresh its own table even when the
+        // catalog occupies the SQL panel. Never execute a hidden editor.
+        if self.browsing() && self.catalog_visible()
+            && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
+            && self.tabs.get(self.active_tab_idx).and_then(|t| t.grid.as_ref())
+                .is_some_and(|g| g.read(cx).focus_handle(cx).is_focused(window))
+        {
+            self.refresh_table_view(window, cx);
+            return;
+        }
         if !self.query_target_available(window, cx) {
             return;
         }

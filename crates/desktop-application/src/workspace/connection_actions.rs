@@ -169,7 +169,8 @@ impl KoshWorkspace {
                                     }
                                 }
                             }
-                        } else if profile.engine == EngineKind::S3 && this.active_connection_id == Some(profile_id) {
+                        } else if profile.engine == EngineKind::S3 && this.active_connection_id == Some(profile_id)
+                            && !this.has_modal_open() {
                             this.open_files(profile_id,window,cx);
                         }
                     }

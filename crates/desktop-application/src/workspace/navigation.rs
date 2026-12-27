@@ -532,6 +532,12 @@ impl KoshWorkspace {
                 if index != self.active_tab_idx {
                     self.activate_console_tab(index, false, window, cx);
                 }
+                let section = if self.browsing() || self.worksheet() {
+                    WorkspaceSection::DataGrid
+                } else {
+                    WorkspaceSection::QueryEditor
+                };
+                self.reveal_section(section, window, cx);
             } else {
                 self.status_notice =
                     "No open tabs in this project. Choose a connection in Explorer.".into();

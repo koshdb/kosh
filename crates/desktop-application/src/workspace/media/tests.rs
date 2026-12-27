@@ -1,5 +1,16 @@
 use super::*;
 
+#[tokio::test]
+async fn player_reports_completion_when_the_reader_stops() -> Result<()> {
+    let (tx, rx) = mpsc::channel(1);
+    let mut player = listen("audio/ogg", 12, tx).await?;
+    let finished = player.completion().unwrap();
+    drop(rx);
+    timeout(Duration::from_secs(2), finished).await??;
+    assert!(!player.is_active());
+    Ok(())
+}
+
 #[test]
 fn playable_media_is_an_allowlist() {
     assert_eq!(mime("photos/clip.MP4"), Some("video/mp4"));

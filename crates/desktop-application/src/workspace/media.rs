@@ -41,12 +41,17 @@ pub(super) fn mime(key: &str) -> Option<&'static str> {
 
 pub(super) struct Player {
     url: String,
-    server: JoinHandle<()>,
+    server: tokio::task::AbortHandle,
+    finished: Option<JoinHandle<()>>,
 }
 
 impl Player {
     pub(super) fn url(&self) -> &str {
         &self.url
+    }
+
+    pub(super) fn completion(&mut self) -> Option<JoinHandle<()>> {
+        self.finished.take()
     }
 
     pub(super) fn is_active(&self) -> bool {
@@ -156,7 +161,11 @@ async fn listen(kind: &'static str, size: u64, reads: mpsc::Sender<Read>) -> Res
             }
         }
     });
-    Ok(Player { url, server })
+    Ok(Player {
+        url,
+        server: server.abort_handle(),
+        finished: Some(server),
+    })
 }
 
 struct Request<'a> {

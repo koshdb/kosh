@@ -211,6 +211,11 @@ impl KoshWorkspace {
     ) {
         // Background installs must not interrupt a different document or modal.
         if self.catalog_visible()
+            && self.focus_handle.is_focused(window)
+            && self
+                .dock_area
+                .read(cx)
+                .is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
             && self.catalog.filter == MarketFilter::Available
             && self
                 .catalog
@@ -280,7 +285,7 @@ impl KoshWorkspace {
 
     fn minimize_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hide_catalog();
-        let section = if self.browsing() {
+        let section = if self.browsing() || self.worksheet() {
             WorkspaceSection::DataGrid
         } else {
             WorkspaceSection::QueryEditor

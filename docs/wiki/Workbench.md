@@ -93,6 +93,8 @@ Source builds without an index can still use the included MySQL driver. Use `car
 
 ## Keyboard and mouse
 
+The default shortcuts Mod+4 through Mod+8 now open workbench views. To restore numbered tab selection, clear or reassign those bindings in Settings. Mod means Command on macOS and Control on Linux and Windows.
+
 In **Settings → Fonts**, filter by family, then choose **Preview** to see a SQL sample without changing preferences. Apply a family to the interface or choose a monospaced family for the editor. Only selected and previewed fonts are registered for the session.
 
 Use **Mod+1** to focus the SQL editor, then **Ctrl+Tab** or **Ctrl+Shift+Tab** to change tabs. The editor in the new tab keeps keyboard focus. By default the text cursor stays visible without a timer. To enable blinking, open **Focus, Cursor & Explorer** in settings and turn on **Blink text cursor**.

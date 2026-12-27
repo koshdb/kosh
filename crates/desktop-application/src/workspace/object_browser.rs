@@ -542,7 +542,21 @@ impl KoshWorkspace {
                         b.preview = Some(Preview::Text(doc, truncated));
                     }
                     Ok(Opened::Image(img, w, h)) => b.preview = Some(Preview::Image(img, w, h)),
-                    Ok(Opened::Player(player)) => {
+                    Ok(Opened::Player(mut player)) => {
+                        if let Some(finished) = player.completion() {
+                            cx.spawn_in(window, async move |this, cx| {
+                                let _ = finished.await;
+                                let _ =
+                                    this.update_in(cx, |this, _, cx| {
+                                        if this.files.as_ref().is_some_and(|b| {
+                                            req.ptr_eq(&Arc::downgrade(&b.request))
+                                        }) {
+                                            this.refresh_files(cx);
+                                        }
+                                    });
+                            })
+                            .detach();
+                        }
                         cx.open_url(player.url());
                         b.preview = Some(Preview::Player(player));
                     }
