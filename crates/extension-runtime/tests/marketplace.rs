@@ -272,6 +272,27 @@ items=[{{label='Open table', action='table'}}, {{label='Query', action='workshee
 }
 
 #[test]
+fn concurrent_builtin_writers_preserve_mcp_disable() -> Result<()> {
+    use extension_runtime::{DB_CLIENT, MCP};
+    let dir = tempdir()?;
+    let first = open(dir.path())?;
+    let second = open(dir.path())?;
+    let lock = fs::File::create(first.config_dir().join("disabled-features.lock"))?;
+    lock.try_lock()?;
+    let error = second.set_extension_enabled(DB_CLIENT, false).unwrap_err();
+    assert!(error.to_string().contains("lock extension settings"));
+    assert!(second.active(DB_CLIENT));
+    drop(lock);
+    first.set_extension_enabled(MCP, false)?;
+    assert!(second.active(MCP));
+    second.set_extension_enabled(DB_CLIENT, false)?;
+    let reopened = open(dir.path())?;
+    assert!(!second.active(MCP));
+    assert!(!reopened.active(MCP) && !reopened.active(DB_CLIENT));
+    Ok(())
+}
+
+#[test]
 fn failed_builtin_toggle_preserves_persisted_and_active_state() -> Result<()> {
     use extension_runtime::{DB_CLIENT, MCP};
     let dir = tempdir()?;

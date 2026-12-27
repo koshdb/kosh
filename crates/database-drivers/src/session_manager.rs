@@ -406,11 +406,7 @@ impl ConnectionManager {
             result = async {
                 let permit = self.server_limits.reserve(profile).await?;
                 self.check_current(profile.id, slot)?;
-                let inner = self.open_session(profile).await.inspect_err(|err| {
-                    if let Some(limit) = err.downcast_ref::<LoginLimit>() {
-                        self.server_limits.refused(profile, *limit);
-                    }
-                })?;
+                let inner = self.open_session(profile).await?;
                 Ok(ManagedSession::new(inner, permit, slot.cancelled.clone()))
             } => result,
         };
@@ -522,7 +518,13 @@ impl ConnectionManager {
                     let engine = crate::external_driver_process::package_engine(profile);
                     let manifest = self.packaged_drivers.read().get(engine).cloned()
                         .with_context(|| format!("Install the {} driver to connect", engine.display_name()))?;
-                    let mut session = self.packaged_pool.connect(profile, &manifest).await?;
+                    // Only a packaged worker can exit and lose its login gate.
+                    // Native drivers retain the original expiry in this process.
+                    let mut session = self.packaged_pool.connect(profile, &manifest).await.inspect_err(|err| {
+                        if let Some(limit) = err.downcast_ref::<LoginLimit>() {
+                            self.server_limits.refused(profile, *limit);
+                        }
+                    })?;
                     session.login_tracker = self.server_limits.tracker(profile);
                     Arc::new(session)
                 }

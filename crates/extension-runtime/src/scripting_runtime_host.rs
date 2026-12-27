@@ -482,6 +482,19 @@ impl ExtensionHost {
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let _guard = self.changes.lock();
         if crate::shell::BUILTINS.contains(&ext_id) {
+            // The state file is atomically replaced. Lock a stable sibling
+            // across read, validation and publish so two desktops cannot
+            // overwrite each other's changes to the MCP launch policy.
+            let policy_lock = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.config_dir.join("disabled-features.lock"))
+                .context("Could not open the extension settings lock")?;
+            policy_lock.try_lock().context(
+                "Could not lock extension settings. Retry after the other window finishes saving.",
+            )?;
             let path = self.config_dir.join(crate::shell::STATE_FILE);
             let mut disabled = crate::shell::disabled(&self.config_dir)?;
             if enabled { disabled.remove(ext_id); } else { disabled.insert(ext_id.into()); }
