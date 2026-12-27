@@ -320,11 +320,17 @@ fn external_engine_uses_its_own_active_host() -> Result<()> {
     host.install_extension_from_folder(source.path())?;
     let reopened = open(root.path())?;
     assert!(!reopened.active(extension_runtime::DB_CLIENT));
-    assert_eq!(reopened.active_driver_host("runtime"), Some(client.clone()));
+    assert_eq!(
+        reopened.driver_packages("runtime"),
+        Some(("Mixed.Engine".into(), client.clone()))
+    );
     reopened.set_extension_enabled(&client, false)?;
-    assert!(reopened.active_driver_host("runtime").is_none());
+    assert!(reopened.driver_packages("runtime").is_none());
     assert!(reopened.external_drivers().is_empty());
     reopened.set_extension_enabled(&client, true)?;
-    assert_eq!(reopened.active_driver_host("runtime"), Some(client));
+    assert_eq!(
+        reopened.driver_packages("runtime"),
+        Some(("Mixed.Engine".into(), client))
+    );
     Ok(())
 }

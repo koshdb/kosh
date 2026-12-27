@@ -416,12 +416,12 @@ impl ExtensionHost {
 
     /// Resolve the runtime driver ID, which may differ from the package ID.
     /// Activation already checked both sides of the host declaration.
-    pub fn active_driver_host(&self, driver_id: &str) -> Option<String> {
+    pub fn driver_packages(&self, driver_id: &str) -> Option<(String, String)> {
         let loaded = self.loaded.lock();
         let ext = loaded.iter().find(|e| e.status == "Active"
             && e.manifest.driver.as_ref().is_some_and(|d| d.id == driver_id))?;
-        Some(ext.manifest.contributes.requires_extension.clone()
-            .unwrap_or_else(|| crate::shell::DB_CLIENT.to_owned()))
+        let host = ext.manifest.contributes.requires_extension.as_deref().unwrap_or(crate::shell::DB_CLIENT);
+        Some((ext.manifest.id.clone(), host.into()))
     }
 
     pub fn active(&self, id: &str) -> bool {

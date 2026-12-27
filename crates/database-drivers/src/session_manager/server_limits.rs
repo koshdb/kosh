@@ -139,7 +139,12 @@ fn endpoints(profile: &ConnectionProfile) -> HashSet<Endpoint> {
             .filter_map(|(k, v)| (k == "socket").then_some(v))
             .last()
     {
-        return HashSet::from([(format!("socket:{socket}"), 0)]);
+        // Fold repeated separators and "." without following symlinks or
+        // touching a network filesystem while the session list is drawn.
+        let path = std::path::Path::new(socket.as_ref());
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let normalized = absolute.components().collect::<std::path::PathBuf>();
+        return HashSet::from([(format!("socket:{}", normalized.display()), 0)]);
     }
     let postgres = profile.engine == EngineKind::PostgreSql;
     if postgres && !uri.starts_with("postgres://") && !uri.starts_with("postgresql://") {
@@ -354,7 +359,7 @@ mod tests {
         let mut first = ConnectionProfile::new("first", EngineKind::MySql);
         first.uri = Some("mysql://localhost/db?socket=%2Ftmp%2Fa".into());
         let mut alias = ConnectionProfile::new("alias", EngineKind::MariaDb);
-        alias.uri = Some("mysql://remote:3307/other?socket=/tmp/a".into());
+        alias.uri = Some("mysql://remote:3307/other?socket=/tmp//./a".into());
         let mut second = ConnectionProfile::new("second", EngineKind::MySql);
         second.uri = Some("mysql://localhost/db?socket=/tmp/b".into());
         let permit = limits.reserve(&first).await.unwrap();

@@ -670,12 +670,6 @@ impl KoshWorkspace {
 
     // A global shortcut on a package or file must never run the last SQL document.
     fn query_target_available(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        let profile = self.tabs.get(self.active_tab_idx).and_then(|tab| tab.connection_id).or(self.active_connection_id);
-        if !self.driver_available(profile) {
-            self.status_notice = "Enable the selected driver and its host in Extensions to work with SQL.".into();
-            cx.notify();
-            return false;
-        }
         let active = self.dock_area.read(cx).active_panel_name(window, cx);
         let files = active.as_deref() == Some(WorkspaceSection::Files.panel_id_name());
         let worksheet_focused = self.worksheet() && self.tabs.get(self.active_tab_idx)
@@ -1347,6 +1341,11 @@ impl KoshWorkspace {
         };
         let tab_id = tab.id;
         let conn_id = tab.connection_id.or(self.active_connection_id);
+        if !self.driver_available(conn_id) {
+            self.status_notice = "Enable the selected driver and its host before running Explain.".into();
+            cx.notify();
+            return;
+        }
         let Some(session) = conn_id.and_then(|id| self.manager.get_session(id)) else {
             self.status_notice = "Connect to a database first before running Explain.".to_string();
             cx.notify();

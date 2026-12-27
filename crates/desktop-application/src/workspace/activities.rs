@@ -123,10 +123,13 @@ impl KoshWorkspace {
                 (self.manager.is_connected(p.id)
                     || self.connecting_ids.contains_key(&p.id)
                     || self.closing_ids.contains(&p.id))
-                    && self.extensions.active_driver_host(driver).as_deref() == Some(id)
+                    && self
+                        .extensions
+                        .driver_packages(driver)
+                        .is_some_and(|(package, host)| id == package || id == host)
             })
         {
-            self.status_notice = "Disconnect the extension’s sessions before disabling it.".into();
+            self.status_notice = "Disconnect sessions using this package first.".into();
             cx.notify();
             return false;
         }
@@ -151,9 +154,7 @@ impl KoshWorkspace {
             .find(|p| Some(p.id) == id)
             .map(|p| &p.engine)
         {
-            Some(EngineKind::External(driver)) => {
-                self.extensions.active_driver_host(driver).is_some()
-            }
+            Some(EngineKind::External(driver)) => self.extensions.driver_packages(driver).is_some(),
             _ => self.extensions.active(DB_CLIENT),
         }
     }

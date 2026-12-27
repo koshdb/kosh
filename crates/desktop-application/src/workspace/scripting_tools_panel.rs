@@ -486,6 +486,7 @@ impl KoshWorkspace {
                                                     .label("Remove")
                                                     .disabled(ext.is_builtin)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if !this.may_toggle(&id_rm, false, cx) { return; }
                                                         if let Err(error) = this.extensions.remove_extension(&id_rm) {
                                                             this.status_notice = format!("Could not remove extension. {error:#}");
                                                             cx.notify();
