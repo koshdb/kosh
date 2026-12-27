@@ -56,7 +56,7 @@ jobs:
             --compose-url-policy=full --mirror-screenshots-url=https://dl.flathub.org/media \
             --repo=flatpak-repo flatpak-build packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
           media=flatpak-build/files/share/app-info/media
-          test -n "$(find "$media" -type f -print -quit)"
+          python3 scripts/check_flatpak_media.py flatpak-build/files
           ostree commit --repo=flatpak-repo --canonical-permissions \
             --branch="screenshots/$(flatpak --default-arch)" "$media"
           rm -f packaging/linux/flatpak/cd.cc.kosh.Kosh.local.yml
