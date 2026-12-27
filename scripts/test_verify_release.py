@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import shutil
 import tempfile
@@ -61,6 +63,19 @@ class SessionBudget(unittest.TestCase):
         for peak in (150_000_000, 150_000_001):
             with self.assertRaisesRegex(SystemExit, "150 MB"):
                 verify_session(result.format(peak), True)
+
+    def test_dedicated_workers_warn_at_target_and_stop_at_publication_threshold(self):
+        result = "KOSH_SESSION offline=50000000 combined={} samples=600"
+        for peak in (150_000_000, 499_999_999):
+            with redirect_stdout(StringIO()) as log:
+                verify_session(result.format(peak), True, "dedicated")
+            self.assertIn("::warning::", log.getvalue())
+        for peak in (500_000_000, 500_000_001):
+            with self.assertRaisesRegex(SystemExit, "500 MB"):
+                verify_session(result.format(peak), True, "dedicated")
+        with redirect_stdout(StringIO()) as log:
+            verify_session(result.format(500_000_000), False, "dedicated")
+        self.assertIn("::warning::", log.getvalue())
 
     def test_incomplete_or_inconsistent_session_fails_even_in_rehearsal(self):
         result = "KOSH_SESSION offline=50000000 combined=60000000 samples=600"

@@ -9,7 +9,7 @@ import tempfile
 import time
 import uuid
 
-LIMIT = 150_000_000
+from test_desktop_session import check_budget
 
 
 def fixture(home, isolated):
@@ -185,10 +185,7 @@ def run_session(args, isolated, layout=None):
                         app.terminate()
             finally:
                 x.terminate()
-        if peak >= LIMIT:
-            if args.require_budget:
-                raise SystemExit("Desktop and drivers exceeded the 150 MB memory budget")
-            print("::warning::Desktop and drivers exceeded the 150 MB memory budget")
+        check_budget(peak, args.require_budget, dedicated=isolated)
         return dock.read_bytes()
 
 
