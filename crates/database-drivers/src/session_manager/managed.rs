@@ -8,6 +8,8 @@ struct Lease {
     driver: Arc<dyn DatabaseSession>,
     // Drop the driver before telling a waiting login it can use the slot.
     _permit: Option<Permit>,
+    // Release after the driver finishes closing, even on worker termination.
+    _package_locks: Vec<std::fs::File>,
 }
 
 type DriverSlot = RwLock<Option<Lease>>;
@@ -80,11 +82,13 @@ impl ManagedSession {
         driver: Arc<dyn DatabaseSession>,
         permit: Option<Permit>,
         cancelled: CancellationToken,
+        package_locks: Vec<std::fs::File>,
     ) -> Self {
         let engine = driver.engine().clone();
         let owner = Arc::new(RwLock::new(Some(Lease {
             driver,
             _permit: permit,
+            _package_locks: package_locks,
         })));
         let handle = Arc::new(Handle {
             engine,

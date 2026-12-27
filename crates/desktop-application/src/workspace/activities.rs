@@ -133,10 +133,6 @@ impl KoshWorkspace {
             cx.notify();
             return false;
         }
-        if id == DB_CLIENT && !enabled {
-            // A worker may have terminated without an explicit disconnect.
-            self.database_client_users.retain(|id, _| self.manager.is_connected(*id));
-        }
         if id == DB_CLIENT
             && !enabled
             && (self.manager.active_connection_count() > 0

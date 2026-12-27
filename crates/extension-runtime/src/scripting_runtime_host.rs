@@ -502,6 +502,42 @@ impl ExtensionHost {
         Ok(file)
     }
 
+    fn package_lock(&self, id: &str) -> Result<fs::File> {
+        let slug = extension_slug(id)?;
+        self.feature_lock(&format!("package-{slug}.lock"))
+    }
+
+    fn exclusive_package_lock(&self, id: &str) -> Result<fs::File> {
+        let file = self.package_lock(id)?;
+        file.try_lock().context("Disconnect sessions using this package in all windows first.")?;
+        Ok(file)
+    }
+
+    /// A driver and its host may be managed from another desktop. Check each
+    /// manifest after locking to reject a stale enabled state or changed host.
+    pub fn acquire_driver_packages(&self, driver: &str) -> Result<Vec<fs::File>> {
+        let (package, host) = self.driver_packages(driver).context("Driver is not enabled")?;
+        let mut files = Vec::with_capacity(2);
+        for id in [&package, &host] {
+            if id == crate::shell::DB_CLIENT {
+                files.push(self.acquire_database_client()?);
+                continue;
+            }
+            let file = self.package_lock(id)?;
+            file.try_lock_shared().context("Driver settings are changing. Try again.")?;
+            let current = read_manifest(&self.extension_dir(id)?)?;
+            let loaded = self.loaded.lock();
+            let expected = loaded.iter().find(|e| e.manifest.id == *id && e.status == "Active")
+                .context("Reload extensions before connecting")?;
+            anyhow::ensure!(
+                current.enabled && serde_json::to_value(&current)? == serde_json::to_value(&expected.manifest)?,
+                "Driver settings changed. Reload extensions before connecting."
+            );
+            files.push(file);
+        }
+        Ok(files)
+    }
+
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let _guard = self.changes.lock();
         if crate::shell::BUILTINS.contains(&ext_id) {
@@ -534,6 +570,7 @@ impl ExtensionHost {
             }
             return Ok(());
         }
+        let _exclusive = self.exclusive_package_lock(ext_id)?;
         let dir = self.extension_dir(ext_id)?;
         let path = dir.join("extension.toml");
         let original = read_asset(&dir, "extension.toml")?;
@@ -826,6 +863,7 @@ impl ExtensionHost {
 
     pub fn remove_extension(&self, ext_id: &str) -> Result<()> {
         let _guard = self.changes.lock();
+        let _exclusive = self.exclusive_package_lock(ext_id)?;
         let dir = self.extension_dir(ext_id)?;
         let stage = tempfile::tempdir_in(&self.extensions_dir)?;
         let backup = stage.path().join("removed");

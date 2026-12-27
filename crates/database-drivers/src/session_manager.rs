@@ -391,14 +391,19 @@ impl ConnectionManager {
     /// Reuse a profile until explicit disconnect. Profile edits must disconnect first.
     pub async fn connect(&self, profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
         let slot = self.reserve(profile.id);
-        let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot)).await?;
+        let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot, Vec::new())).await?;
         self.check_current(profile.id, &slot)?;
         Ok(session.handle.clone())
     }
 
     // Invalidate the reservation before releasing waiters on a failed login.
     // A burst of queued tab opens must not keep retrying the same credentials.
-    async fn open_reserved(&self, profile: &ConnectionProfile, slot: &SessionSlot) -> Result<ManagedSession> {
+    async fn open_reserved(
+        &self,
+        profile: &ConnectionProfile,
+        slot: &SessionSlot,
+        locks: Vec<std::fs::File>,
+    ) -> Result<ManagedSession> {
         self.check_current(profile.id, slot)?;
         let result = tokio::select! {
             biased;
@@ -407,7 +412,7 @@ impl ConnectionManager {
                 let permit = self.server_limits.reserve(profile).await?;
                 self.check_current(profile.id, slot)?;
                 let inner = self.open_session(profile).await?;
-                Ok(ManagedSession::new(inner, permit, slot.cancelled.clone()))
+                Ok(ManagedSession::new(inner, permit, slot.cancelled.clone(), locks))
             } => result,
         };
         if result.is_err() {
@@ -437,22 +442,34 @@ impl ConnectionManager {
         profile: ConnectionProfile,
         cached: Option<Arc<CatalogSnapshot>>,
     ) -> impl std::future::Future<Output = Result<Arc<CatalogSnapshot>>> + Send + 'static {
+        self.load_catalog_with_locks(profile, cached, Vec::new())
+    }
+
+    /// Attach the package locks to a newly opened session before publishing it.
+    /// Reused sessions retain their own locks. Dropping a queued request or
+    /// failing driver installation releases the temporary handles.
+    pub fn load_catalog_with_locks(
+        self: &Arc<Self>,
+        profile: ConnectionProfile,
+        cached: Option<Arc<CatalogSnapshot>>,
+        locks: Vec<std::fs::File>,
+    ) -> impl std::future::Future<Output = Result<Arc<CatalogSnapshot>>> + Send + 'static {
         let slot = self.reserve(profile.id);
         let manager = self.clone();
         let request = cached.is_none().then(|| slot.catalog_request());
         async move {
-            if let Some(request) = request {
+            let catalog = if let Some(request) = request {
                 let result = request.get_or_init(|| async {
-                    manager.refresh_catalog(&profile, &slot).await.map_err(|err| format!("{err:#}"))
+                    manager.refresh_catalog(&profile, &slot, locks).await.map_err(|err| format!("{err:#}"))
                 }).await;
                 let catalog = result.as_ref().map_err(|message| anyhow::anyhow!("{message}"))?;
-                manager.check_current(profile.id, &slot)?;
-                Ok(catalog.clone())
+                catalog.clone()
             } else {
-                slot.session.get_or_try_init(|| manager.open_reserved(&profile, &slot)).await?;
-                manager.check_current(profile.id, &slot)?;
-                Ok(cached.expect("a cached catalog skips refresh"))
-            }
+                slot.session.get_or_try_init(|| manager.open_reserved(&profile, &slot, locks)).await?;
+                cached.expect("a cached catalog skips refresh")
+            };
+            manager.check_current(profile.id, &slot)?;
+            Ok(catalog)
         }
     }
 
@@ -460,11 +477,12 @@ impl ConnectionManager {
         &self,
         profile: &ConnectionProfile,
         slot: &SessionSlot,
+        locks: Vec<std::fs::File>,
     ) -> Result<Arc<CatalogSnapshot>> {
         self.check_current(profile.id, slot)?;
         let mut initial = None;
         let session = slot.session.get_or_try_init(|| async {
-            let session = self.open_reserved(profile, slot).await?;
+            let session = self.open_reserved(profile, slot, locks).await?;
             self.check_current(profile.id, slot)?;
             let catalog = tokio::select! {
                 biased;
@@ -845,7 +863,7 @@ mod tests {
         assert!(!manager.sessions.read().contains_key(&p.id));
         let next = manager.reserve(p.id);
         assert!(pending.await.is_err());
-        assert!(manager.open_reserved(&p, &previous).await.is_err());
+        assert!(manager.open_reserved(&p, &previous, Vec::new()).await.is_err());
         assert!(manager.check_current(p.id, &next).is_ok());
         manager.disconnect(p.id).await
     }

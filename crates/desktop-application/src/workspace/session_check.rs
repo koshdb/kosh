@@ -226,7 +226,6 @@ pub fn measure_session() {
             }).unwrap();
             cx.background_executor().timer(Duration::from_millis(250)).await;
             this.update_in(cx, |ws, window, cx| {
-                assert_eq!(ws.database_client_users.len(), 3);
                 let config = ws.extensions.config_dir().to_owned();
                 let other = ExtensionHost::with_dirs(config.clone(), config.join("extensions")).unwrap();
                 assert!(other.set_extension_enabled(extension_runtime::DB_CLIENT, false).is_err());
@@ -411,7 +410,6 @@ pub fn measure_session() {
                 assert!(ws.status_notice.ends_with("disconnected"));
                 assert_eq!(ws.tabs.len(), 12);
                 assert_eq!(ws.manager.active_connection_count(), 2);
-                assert_eq!(ws.database_client_users.len(), 2);
                 assert_eq!(ws.manager.driver_pids().len(), if isolated { 2 } else { 0 });
                 ws.manager.get_session(ws.profiles[0].id).unwrap()
             }).unwrap();
@@ -433,7 +431,6 @@ pub fn measure_session() {
                 assert!(Instant::now() < deadline, "Last sessions did not close");
             }
             this.update_in(cx, |ws, _, cx| {
-                assert!(ws.database_client_users.is_empty());
                 let config = ws.extensions.config_dir().to_owned();
                 let other = ExtensionHost::with_dirs(config.clone(), config.join("extensions")).unwrap();
                 other.set_extension_enabled(extension_runtime::DB_CLIENT, false).unwrap();

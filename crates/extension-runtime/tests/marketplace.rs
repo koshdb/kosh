@@ -370,7 +370,14 @@ fn external_engine_uses_its_own_active_host() -> Result<()> {
         reopened.driver_packages("runtime"),
         Some(("Mixed.Engine".into(), client.clone()))
     );
+    let locks = host.acquire_driver_packages("runtime")?;
+    for id in ["Mixed.Engine", &client] {
+        assert!(reopened.set_extension_enabled(id, false).is_err());
+        assert!(reopened.remove_extension(id).is_err());
+    }
+    drop(locks);
     reopened.set_extension_enabled(&client, false)?;
+    assert!(host.acquire_driver_packages("runtime").is_err());
     assert!(reopened.driver_packages("runtime").is_none());
     assert!(reopened.external_drivers().is_empty());
     reopened.set_extension_enabled(&client, true)?;
