@@ -131,9 +131,9 @@
       "id": "koshdb/s3",
       "kind": "driver",
       "name": "Amazon S3",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "repository": "https://github.com/koshdb/driver-s3",
-      "revision": "4287d5a67e3ffacda2a0752d38cffc4771b1fed5",
+      "revision": "51104febb8ef63a70e6b7da1f125b3f69dd4538e",
       "ownerId": 366121442,
       "permissions": [
         "native-code",
