@@ -391,7 +391,8 @@ impl KoshWorkspace {
                     }
                     match std::env::current_exe() {
                         Ok(file) => {
-                            let config = serde_json::json!({"mcpServers":{"kosh":{"command":file.to_string_lossy(),"args":["--stdio"]}}});
+                            let config =
+                                mcp_config(&file, std::env::var("FLATPAK_ID").ok().as_deref());
                             cx.write_to_clipboard(ClipboardItem::new_string(config.to_string()));
                             self.status_notice =
                                 "Copied the local MCP server configuration.".into();
@@ -402,5 +403,36 @@ impl KoshWorkspace {
             },
         }
         cx.notify();
+    }
+}
+
+fn mcp_config(executable: &std::path::Path, flatpak_id: Option<&str>) -> serde_json::Value {
+    let launch = if flatpak_id == Some("cd.cc.kosh.Kosh") {
+        serde_json::json!({"command":"flatpak","args":["run","cd.cc.kosh.Kosh","--stdio"]})
+    } else {
+        serde_json::json!({"command":executable.to_string_lossy(),"args":["--stdio"]})
+    };
+    serde_json::json!({"mcpServers":{"kosh":launch}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mcp_config;
+
+    #[test]
+    fn host_launch_uses_a_fixed_flatpak_id_or_the_native_path() {
+        let path = std::path::Path::new("/app/bin/kosh");
+        let packaged = mcp_config(path, Some("cd.cc.kosh.Kosh"));
+        assert_eq!(packaged["mcpServers"]["kosh"]["command"], "flatpak");
+        assert_eq!(
+            packaged["mcpServers"]["kosh"]["args"],
+            serde_json::json!(["run", "cd.cc.kosh.Kosh", "--stdio"])
+        );
+        for id in [None, Some("other.app")] {
+            assert_eq!(
+                mcp_config(path, id)["mcpServers"]["kosh"]["command"],
+                "/app/bin/kosh"
+            );
+        }
     }
 }

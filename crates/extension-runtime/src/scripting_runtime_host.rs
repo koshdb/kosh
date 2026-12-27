@@ -237,6 +237,10 @@ impl ExtensionHost {
     }
 
     fn reload(&self) -> Result<()> {
+        self.reload_using(None)
+    }
+
+    fn reload_using(&self, override_disabled: Option<std::collections::BTreeSet<String>>) -> Result<()> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(&self.extensions_dir)? {
             let entry = entry?;
@@ -261,9 +265,11 @@ impl ExtensionHost {
             st.ui_overrides = None;
         }
 
-        let disabled = crate::shell::disabled(&self.config_dir).unwrap_or_else(|err| {
-            self.state.lock().report_issue(&format!("Cannot read feature settings: {err}"));
-            crate::shell::BUILTINS.into_iter().map(String::from).collect()
+        let disabled = override_disabled.unwrap_or_else(|| {
+            crate::shell::disabled(&self.config_dir).unwrap_or_else(|err| {
+                self.state.lock().report_issue(&format!("Cannot read feature settings: {err}"));
+                crate::shell::BUILTINS.into_iter().map(String::from).collect()
+            })
         });
         let mut loaded_list = crate::shell::defaults(&disabled);
         let mut pending = Vec::new();
@@ -478,15 +484,13 @@ impl ExtensionHost {
         if crate::shell::BUILTINS.contains(&ext_id) {
             let path = self.config_dir.join(crate::shell::STATE_FILE);
             let mut disabled = crate::shell::disabled(&self.config_dir)?;
-            let before = serde_json::to_vec(&disabled)?;
             if enabled { disabled.remove(ext_id); } else { disabled.insert(ext_id.into()); }
-            write_file(&path, &serde_json::to_vec(&disabled)?)?;
-            // A directory read can fail before reload changes any in-memory state.
-            if let Err(err) = self.reload().and_then(|_| self.check_loaded(ext_id, enabled)) {
-                write_file(&path, &before).context("Could not restore feature settings")?;
-                if self.active(ext_id) == enabled {
-                    self.reload()?;
-                }
+            let bytes = serde_json::to_vec(&disabled)?;
+            // A separate stdio process reads this file as its authorization
+            // gate. Publish the new policy only after validating activation.
+            self.reload_using(Some(disabled))?;
+            if let Err(err) = self.check_loaded(ext_id, enabled).and_then(|_| write_file(&path, &bytes)) {
+                self.reload().context("Could not restore the previous extension state")?;
                 return Err(err);
             }
             return Ok(());

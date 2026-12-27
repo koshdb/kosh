@@ -268,7 +268,9 @@ pub async fn encode_reply<D: ExternalDriver>(driver: &D, envelope: RpcEnvelope) 
             capabilities: None,
             ok: false,
             result: None,
-            login_limit: if login { err.downcast_ref::<LoginLimit>().copied() } else { None },
+            // An operation can reconnect after idle release. Only a typed login
+            // error carries a hold, never a SQL error with similar wording.
+            login_limit: err.downcast_ref::<LoginLimit>().copied(),
             error: Some(format!("{err:#}")),
         },
     };
@@ -376,6 +378,9 @@ mod tests {
             Ok(CatalogSnapshot::default())
         }
         async fn execute_query(&self, query: &str, _max_rows: usize) -> Result<QueryResult> {
+            if query == "resume" {
+                return Err(LoginLimit::AccountFull.into());
+            }
             let mut grid = GridData::with_capacity(1, 1);
             grid.push_row(vec![Value::Text(query.into())]);
             Ok(QueryResult {
@@ -416,6 +421,18 @@ mod tests {
         assert!(!failed.ok);
         assert_eq!(failed.active_database.as_deref(), Some("inventory"));
         assert!(failed.capabilities.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resume_failure_preserves_the_typed_login_limit() -> Result<()> {
+        let frame = RpcEnvelope {
+            id: 18,
+            request: DriverRpcRequest::ExecuteQuery { query: "resume".into(), max_rows: 1 },
+        };
+        let reply: RpcResponse = serde_json::from_slice(&encode_reply(&TestDriver, frame).await?)?;
+        assert!(!reply.ok);
+        assert!(matches!(reply.login_limit, Some(LoginLimit::AccountFull)));
         Ok(())
     }
 

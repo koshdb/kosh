@@ -232,7 +232,7 @@ type Active = HashMap<Uuid, (Request, watch::Sender<()>)>;
 #[derive(Default)]
 pub(super) struct ServerLimits {
     active: Arc<Mutex<Active>>,
-    refusals: Mutex<Vec<Refusal>>,
+    refusals: Arc<Mutex<Vec<Refusal>>>,
 }
 
 struct Refusal {
@@ -265,22 +265,50 @@ impl Drop for Permit {
     }
 }
 
-impl ServerLimits {
-    // A failed login drops its worker and its admission permit. Keep only
-    // the server's refusal, independently of the profile and worker lifetime.
-    pub(super) fn refused(&self, profile: &ConnectionProfile, limit: LoginLimit) {
-        if !matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
+// The worker may exit immediately after a failed idle reconnect. Keep the
+// limit in the manager without copying the profile, credentials or URI.
+pub(crate) struct LoginTracker {
+    refusals: Arc<Mutex<Vec<Refusal>>>,
+    endpoints: HashSet<Endpoint>,
+    account: String,
+}
+
+impl LoginTracker {
+    pub(crate) fn record(&self, limit: LoginLimit) {
+        let mut holds = self.refusals.lock();
+        let now = Instant::now();
+        holds.retain(|r| r.until > now);
+        let account = (limit != LoginLimit::ServerFull).then_some(&self.account);
+        // A worker can repeat the same refusal during the pause. Retrying
+        // locally must not move the end of the cooldown.
+        if holds
+            .iter()
+            .any(|r| r.endpoints == self.endpoints && r.account.as_ref() == account)
+        {
             return;
         }
-        let now = Instant::now();
-        let mut holds = self.refusals.lock();
-        holds.retain(|r| r.until > now);
         holds.push(Refusal {
-            endpoints: endpoints(profile),
-            account: (limit != LoginLimit::ServerFull).then(|| mysql_user(profile)),
+            endpoints: self.endpoints.clone(),
+            account: account.cloned(),
             limit,
             until: now + Duration::from_secs(15),
         });
+    }
+}
+
+impl ServerLimits {
+    pub(super) fn tracker(&self, profile: &ConnectionProfile) -> Option<LoginTracker> {
+        matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb).then(|| LoginTracker {
+            refusals: self.refusals.clone(),
+            endpoints: endpoints(profile),
+            account: mysql_user(profile),
+        })
+    }
+
+    pub(super) fn refused(&self, profile: &ConnectionProfile, limit: LoginLimit) {
+        if let Some(tracker) = self.tracker(profile) {
+            tracker.record(limit);
+        }
     }
 
     fn check_refusal(&self, profile: &ConnectionProfile, request: &Request) -> Result<()> {
@@ -352,6 +380,23 @@ impl ServerLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_refusal_outlives_worker_without_extending_the_pause() {
+        let limits = ServerLimits::default();
+        let profile = ConnectionProfile::new("resume", EngineKind::MySql);
+        let permit = limits.reserve(&profile).await.unwrap();
+        let tracker = limits.tracker(&profile).unwrap();
+        tracker.record(LoginLimit::ServerFull);
+        let until = limits.refusals.lock()[0].until;
+        tracker.record(LoginLimit::ServerFull);
+        drop(tracker);
+        drop(permit);
+        assert!(limits.reserve(&profile).await.is_err());
+        let holds = limits.refusals.lock();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].until, until);
+    }
 
     #[tokio::test]
     async fn socket_reservations_and_refusals_follow_the_socket() {

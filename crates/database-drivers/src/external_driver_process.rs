@@ -61,6 +61,7 @@ fn driver_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
 
 /// Hosts a native database driver via the SDK's framed stdio protocol.
 pub struct ExternalProcessSession {
+    pub(crate) login_tracker: Option<crate::session_manager::LoginTracker>,
     io: Mutex<Transport>,
     pid: u32,
     timeout: std::time::Duration,
@@ -148,6 +149,7 @@ impl ExternalProcessSession {
             next_id: AtomicU64::new(1),
             engine: profile.engine.clone(),
             database: parking_lot::RwLock::new(Some(profile.database.clone())),
+            login_tracker: None,
             capabilities: std::sync::OnceLock::new(),
         };
 
@@ -230,6 +232,9 @@ impl ExternalProcessSession {
         }
         if !resp.ok {
             if let Some(limit) = resp.login_limit {
+                if let Some(tracker) = &self.login_tracker {
+                    tracker.record(limit);
+                }
                 return Err(anyhow::Error::new(limit).context(resp.error.unwrap_or_else(|| limit.to_string())));
             }
             bail!(
@@ -434,6 +439,7 @@ mod tests {
             next_id: AtomicU64::new(1),
             engine: EngineKind::External("fixture".into()),
             database: parking_lot::RwLock::new(Some("sales".into())),
+            login_tracker: None,
             capabilities: Default::default(),
         };
         let mut reply = RpcResponse {

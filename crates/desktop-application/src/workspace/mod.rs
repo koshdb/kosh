@@ -1979,11 +1979,15 @@ impl Render for KoshWorkspace {
                 this.open_table_designer_modal_focused(win, cx);
             }))
             .on_action(cx.listener(|this, _: &ReloadExtensions, _, cx| {
-                let _ = this.extensions.reload_all();
-                this.manager.replace_external_drivers(this.extensions.external_drivers());
+                if let Err(error) = this.extensions.reload_all() {
+                    this.status_notice = format!("Could not reload extensions. {error:#}");
+                    cx.notify();
+                    return;
+                }
+                this.refresh_extension_views(cx);
                 this.sync_completion_context();
                 this.apply_preferences(cx);
-                this.status_notice = "Reloaded extensions & Rhai scripts.".to_string();
+                this.status_notice = this.extensions.load_issue().unwrap_or_else(|| "Reloaded extensions.".into());
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseActiveQueryTab, win, cx| {

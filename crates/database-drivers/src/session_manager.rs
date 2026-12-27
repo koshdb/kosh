@@ -20,6 +20,7 @@ mod managed;
 use managed::ManagedSession;
 mod server_limits;
 pub use server_limits::{endpoint, server_connection_limit};
+pub(crate) use server_limits::LoginTracker;
 use server_limits::{Permit, ServerLimits};
 
 static INIT_RUSTLS_PROVIDER: Once = Once::new();
@@ -521,7 +522,9 @@ impl ConnectionManager {
                     let engine = crate::external_driver_process::package_engine(profile);
                     let manifest = self.packaged_drivers.read().get(engine).cloned()
                         .with_context(|| format!("Install the {} driver to connect", engine.display_name()))?;
-                    Arc::new(self.packaged_pool.connect(profile, &manifest).await?)
+                    let mut session = self.packaged_pool.connect(profile, &manifest).await?;
+                    session.login_tracker = self.server_limits.tracker(profile);
+                    Arc::new(session)
                 }
             };
             Ok::<_, anyhow::Error>(session)

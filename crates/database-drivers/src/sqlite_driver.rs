@@ -20,6 +20,7 @@ mod preview;
 
 pub struct SqliteSession {
     conn: Arc<Mutex<Connection>>,
+    timeout: std::time::Duration,
     interrupt: rusqlite::InterruptHandle,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     engine: EngineKind,
@@ -56,7 +57,7 @@ impl SqliteSession {
         let read_only = profile.read_only;
 
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stopped = cancelled.clone();
+        let timeout = crate::session_manager::query_timeout_for(profile);
         let conn = tokio::task::spawn_blocking(move || -> Result<Connection> {
             let mut conn = if path.is_empty() || path == ":memory:" {
                 Connection::open_in_memory()?
@@ -86,16 +87,12 @@ impl SqliteSession {
                     authorize(ctx.action, read_only, shared)
                 }))?;
             }
-            // Stop long-running VM programs as well as queued calls.
-            conn.progress_handler(
-                4096,
-                Some(move || stopped.load(std::sync::atomic::Ordering::Relaxed)),
-            )?;
             Ok(conn)
         })
         .await??;
 
         Ok(Self {
+            timeout,
             interrupt: conn.get_interrupt_handle(),
             cancelled,
             conn: Arc::new(Mutex::new(conn)),
@@ -129,11 +126,11 @@ impl DatabaseSession for SqliteSession {
     }
 
     async fn ping(&self) -> Result<()> {
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<()> {
-            let guard = conn.lock();
-            check_open(&cancelled)?;
+            let guard = lock_for_query(&conn, &cancelled, deadline)?;
             guard.query_row("SELECT 1", [], |_| Ok(()))?;
             Ok(())
         })
@@ -142,11 +139,11 @@ impl DatabaseSession for SqliteSession {
     }
 
     async fn introspect_catalog(&self) -> Result<CatalogSnapshot> {
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<CatalogSnapshot> {
-            let guard = conn.lock();
-            check_open(&cancelled)?;
+            let guard = lock_for_query(&conn, &cancelled, deadline)?;
             let version: String = guard
                 .query_row("SELECT sqlite_version()", [], |r| r.get(0))
                 .unwrap_or_else(|_| "3.x".to_string());
@@ -349,17 +346,18 @@ impl DatabaseSession for SqliteSession {
             })
         })
         .await?
+        .map_err(|err| query_error(err, deadline))
     }
 
     async fn execute(&self, query: &str, max_rows: usize) -> Result<QueryResult> {
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         let sql = query.to_string();
 
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
-            let guard = conn.lock();
-            check_open(&cancelled)?;
+            let guard = lock_for_query(&conn, &cancelled, deadline)?;
             let trimmed = sql.trim();
 
             let stmt = guard.prepare(trimmed)?;
@@ -367,6 +365,7 @@ impl DatabaseSession for SqliteSession {
             if col_count == 0 {
                 drop(stmt);
                 check_open(&cancelled)?;
+                anyhow::ensure!(Instant::now() < deadline, "SQLite query timed out");
                 guard.execute_batch(trimmed)?;
                 let changes = guard.changes();
                 return Ok(QueryResult::command_ok(
@@ -397,6 +396,7 @@ impl DatabaseSession for SqliteSession {
             })
         })
         .await?
+        .map_err(|err| query_error(err, deadline))
     }
 
     async fn fetch_table_page(
@@ -418,6 +418,7 @@ impl DatabaseSession for SqliteSession {
         offset: usize,
         limit: usize,
     ) -> Result<QueryResult> {
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         let schema_owned = schema.map(ToString::to_string);
@@ -427,8 +428,7 @@ impl DatabaseSession for SqliteSession {
 
         tokio::task::spawn_blocking(move || -> Result<QueryResult> {
             let started = Instant::now();
-            let guard = conn.lock();
-            check_open(&cancelled)?;
+            let guard = lock_for_query(&conn, &cancelled, deadline)?;
             let quoted = table_owned.replace('"', "\"\"");
 
             let pragma_sql = format!("PRAGMA table_info(\"{quoted}\")");
@@ -510,6 +510,7 @@ impl DatabaseSession for SqliteSession {
             })
         })
         .await?
+        .map_err(|err| query_error(err, deadline))
     }
 
     async fn explain(&self, query: &str) -> Result<String> {
@@ -526,11 +527,11 @@ impl DatabaseSession for SqliteSession {
         } else {
             format!("EXPLAIN QUERY PLAN {clean}")
         };
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         tokio::task::spawn_blocking(move || -> Result<String> {
-            let guard = conn.lock();
-            check_open(&cancelled)?;
+            let guard = lock_for_query(&conn, &cancelled, deadline)?;
             let mut stmt = guard.prepare(&sql)?;
             let mut lines = Vec::new();
             let mut rows = stmt.query([])?;
@@ -547,6 +548,7 @@ impl DatabaseSession for SqliteSession {
             })
         })
         .await?
+        .map_err(|err| query_error(err, deadline))
     }
 
     async fn get_object_ddl(
@@ -555,12 +557,12 @@ impl DatabaseSession for SqliteSession {
         _schema: Option<&str>,
         name: &str,
     ) -> Result<String> {
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         let name = name.to_string();
         tokio::task::spawn_blocking(move || -> Result<String> {
-            let guard = conn.lock();
-            check_open(&cancelled)?;
+            let guard = lock_for_query(&conn, &cancelled, deadline)?;
             let sql: Option<String> = guard
                 .query_row(
                     "SELECT sql FROM sqlite_master WHERE name = ?1 LIMIT 1",
@@ -571,29 +573,66 @@ impl DatabaseSession for SqliteSession {
             Ok(sql.unwrap_or_else(|| format!("-- No DDL stored for {name}")))
         })
         .await?
+        .map_err(|err| query_error(err, deadline))
     }
 
     async fn execute_batch_statements(&self, statements: &[String]) -> Result<u64> {
         if self.read_only {
             anyhow::bail!("Connection is in Read-Only mode.");
         }
+        let deadline = Instant::now() + self.timeout;
         let conn = self.conn.clone();
         let cancelled = self.cancelled.clone();
         let batch = statements.join("\n");
         tokio::task::spawn_blocking(move || -> Result<u64> {
-            let mut guard = conn.lock();
-            check_open(&cancelled)?;
+            let mut guard = lock_for_query(&conn, &cancelled, deadline)?;
             let tx = guard.transaction()?;
             tx.execute_batch(&batch)?;
             check_open(&cancelled)?;
+            anyhow::ensure!(Instant::now() < deadline, "SQLite query timed out");
             tx.commit()?;
             Ok(statements_count_estimate(&batch))
         })
         .await?
+        .map_err(|err| query_error(err, deadline))
     }
 
     async fn close(&self) -> Result<()> {
         Ok(())
+    }
+}
+
+// The deadline includes waiting behind other tabs and time in the blocking
+// pool. Install the handler only after acquiring this connection so a later
+// query never inherits the deadline of an earlier one.
+fn lock_for_query<'a>(
+    conn: &'a Mutex<Connection>,
+    cancelled: &Arc<std::sync::atomic::AtomicBool>,
+    deadline: Instant,
+) -> Result<parking_lot::MutexGuard<'a, Connection>> {
+    let mut guard = conn
+        .try_lock_until(deadline)
+        .context("SQLite query timed out while queued")?;
+    check_open(cancelled)?;
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .context("SQLite query timed out")?;
+    guard.busy_timeout(remaining.min(std::time::Duration::from_secs(5)))?;
+    let stopped = cancelled.clone();
+    guard.progress_handler(
+        4096,
+        Some(move || {
+            stopped.load(std::sync::atomic::Ordering::Relaxed) || Instant::now() >= deadline
+        }),
+    )?;
+    Ok(guard)
+}
+
+fn query_error(err: anyhow::Error, deadline: Instant) -> anyhow::Error {
+    if Instant::now() >= deadline {
+        err.context("SQLite query timed out. Verify any pending writes before retrying.")
+    } else {
+        err
     }
 }
 
@@ -684,6 +723,21 @@ fn statements_count_estimate(batch: &str) -> u64 {
 mod activity_tests {
     use super::*;
     use database_domain::SessionActivity;
+
+    #[tokio::test]
+    async fn deadline_interrupts_a_recursive_query_and_rearms_for_the_next_request() -> Result<()> {
+        let mut profile = ConnectionProfile::new("deadline", EngineKind::Sqlite);
+        profile.database = ":memory:".into();
+        let mut session = SqliteSession::connect_local(&profile).await?;
+        session.timeout = std::time::Duration::from_millis(25);
+        let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<100000000) SELECT sum(x) FROM c";
+        let error = session.execute(sql, 1).await.unwrap_err().to_string();
+        assert!(error.contains("timed out"), "{error}");
+        session.timeout = std::time::Duration::from_secs(5);
+        let query = session.execute("SELECT 1", 1).await?;
+        assert_eq!(query.grid.row_count, 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn local_activity_never_waits_for_the_sqlite_lock() -> Result<()> {
