@@ -294,6 +294,11 @@ impl ExtensionHost {
             }
             let status = if !manifest.enabled {
                 "Disabled".into()
+            } else if manifest.driver.as_ref().is_some_and(|d|
+                self.state.lock().drivers.iter().any(|other| d.id == other.id)) {
+                let message = format!("{} failed: duplicate driver ID", manifest.id);
+                self.state.lock().report_issue(&message);
+                message
             } else if let Err(err) = crate::shell::check_driver(&manifest, &loaded_list)
                 .and_then(|_| self.activate(&dir, &manifest, &mut engine)) {
                 let message = format!("{} failed: {err}", manifest.id);
@@ -409,6 +414,16 @@ impl ExtensionHost {
         self.state.lock().drivers.clone()
     }
 
+    /// Resolve the runtime driver ID, which may differ from the package ID.
+    /// Activation already checked both sides of the host declaration.
+    pub fn active_driver_host(&self, driver_id: &str) -> Option<String> {
+        let loaded = self.loaded.lock();
+        let ext = loaded.iter().find(|e| e.status == "Active"
+            && e.manifest.driver.as_ref().is_some_and(|d| d.id == driver_id))?;
+        Some(ext.manifest.contributes.requires_extension.clone()
+            .unwrap_or_else(|| crate::shell::DB_CLIENT.to_owned()))
+    }
+
     pub fn active(&self, id: &str) -> bool {
         self.loaded.lock().iter().any(|e| e.manifest.id == id && e.status == "Active")
     }
@@ -461,11 +476,20 @@ impl ExtensionHost {
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let _guard = self.changes.lock();
         if crate::shell::BUILTINS.contains(&ext_id) {
+            let path = self.config_dir.join(crate::shell::STATE_FILE);
             let mut disabled = crate::shell::disabled(&self.config_dir)?;
+            let before = serde_json::to_vec(&disabled)?;
             if enabled { disabled.remove(ext_id); } else { disabled.insert(ext_id.into()); }
-            write_file(&self.config_dir.join(crate::shell::STATE_FILE), &serde_json::to_vec(&disabled)?)?;
-            self.reload()?;
-            return self.check_loaded(ext_id, enabled);
+            write_file(&path, &serde_json::to_vec(&disabled)?)?;
+            // A directory read can fail before reload changes any in-memory state.
+            if let Err(err) = self.reload().and_then(|_| self.check_loaded(ext_id, enabled)) {
+                write_file(&path, &before).context("Could not restore feature settings")?;
+                if self.active(ext_id) == enabled {
+                    self.reload()?;
+                }
+                return Err(err);
+            }
+            return Ok(());
         }
         let dir = self.extension_dir(ext_id)?;
         let path = dir.join("extension.toml");
@@ -806,7 +830,7 @@ fn numeric_f32(tbl: &Map, key: &str) -> Option<f32> {
         .or_else(|| val.as_int().ok().map(|i| i as f32))
 }
 
-fn extension_slug(id: &str) -> Result<String> {
+pub(crate) fn extension_slug(id: &str) -> Result<String> {
     anyhow::ensure!(
         !id.is_empty()
             && id.len() <= 128

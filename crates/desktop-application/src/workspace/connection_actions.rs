@@ -55,7 +55,7 @@ impl KoshWorkspace {
         &mut self, profile_id: Uuid, run_active_tab_after: bool, consent: bool,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
-        if !self.require_db_extension(window, cx) {
+        if !self.require_profile_driver(Some(profile_id), window, cx) {
             self.pending_operations.remove(&profile_id);
             return;
         }

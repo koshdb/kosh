@@ -107,19 +107,19 @@ impl Contributions {
                 "Invalid activity menu"
             );
         }
+        let driver = manifest.kind == ExtensionKind::Driver || manifest.driver.is_some();
         ensure!(
-            self.accepts_drivers.iter().all(|s| identifier(s)),
-            "Invalid driver ID"
+            !driver || self.accepts_drivers.is_empty(),
+            "Drivers cannot host other drivers"
         );
+        for id in &self.accepts_drivers {
+            crate::scripting_runtime_host::extension_slug(id)?;
+            ensure!(id != &manifest.id, "A host cannot accept itself");
+        }
         if let Some(id) = &self.requires_extension {
-            ensure!(
-                identifier(id) && id != &manifest.id && self.accepts_drivers.is_empty(),
-                "Invalid driver dependency"
-            );
-            ensure!(
-                manifest.kind == ExtensionKind::Driver || manifest.driver.is_some(),
-                "Only drivers can require a host extension"
-            );
+            crate::scripting_runtime_host::extension_slug(id)?;
+            ensure!(id != &manifest.id, "Invalid driver dependency");
+            ensure!(driver, "Only drivers can require a host extension");
         }
         Ok(())
     }

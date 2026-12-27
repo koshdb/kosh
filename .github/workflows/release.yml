@@ -556,14 +556,14 @@ jobs:
             - Browse S3 folders and preview text and images. Stream audio or video with the controls in your browser.
             - Open tables directly in a grid, filter rows and page through results. Use the corner handle on a single panel to move it or open its actions.
             - Shared sessions release idle connections. Check the connection state before reconnecting.
-            - Kosh Tools now recognizes the S3 driver alongside the 11 database engines.
+            - Press Mod+9 to open activity menus or Mod+4 to show SQL and results together.
 
             ### Package Managers & Downloads
             | Channel / Platform | Install Command / Package |
             | --- | --- |
             | **macOS (Homebrew Tap)** | `brew install --cask koshdb/tap/kosh` (`.dmg`, `.pkg`, `.tar.gz`) |
             | **Windows (Scoop / Choco)** | `scoop install kosh` · `choco install kosh` (`.msi`, `.msix`, `-setup.exe`, `.zip`) |
-            | **Linux (Flatpak / AppImage / DEB / RPM / AUR / Nix)** | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `cd.cc.kosh.Kosh.yml`, `PKGBUILD` |
+            | **Linux** | `.flatpak`, `.AppImage`, `.deb`, `.rpm`, `.tar.gz` |
 
             Documentation & Guides: [`docs/wiki/Home.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · Security Policy: [`SECURITY.md`](https://github.com/koshdb/kosh/blob/main/SECURITY.md)
 

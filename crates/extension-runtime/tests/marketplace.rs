@@ -270,3 +270,61 @@ items=[{{label='Open table', action='table'}}, {{label='Query', action='workshee
     assert!(!host.active("a.engine"));
     Ok(())
 }
+
+#[test]
+fn failed_builtin_toggle_preserves_persisted_and_active_state() -> Result<()> {
+    use extension_runtime::{DB_CLIENT, MCP};
+    let dir = tempdir()?;
+    let host = open(dir.path())?;
+    host.set_extension_enabled(MCP, false)?;
+    let extensions = dir.path().join("extensions");
+    let backup = dir.path().join("unavailable");
+    fs::rename(&extensions, &backup)?;
+    assert!(host.set_extension_enabled(DB_CLIENT, false).is_err());
+    assert!(host.set_extension_enabled(MCP, true).is_err());
+    assert!(host.active(DB_CLIENT) && !host.active(MCP));
+    fs::rename(backup, extensions)?;
+    let reopened = open(dir.path())?;
+    assert!(reopened.active(DB_CLIENT) && !reopened.active(MCP));
+    Ok(())
+}
+
+#[test]
+fn external_engine_uses_its_own_active_host() -> Result<()> {
+    let root = tempdir()?;
+    let source = tempdir()?;
+    let host = open(root.path())?;
+    let file = source.path().join("extension.toml");
+    let client = format!("Mixed.{}", "x".repeat(110));
+    let common = "name='Example'\nversion='1'\nauthor='Local'\ndescription='Custom engine'";
+    let manifest = format!(
+        "id='{client}'\n{common}\nkind='ui_profile'\n[contributes]\naccepts_drivers=['Mixed.Engine']"
+    );
+    for invalid in [
+        manifest.replace("ui_profile", "driver"),
+        manifest.replace("Mixed.Engine", "..."),
+        manifest.replace("Mixed.Engine", &client),
+    ] {
+        fs::write(&file, invalid)?;
+        assert!(host.install_extension_from_folder(source.path()).is_err());
+    }
+    fs::write(&file, manifest)?;
+    host.install_extension_from_folder(source.path())?;
+    host.set_extension_enabled(extension_runtime::DB_CLIENT, false)?;
+    fs::write(
+        &file,
+        format!(
+            "id='Mixed.Engine'\n{common}\nkind='driver'\n[driver]\nid='runtime'\n{common}\nexecutable='test-only'\n[contributes]\nrequires_extension='{client}'"
+        ),
+    )?;
+    host.install_extension_from_folder(source.path())?;
+    let reopened = open(root.path())?;
+    assert!(!reopened.active(extension_runtime::DB_CLIENT));
+    assert_eq!(reopened.active_driver_host("runtime"), Some(client.clone()));
+    reopened.set_extension_enabled(&client, false)?;
+    assert!(reopened.active_driver_host("runtime").is_none());
+    assert!(reopened.external_drivers().is_empty());
+    reopened.set_extension_enabled(&client, true)?;
+    assert_eq!(reopened.active_driver_host("runtime"), Some(client));
+    Ok(())
+}

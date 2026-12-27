@@ -115,6 +115,21 @@ pub(super) fn views(host: &ExtensionHost, prefs: &UiPreferences) -> (Vec<View>, 
 
 impl KoshWorkspace {
     pub(super) fn may_toggle(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) -> bool {
+        if !enabled
+            && self.profiles.iter().any(|p| {
+                let EngineKind::External(driver) = &p.engine else {
+                    return false;
+                };
+                (self.manager.is_connected(p.id)
+                    || self.connecting_ids.contains_key(&p.id)
+                    || self.closing_ids.contains(&p.id))
+                    && self.extensions.active_driver_host(driver).as_deref() == Some(id)
+            })
+        {
+            self.status_notice = "Disconnect the extension’s sessions before disabling it.".into();
+            cx.notify();
+            return false;
+        }
         if id == DB_CLIENT
             && !enabled
             && (self.manager.active_connection_count() > 0
@@ -127,6 +142,41 @@ impl KoshWorkspace {
             return false;
         }
         true
+    }
+
+    pub(super) fn driver_available(&self, id: Option<Uuid>) -> bool {
+        match self
+            .profiles
+            .iter()
+            .find(|p| Some(p.id) == id)
+            .map(|p| &p.engine)
+        {
+            Some(EngineKind::External(driver)) => {
+                self.extensions.active_driver_host(driver).is_some()
+            }
+            _ => self.extensions.active(DB_CLIENT),
+        }
+    }
+
+    pub(super) fn require_profile_driver(
+        &mut self,
+        id: Option<Uuid>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.driver_available(id) {
+            return true;
+        }
+        if self
+            .profiles
+            .iter()
+            .any(|p| Some(p.id) == id && matches!(p.engine, EngineKind::External(_)))
+        {
+            self.status_notice = "Enable the installed driver and its host extension first.".into();
+            self.open_sheet(Page::Extensions, w, cx);
+            return false;
+        }
+        self.require_db_extension(w, cx)
     }
 
     pub(super) fn require_db_extension(

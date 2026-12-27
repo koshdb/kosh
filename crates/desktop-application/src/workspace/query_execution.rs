@@ -670,8 +670,9 @@ impl KoshWorkspace {
 
     // A global shortcut on a package or file must never run the last SQL document.
     fn query_target_available(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
-        if !self.extensions.active(extension_runtime::DB_CLIENT) {
-            self.status_notice = "Enable Database Client in Extensions to work with SQL.".into();
+        let profile = self.tabs.get(self.active_tab_idx).and_then(|tab| tab.connection_id).or(self.active_connection_id);
+        if !self.driver_available(profile) {
+            self.status_notice = "Enable the selected driver and its host in Extensions to work with SQL.".into();
             cx.notify();
             return false;
         }
@@ -729,7 +730,8 @@ impl KoshWorkspace {
     }
 
     pub(super) fn run_editor_query(&mut self, run_entire_script: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.require_db_extension(window,cx) { return; }
+        let profile = self.tabs.get(self.active_tab_idx).and_then(|tab| tab.connection_id).or(self.active_connection_id);
+        if !self.require_profile_driver(profile, window, cx) { return; }
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;

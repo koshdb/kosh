@@ -73,6 +73,17 @@ impl KoshWorkspace {
         )
     }
 
+    fn welcome_example(&self, id: &str) -> Option<extension_runtime::ExtensionSnippet> {
+        self.extensions
+            .loaded_extensions()
+            .into_iter()
+            .find(|ext| ext.manifest.id == id && ext.status == "Active" && !ext.is_builtin)?
+            .manifest
+            .snippets
+            .into_iter()
+            .next()
+    }
+
     pub(super) fn welcome_action(&self, item: &Entry) -> Option<(&'static str, &'static str)> {
         if !self.catalog.tabs.welcome() {
             return None;
@@ -92,10 +103,14 @@ impl KoshWorkspace {
                 "Review the colors below. Your current theme is still active.",
                 "Apply theme",
             ),
-            Choice::TogglePack(_, false) if item.page == Page::Extensions => (
-                "Open a sample in a new SQL tab and edit it before running.",
-                "Try example",
-            ),
+            Choice::TogglePack(id, false)
+                if item.page == Page::Extensions && self.welcome_example(id).is_some() =>
+            {
+                (
+                    "Open a sample in a new SQL tab and edit it before running.",
+                    "Try example",
+                )
+            }
             _ => return None,
         })
     }
@@ -169,13 +184,7 @@ impl KoshWorkspace {
         };
         match &item.row.action {
             Choice::TogglePack(id, false) if item.page == Page::Extensions => {
-                let Some(sample) = self
-                    .extensions
-                    .loaded_extensions()
-                    .into_iter()
-                    .find(|ext| ext.manifest.id == *id && ext.manifest.enabled && !ext.is_builtin)
-                    .and_then(|ext| ext.manifest.snippets.into_iter().next())
-                else {
+                let Some(sample) = self.welcome_example(id) else {
                     return;
                 };
                 if !self.require_db_extension(window, cx) {

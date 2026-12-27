@@ -130,6 +130,17 @@ fn endpoints(profile: &ConnectionProfile) -> HashSet<Endpoint> {
     };
 
     let uri = uri.trim();
+    // mysql_async uses an explicit socket even with prefer_socket disabled.
+    // Its last socket parameter wins. Host and TCP port are ignored in this case.
+    if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb)
+        && let Ok(parsed) = url::Url::parse(uri)
+        && let Some(socket) = parsed
+            .query_pairs()
+            .filter_map(|(k, v)| (k == "socket").then_some(v))
+            .last()
+    {
+        return HashSet::from([(format!("socket:{socket}"), 0)]);
+    }
     let postgres = profile.engine == EngineKind::PostgreSql;
     if postgres && !uri.starts_with("postgres://") && !uri.starts_with("postgresql://") {
         postgres_fields(uri, field);
@@ -336,6 +347,26 @@ impl ServerLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn socket_reservations_and_refusals_follow_the_socket() {
+        let limits = ServerLimits::default();
+        let mut first = ConnectionProfile::new("first", EngineKind::MySql);
+        first.uri = Some("mysql://localhost/db?socket=%2Ftmp%2Fa".into());
+        let mut alias = ConnectionProfile::new("alias", EngineKind::MariaDb);
+        alias.uri = Some("mysql://remote:3307/other?socket=/tmp/a".into());
+        let mut second = ConnectionProfile::new("second", EngineKind::MySql);
+        second.uri = Some("mysql://localhost/db?socket=/tmp/b".into());
+        let permit = limits.reserve(&first).await.unwrap();
+        assert!(limits.reserve(&alias).await.is_err());
+        assert!(limits.reserve(&second).await.is_ok());
+        limits.refused(&first, LoginLimit::ServerFull);
+        drop(permit);
+        assert!(limits.reserve(&alias).await.is_err());
+        assert!(limits.reserve(&second).await.is_ok());
+        second.uri = Some("mysql://localhost/db".into());
+        assert!(limits.reserve(&second).await.is_ok());
+    }
 
     #[tokio::test]
     async fn worker_exit_preserves_only_the_refused_endpoint_or_account() {

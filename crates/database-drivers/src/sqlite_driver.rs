@@ -111,6 +111,17 @@ impl DatabaseSession for SqliteSession {
         &self.engine
     }
 
+    async fn activity(&self) -> database_domain::SessionActivity {
+        use database_domain::SessionActivity;
+        if self.cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            SessionActivity::Unavailable
+        } else if self.conn.try_lock().is_some() {
+            SessionActivity::Ready
+        } else {
+            SessionActivity::Busy
+        }
+    }
+
     fn interrupt(&self) {
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
@@ -667,4 +678,36 @@ fn authorize(action: AuthAction<'_>, read_only: bool, shared: bool) -> Authoriza
 
 fn statements_count_estimate(batch: &str) -> u64 {
     batch.split(';').filter(|s| !s.trim().is_empty()).count() as u64
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    use database_domain::SessionActivity;
+
+    #[tokio::test]
+    async fn local_activity_never_waits_for_the_sqlite_lock() -> Result<()> {
+        let mut profile = ConnectionProfile::new("local", EngineKind::Sqlite);
+        profile.database = ":memory:".into();
+        let session = SqliteSession::connect_local(&profile).await?;
+        assert_eq!(session.activity().await, SessionActivity::Ready);
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let conn = session.conn.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let _guard = conn.lock();
+            locked.send(()).unwrap();
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(4));
+        });
+        ready.await?;
+        let activity =
+            tokio::time::timeout(std::time::Duration::from_secs(2), session.activity()).await;
+        release.send(()).unwrap();
+        task.await?;
+        assert_eq!(activity?, SessionActivity::Busy);
+        assert_eq!(session.activity().await, SessionActivity::Ready);
+        session.interrupt();
+        assert_eq!(session.activity().await, SessionActivity::Unavailable);
+        Ok(())
+    }
 }

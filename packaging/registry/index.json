@@ -155,9 +155,9 @@
       "id": "koshdb/sqlite",
       "kind": "driver",
       "name": "SQLite",
-      "version": "0.6.2",
+      "version": "0.6.4",
       "repository": "https://github.com/koshdb/driver-sqlite",
-      "revision": "029be387da90088b29fcda6ce0bf69e7df38a21b",
+      "revision": "7a007e599628321a65df5fc1bbc3142d46b56e11",
       "ownerId": 366121442,
       "permissions": [
         "native-code",

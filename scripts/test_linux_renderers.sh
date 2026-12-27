@@ -11,7 +11,7 @@ KOSH_UI_CAPTURE_DIR="$output/restored" \
     xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" bash scripts/test_linux_window.sh "$1" restored
 
 # The footer includes live RAM readings. Compare the rest of each compact frame.
-for name in layout workspace drivers extensions themes registry closed sessions profile select-edit edit limit saved; do
+for name in layout workspace activities activity-next activity-mcp activity-back drivers extensions themes registry closed sessions profile select-edit edit limit saved; do
     for mode in auto vulkan; do
         file="$output/$mode/$name.png"
         test "$(identify -format '%wx%h' "$file")" = 720x480
