@@ -39,7 +39,7 @@ jobs:
             org.freedesktop.Sdk.Extension.llvm21//25.08
       - name: Verify cargo-sources.json is in sync with Cargo.lock
         run: |
-          curl -fsSL https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py -o /tmp/flatpak-cargo-generator.py
+          curl -fsSL --retry 3 --retry-max-time 60 --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/9d86d336a39b9af38b86f114b6ce5820fe260f91/cargo/flatpak-cargo-generator.py -o /tmp/flatpak-cargo-generator.py
           echo "0a2db6be87d75910facef28ab46d4d6460802e8419ab850d0caa6a364d26b380  /tmp/flatpak-cargo-generator.py" | sha256sum -c -
           python3 /tmp/flatpak-cargo-generator.py -o /tmp/generated-cargo-sources.json Cargo.lock
           diff -u packaging/linux/flatpak/cargo-sources.json /tmp/generated-cargo-sources.json

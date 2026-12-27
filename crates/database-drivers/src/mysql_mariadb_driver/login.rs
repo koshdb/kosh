@@ -1,6 +1,6 @@
 //! Limit login attempts independently of active sessions. Failed initial
 //! connections have no session to remember a server's refusal.
-use crate::session_manager::endpoint;
+use crate::session_manager::{LoginLimit, endpoint};
 use anyhow::{Context, Result};
 use mysql_async::{Conn, Opts};
 use std::collections::HashMap;
@@ -18,7 +18,7 @@ static LOGINS: LazyLock<parking_lot::Mutex<HashMap<Address, Gate>>> =
 
 struct Refusal {
     until: Instant,
-    code: u16,
+    limit: LoginLimit,
     // An account quota must not block another account using the same host.
     user: Option<String>,
 }
@@ -26,15 +26,10 @@ struct Refusal {
 impl Refusal {
     fn message(&self, now: Instant) -> anyhow::Error {
         let seconds = self.until.saturating_duration_since(now).as_secs() + 1;
-        let reason = if self.user.is_none() {
-            "server is full"
-        } else {
-            "account has reached its connection limit"
-        };
-        anyhow::anyhow!(
-            "MySQL {reason} ({}). New logins paused. Reuse an open session or try again in {seconds}s.",
-            self.code
-        )
+        anyhow::Error::new(self.limit).context(format!(
+            "{}. New logins paused. Reuse an open session or try again in {seconds}s.",
+            self.limit
+        ))
     }
 }
 
@@ -76,21 +71,21 @@ pub(super) async fn connect(opts: Opts, timeout: Duration) -> Result<Conn> {
         Err(mysql_async::Error::Server(err)) => err,
         Err(other) => return Err(other.into()),
     };
-    let user = match err.code {
-        1040 => None,
-        1203 => Some(opts.user().unwrap_or_default().to_owned()),
+    let limit = match err.code {
+        1040 => LoginLimit::ServerFull,
+        1203 => LoginLimit::AccountFull,
         1226 if err
             .message
             .to_ascii_lowercase()
             .contains("max_user_connections") =>
         {
-            Some(opts.user().unwrap_or_default().to_owned())
+            LoginLimit::AccountQuota
         }
         _ => return Err(mysql_async::Error::Server(err).into()),
     };
     let refusal = Refusal {
-        code: err.code,
-        user,
+        limit,
+        user: (limit != LoginLimit::ServerFull).then(|| opts.user().unwrap_or_default().to_owned()),
         until: Instant::now() + PAUSE,
     };
     let message = refusal.message(Instant::now());

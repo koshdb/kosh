@@ -1,3 +1,5 @@
+mod shell;
+pub use shell::*;
 pub mod keymap_registry;
 pub mod extension_manifest;
 pub mod scripting_runtime_host;

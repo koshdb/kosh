@@ -47,7 +47,9 @@ for _ in {1..60}; do
 done
 (( colors >= 64 )) || { tail -c 8192 "$root/app.log"; exit 1; }
 grep 'Using the Wayland software renderer' "$root/app.log"
-for key in Escape ctrl+alt+m e t r Escape ctrl+alt+c Escape; do
+# A fresh profile opens the SQLite sample directly. Open the activity
+# menu explicitly before testing dismissal and the marketplace shortcuts.
+for key in ctrl+9 Down Right Escape ctrl+alt+m e t r Escape ctrl+alt+c Escape; do
     xdotool key --clearmodifiers --delay 120 "$key"
     for _ in {1..15}; do
         sleep .3

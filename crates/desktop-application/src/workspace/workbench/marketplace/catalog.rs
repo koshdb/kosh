@@ -5,17 +5,19 @@ use gpui::KeyDownEvent;
 
 mod details;
 mod sidebar;
+mod tabs;
 #[cfg(test)]
 mod tests;
 
 #[derive(Default)]
 pub(in crate::workspace) struct CatalogState {
     visible: bool,
+    tabs: tabs::PackageTabs,
     category: Option<Page>,
     filter: MarketFilter,
     selected: Option<(Page, String)>,
     scroll: ScrollHandle,
-    pub(in crate::workspace::workbench) busy: HashSet<String>,
+    pub(in crate::workspace) busy: HashSet<String>,
 }
 
 pub(in crate::workspace::workbench) fn engine_family(engine: &EngineKind) -> &str {
@@ -129,6 +131,7 @@ impl KoshWorkspace {
             self.catalog.category,
             self.catalog.filter,
             self.catalog.selected.clone(),
+            self.catalog.tabs.active_key().cloned(),
             self.market_input.read(cx).value().to_string(),
         )
     }
@@ -164,14 +167,37 @@ impl KoshWorkspace {
             .collect()
     }
 
-    pub(super) fn selected_catalog_page(&self, cx: &App) -> Option<Page> {
+    pub(super) fn selected_catalog_page(&self, _cx: &App) -> Option<Page> {
         if !self.catalog_visible() {
             return None;
         }
-        self.catalog.category.or_else(|| {
-            let items = self.catalog_items(cx);
-            items.get(self.catalog.index(&items)).map(|i| i.page)
-        })
+        self.catalog
+            .tabs
+            .active_key()
+            .map(|(page, _)| *page)
+            .or(self.catalog.category)
+    }
+
+    fn catalog_entry(&self, page: Page, id: &str) -> Option<Entry> {
+        self.market_rows(page, MarketFilter::All)
+            .into_iter()
+            .map(|row| Entry { page, row })
+            .find(|entry| entry.id() == id)
+    }
+
+    fn active_catalog_entry(&self) -> Option<Entry> {
+        let (page, id) = self.catalog.tabs.active_key()?;
+        self.catalog_entry(*page, id)
+    }
+
+    pub(in crate::workspace) fn open_installed_package(
+        &mut self,
+        page: Page,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_catalog(page, MarketFilter::Installed, Some(id), window, cx);
     }
 
     pub(in crate::workspace::workbench) fn open_catalog(
@@ -191,16 +217,38 @@ impl KoshWorkspace {
         self.catalog.filter = filter;
         self.catalog.selected = id.map(|id| (page, id.to_owned()));
         self.show_sidebar(Sidebar::Marketplace, window, cx);
-        self.show_catalog_item(window, cx);
+        self.show_catalog_item(id.is_none(), window, cx);
     }
 
-    fn show_catalog_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_catalog_item(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.catalog_items(cx);
-        self.catalog.select(&items, self.catalog.index(&items));
+        let i = self.catalog.index(&items);
+        self.catalog.select(&items, i);
+        if let Some(item) = items.get(i) {
+            self.catalog.tabs.display(item, preview);
+        } else {
+            self.catalog.tabs.clear_focus();
+        }
+        self.focus_catalog_body(window, cx);
+    }
+
+    fn focus_catalog_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.catalog.visible = true;
         self.show_section(WorkspaceSection::QueryEditor, true, window, cx);
         self.focus_handle.focus(window);
         cx.notify();
+    }
+
+    pub(in crate::workspace) fn note_driver_install(
+        &mut self,
+        engine: &EngineKind,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_extension_views(cx);
+        if let Some(item) = self.catalog_entry(Page::Drivers, engine.id()) {
+            self.catalog.tabs.installed(&item);
+            cx.notify();
+        }
     }
 
     pub(in crate::workspace::workbench) fn driver_ready(
@@ -209,28 +257,24 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Background installs must not interrupt a different document or modal.
+        let same_tab = self
+            .catalog
+            .tabs
+            .active_key()
+            .is_some_and(|(page, id)| *page == Page::Drivers && id == engine.id());
         if self.catalog_visible()
+            && same_tab
+            && !self.has_modal_open()
             && self.focus_handle.is_focused(window)
             && self
                 .dock_area
                 .read(cx)
                 .is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
-            && self.catalog.filter == MarketFilter::Available
-            && self
-                .catalog
-                .selected
-                .as_ref()
-                .is_some_and(|(page, id)| *page == Page::Drivers && id == engine.id())
-            && !self.has_modal_open()
         {
-            self.open_catalog(
-                Page::Drivers,
-                MarketFilter::Installed,
-                Some(engine.id()),
-                window,
-                cx,
-            );
+            self.reveal_installed_pack(Page::Drivers, engine.id(), window, cx);
+        } else {
+            // Completing a download must never steal focus from a different document.
+            self.note_driver_install(engine, cx);
         }
     }
 
@@ -241,6 +285,10 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.refresh_extension_views(cx);
+        if let Some(item) = self.catalog_entry(page, id) {
+            self.catalog.tabs.installed(&item);
+        }
         self.open_catalog(page, MarketFilter::Installed, Some(id), window, cx);
     }
 
@@ -259,7 +307,7 @@ impl KoshWorkspace {
             }
             InputEvent::PressEnter { .. } if !self.has_modal_open() => {
                 // Enter in search only opens details. Approval is a separate action.
-                self.show_catalog_item(window, cx);
+                self.show_catalog_item(false, window, cx);
             }
             _ => {}
         }
@@ -275,11 +323,17 @@ impl KoshWorkspace {
         self.catalog.category = category;
         self.catalog.filter = filter;
         self.catalog.reset_selection();
-        self.show_catalog_item(window, cx);
+        self.show_catalog_item(true, window, cx);
     }
 
     fn move_catalog_cursor(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.catalog.move_cursor(key, &self.catalog_items(cx));
+        let items = self.catalog_items(cx);
+        self.catalog.move_cursor(key, &items);
+        if self.catalog_visible()
+            && let Some(item) = items.get(self.catalog.index(&items))
+        {
+            self.catalog.tabs.display(item, true);
+        }
         cx.notify();
     }
 
@@ -300,6 +354,9 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.handle_catalog_tabs(ev, window, cx) {
+            return true;
+        }
         if !self.catalog_visible()
             || !self.focus_handle.is_focused(window)
             || !self
@@ -320,10 +377,12 @@ impl KoshWorkspace {
             }
             "enter" | "space" if ev.is_held => (),
             "enter" | "space" => {
-                let items = self.catalog_items(cx);
-                let index = self.catalog.index(&items);
-                if let Some(item) = items.into_iter().nth(index) {
-                    self.activate_catalog_entry(item, window, cx);
+                if let Some(item) = self.active_catalog_entry() {
+                    if self.welcome_action(&item).is_some() {
+                        self.start_catalog_action(window, cx);
+                    } else {
+                        self.activate_catalog_entry(item, window, cx);
+                    }
                 }
             }
             "a" | "d" | "e" | "t" => {
@@ -348,15 +407,19 @@ impl KoshWorkspace {
             "f" => self.install_from_picker(window, cx),
             "w" => cx.open_url("https://kosh.cc.cd/marketplace/"),
             "s" => {
-                let items = self.catalog_items(cx);
-                if let Some(listing) = items
-                    .get(self.catalog.index(&items))
-                    .and_then(Entry::source)
-                {
+                if let Some(listing) = self.active_catalog_entry().and_then(|item| item.source()) {
                     cx.open_url(&listing.source());
                 }
             }
             "l" => self.open_catalog_list(window, cx),
+            "x" => {
+                self.close_catalog_tab(window, cx);
+            }
+            "u" => self.reopen_catalog_tab(window, cx),
+            "backspace" if self.catalog.tabs.welcome() => {
+                self.catalog.tabs.dismiss_welcome();
+                cx.notify();
+            }
             "escape" => self.minimize_catalog(window, cx),
             _ => return false,
         }
@@ -374,6 +437,9 @@ impl KoshWorkspace {
     fn entry_action(&self, item: &Entry) -> Option<&'static str> {
         match &item.row.action {
             Choice::Driver(engine) => {
+                if !self.extensions.active(extension_runtime::DB_CLIENT) {
+                    return Some("Show Database Client");
+                }
                 if self.catalog.busy.contains(engine_family(engine)) {
                     return None;
                 }
@@ -396,6 +462,8 @@ impl KoshWorkspace {
 
     fn activate_catalog_entry(&mut self, item: Entry, window: &mut Window, cx: &mut Context<Self>) {
         if self.entry_action(&item).is_some() {
+            self.catalog.tabs.display(&item, false);
+            self.catalog.tabs.dismiss_welcome();
             self.apply_choice(item.page, item.row.title, item.row.action, window, cx);
         }
     }

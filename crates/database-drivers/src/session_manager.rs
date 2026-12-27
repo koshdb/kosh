@@ -11,6 +11,7 @@ use tokio::runtime::Runtime;
 use uuid::Uuid;
 use database_domain::{CatalogSnapshot, ConnectionProfile, EngineKind, QueryResult};
 use driver_plugin_sdk::DriverManifest;
+pub use driver_plugin_sdk::LoginLimit;
 use tokio_util::sync::CancellationToken;
 
 mod idle;
@@ -19,6 +20,7 @@ mod managed;
 use managed::ManagedSession;
 mod server_limits;
 pub use server_limits::{endpoint, server_connection_limit};
+pub(crate) use server_limits::LoginTracker;
 use server_limits::{Permit, ServerLimits};
 
 static INIT_RUSTLS_PROVIDER: Once = Once::new();
@@ -281,6 +283,8 @@ impl SessionEntry {
 /// Manages active database sessions, external driver manifests, and the shared Tokio runtime.
 pub struct ConnectionManager {
     runtime: Option<Runtime>,
+    #[cfg(feature = "driver-sqlite")]
+    desktop_sqlite: bool,
     sessions: RwLock<HashMap<Uuid, SessionSlot>>,
     server_limits: ServerLimits,
     packaged_pool: crate::external_driver_process::PackagedDriverPool,
@@ -309,6 +313,8 @@ impl ConnectionManager {
 
         Ok(Self {
             runtime: Some(runtime),
+            #[cfg(feature = "driver-sqlite")]
+            desktop_sqlite: false,
             sessions: RwLock::new(HashMap::new()),
             server_limits: ServerLimits::default(),
             packaged_pool: Default::default(),
@@ -317,13 +323,21 @@ impl ConnectionManager {
         })
     }
 
+    /// Enable only in a binary that dispatches SQLITE_WORKER_ARG before starting the UI.
+    #[cfg(feature = "driver-sqlite")]
+    pub fn with_desktop_sqlite(mut self) -> Self {
+        self.desktop_sqlite = true;
+        self
+    }
+
     pub fn runtime(&self) -> &Runtime {
         self.runtime.as_ref().expect("runtime active until Drop")
     }
 
     /// Kept separate so community manifest IDs cannot override a native engine.
     pub fn register_packaged_driver(&self, engine: EngineKind, manifest: DriverManifest) {
-        self.packaged_drivers.write().insert(engine, manifest);
+        let family = crate::external_driver_process::package_family(&engine);
+        self.packaged_drivers.write().insert(family.clone(), manifest);
     }
 
     pub fn replace_external_drivers(&self, drivers: Vec<DriverManifest>) {
@@ -377,14 +391,19 @@ impl ConnectionManager {
     /// Reuse a profile until explicit disconnect. Profile edits must disconnect first.
     pub async fn connect(&self, profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseSession>> {
         let slot = self.reserve(profile.id);
-        let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot)).await?;
+        let session = slot.session.get_or_try_init(|| self.open_reserved(profile, &slot, Vec::new())).await?;
         self.check_current(profile.id, &slot)?;
         Ok(session.handle.clone())
     }
 
     // Invalidate the reservation before releasing waiters on a failed login.
     // A burst of queued tab opens must not keep retrying the same credentials.
-    async fn open_reserved(&self, profile: &ConnectionProfile, slot: &SessionSlot) -> Result<ManagedSession> {
+    async fn open_reserved(
+        &self,
+        profile: &ConnectionProfile,
+        slot: &SessionSlot,
+        locks: Vec<std::fs::File>,
+    ) -> Result<ManagedSession> {
         self.check_current(profile.id, slot)?;
         let result = tokio::select! {
             biased;
@@ -393,7 +412,7 @@ impl ConnectionManager {
                 let permit = self.server_limits.reserve(profile).await?;
                 self.check_current(profile.id, slot)?;
                 let inner = self.open_session(profile).await?;
-                Ok(ManagedSession::new(inner, permit, slot.cancelled.clone()))
+                Ok(ManagedSession::new(inner, permit, slot.cancelled.clone(), locks))
             } => result,
         };
         if result.is_err() {
@@ -423,22 +442,34 @@ impl ConnectionManager {
         profile: ConnectionProfile,
         cached: Option<Arc<CatalogSnapshot>>,
     ) -> impl std::future::Future<Output = Result<Arc<CatalogSnapshot>>> + Send + 'static {
+        self.load_catalog_with_locks(profile, cached, Vec::new())
+    }
+
+    /// Attach the package locks to a newly opened session before publishing it.
+    /// Reused sessions retain their own locks. Dropping a queued request or
+    /// failing driver installation releases the temporary handles.
+    pub fn load_catalog_with_locks(
+        self: &Arc<Self>,
+        profile: ConnectionProfile,
+        cached: Option<Arc<CatalogSnapshot>>,
+        locks: Vec<std::fs::File>,
+    ) -> impl std::future::Future<Output = Result<Arc<CatalogSnapshot>>> + Send + 'static {
         let slot = self.reserve(profile.id);
         let manager = self.clone();
         let request = cached.is_none().then(|| slot.catalog_request());
         async move {
-            if let Some(request) = request {
+            let catalog = if let Some(request) = request {
                 let result = request.get_or_init(|| async {
-                    manager.refresh_catalog(&profile, &slot).await.map_err(|err| format!("{err:#}"))
+                    manager.refresh_catalog(&profile, &slot, locks).await.map_err(|err| format!("{err:#}"))
                 }).await;
                 let catalog = result.as_ref().map_err(|message| anyhow::anyhow!("{message}"))?;
-                manager.check_current(profile.id, &slot)?;
-                Ok(catalog.clone())
+                catalog.clone()
             } else {
-                slot.session.get_or_try_init(|| manager.open_reserved(&profile, &slot)).await?;
-                manager.check_current(profile.id, &slot)?;
-                Ok(cached.expect("a cached catalog skips refresh"))
-            }
+                slot.session.get_or_try_init(|| manager.open_reserved(&profile, &slot, locks)).await?;
+                cached.expect("a cached catalog skips refresh")
+            };
+            manager.check_current(profile.id, &slot)?;
+            Ok(catalog)
         }
     }
 
@@ -446,11 +477,12 @@ impl ConnectionManager {
         &self,
         profile: &ConnectionProfile,
         slot: &SessionSlot,
+        locks: Vec<std::fs::File>,
     ) -> Result<Arc<CatalogSnapshot>> {
         self.check_current(profile.id, slot)?;
         let mut initial = None;
         let session = slot.session.get_or_try_init(|| async {
-            let session = self.open_reserved(profile, slot).await?;
+            let session = self.open_reserved(profile, slot, locks).await?;
             self.check_current(profile.id, slot)?;
             let catalog = tokio::select! {
                 biased;
@@ -478,6 +510,15 @@ impl ConnectionManager {
         ensure_tls_crypto_provider();
         let fut = async {
             let session: Arc<dyn DatabaseSession> = match &profile.engine {
+                #[cfg(feature = "driver-sqlite")]
+                EngineKind::Sqlite if self.desktop_sqlite => {
+                    if crate::external_driver_process::shared_local_file(profile) {
+                        // Apply per-handle cache and authorizer protections inside the app.
+                        Arc::new(crate::sqlite_driver::SqliteSession::connect_local(profile).await?)
+                    } else {
+                        Arc::new(crate::external_driver_process::ExternalProcessSession::isolated_sqlite(profile).await?)
+                    }
+                }
                 engine if is_builtin(engine) => open_native_session(profile).await?,
                 EngineKind::External(driver_id) => {
                     let manifest = self
@@ -495,7 +536,15 @@ impl ConnectionManager {
                     let engine = crate::external_driver_process::package_engine(profile);
                     let manifest = self.packaged_drivers.read().get(engine).cloned()
                         .with_context(|| format!("Install the {} driver to connect", engine.display_name()))?;
-                    Arc::new(self.packaged_pool.connect(profile, &manifest).await?)
+                    // Only a packaged worker can exit and lose its login gate.
+                    // Native drivers retain the original expiry in this process.
+                    let mut session = self.packaged_pool.connect(profile, &manifest).await.inspect_err(|err| {
+                        if let Some(limit) = err.downcast_ref::<LoginLimit>() {
+                            self.server_limits.refused(profile, *limit);
+                        }
+                    })?;
+                    session.login_tracker = self.server_limits.tracker(profile);
+                    Arc::new(session)
                 }
             };
             Ok::<_, anyhow::Error>(session)
@@ -814,7 +863,7 @@ mod tests {
         assert!(!manager.sessions.read().contains_key(&p.id));
         let next = manager.reserve(p.id);
         assert!(pending.await.is_err());
-        assert!(manager.open_reserved(&p, &previous).await.is_err());
+        assert!(manager.open_reserved(&p, &previous, Vec::new()).await.is_err());
         assert!(manager.check_current(p.id, &next).is_ok());
         manager.disconnect(p.id).await
     }

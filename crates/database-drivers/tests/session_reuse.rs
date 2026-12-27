@@ -240,6 +240,43 @@ async fn stale_tabs_cannot_keep_a_transaction_or_reopen_after_disconnect() -> an
 
 #[cfg(feature = "driver-sqlite")]
 #[tokio::test]
+async fn session_owns_package_locks_through_close_and_worker_exit() -> anyhow::Result<()> {
+    use std::fs::File;
+    let manager = Arc::new(ConnectionManager::new()?);
+    let profile = ConnectionProfile::new("locks", EngineKind::Sqlite);
+    let path = std::env::temp_dir().join(format!("kosh-{}.lock", profile.id));
+    let writer = File::create_new(&path)?;
+    let request = |cached| -> anyhow::Result<_> {
+        let lock = File::open(&path)?;
+        lock.try_lock_shared()?;
+        Ok(manager.load_catalog_with_locks(profile.clone(), cached, vec![lock]))
+    };
+    let pending = request(None)?;
+    assert!(writer.try_lock().is_err());
+    drop(pending);
+    writer.try_lock()?;
+    writer.unlock()?;
+    let catalog = request(None)?.await?;
+    let stale = manager.get_session(profile.id).unwrap();
+    let close = manager.disconnect(profile.id);
+    assert!(writer.try_lock().is_err());
+    close.await?;
+    writer.try_lock()?;
+    writer.unlock()?;
+    assert!(stale.ping().await.is_err());
+    request(Some(catalog))?.await?;
+    let stopped = manager.get_session(profile.id).unwrap();
+    assert!(writer.try_lock().is_err());
+    stopped.close().await?;
+    assert!(!manager.is_connected(profile.id));
+    writer.try_lock()?;
+    drop(writer);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[cfg(feature = "driver-sqlite")]
+#[tokio::test]
 async fn abandoned_close_and_manager_drop_revoke_handles() -> anyhow::Result<()> {
     let manager = ConnectionManager::new()?;
     let profile = ConnectionProfile::new("window", EngineKind::Sqlite);

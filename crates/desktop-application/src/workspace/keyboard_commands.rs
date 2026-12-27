@@ -1014,6 +1014,20 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
+        if !self.has_modal_open() && self.activity_key(ev, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.has_modal_open() && shortcut_matches(cx, "focus_activities", &ev.keystroke) {
+            let side = match self.sidebar {
+                super::Sidebar::Activity(i) if i < self.activities.len() => self.sidebar,
+                _ if self.activities.is_empty() => super::Sidebar::Marketplace,
+                _ => super::Sidebar::Activity(0),
+            };
+            self.show_sidebar(side,window,cx);
+            cx.stop_propagation();
+            return;
+        }
         if !self.has_modal_open() && self.files_key(ev, window, cx) {
             cx.stop_propagation();
             return;

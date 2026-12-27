@@ -24,15 +24,19 @@ Table view stays the default. Press **Mod+4** to open SQL above the current resu
 
 **Mod+7** focuses the package search. Choose All, Installed or Available and narrow the list by package type. Press Enter to open the selected details in the work area. From there use **/** to search again, **1**, **2** and **3** to change the filter, or **F** to install a matching file. The minus button hides the sidebar. Select the same activity icon to bring it back. View changes do not run hidden SQL.
 
+**Mod+9** focuses the activity menu. Use Left and Right to switch activities, Up and Down to select a command and Enter to open it. Under **Focus and navigation** you can hide individual icons or the entire bar. Hiding an icon keeps the extension enabled. In **Installed**, open a package to disable it or turn it back on.
+
 See [S3 folders and media](Database-Drivers.md#files-panel-in-development-builds) for **Mod+5**.
 
 ## Start with a connection
 
-The default desktop build includes the MySQL driver. MariaDB uses the same client. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
+A fresh development build includes SQLite. Kosh 0.6.3 ships MySQL and MariaDB together. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
 
 ### Control server load
 
 **Save offline** stores a profile without downloading a driver or making a connection. Use Shift + Enter from a profile field, or Tab to the button and press Enter. Editing an open profile closes the old session on save. Finish transactions first.
+
+After MySQL reports that the server or account has reached its connection limit, the desktop waits 15 seconds before allowing a new login to that endpoint. Account limits affect only the matching username. Wait until a slot is free and connect again. The desktop does not automatically replay SQL.
 
 Select **Sessions** on the status bar, run **Manage connection sessions** in the command palette or press Cmd + Option + C on macOS and Ctrl + Alt + C elsewhere. Open profiles come first. Press R to refresh the snapshot without sending a database query. Use the arrow keys and Enter to edit a profile, connect or disconnect all its tabs. Disconnect asks for confirmation and keeps your SQL text.
 
@@ -64,7 +68,7 @@ Use **Parse URI** or press Enter in the URI field to fill the connection form. A
 
 MySQL, MariaDB, PostgreSQL, Redis, Valkey, MongoDB, ClickHouse, SQL Server, S3 and remote libSQL release idle browsing connections after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
 
-Local and development SQLite profiles share one driver process in groups of up to four. Local libSQL files also use this SQLite package when they have no URI, credentials or custom driver options. Remote libSQL connections use the libSQL package. Every profile has a separate connection, even for in-memory databases. A worker crash disconnects that group. Kosh does not replay queries. For a separate process, select **Dedicated** under **SQLite process** with the mouse or the right arrow. Choose this mode for `ATTACH` and global SQLite settings. The left arrow switches back to **Shared**. Staging, production, URI profiles and community drivers always run separately.
+In the development build, local and development SQLite profiles normally run in the desktop process. Each profile has its own connection. Select **Dedicated** under **SQLite process** for an isolated worker, for example when using `ATTACH`. Staging, production and URI profiles always use separate workers. A worker failure ends its session. Kosh never replays queries after a crash. Local and remote libSQL profiles use the optional libSQL package.
 
 **SQL Console Query Cap** in Settings controls the number of rows in a query preview. For a plain table read such as `SELECT * FROM orders`, MySQL, MariaDB, PostgreSQL and remote libSQL request one extra row to check for more data. Kosh keeps the original text in the editor and history. For joins, filters, locking reads and expressions, add your own `LIMIT` when you want to bound server output. A small result can still require a full scan or sort.
 
@@ -78,9 +82,9 @@ The standard build accepts only a release asset whose length and SHA-256 digest 
 
 | Driver package | Engines |
 | --- | --- |
-| Included | MySQL, MariaDB |
+| Included | SQLite |
+| mysql | MySQL, MariaDB |
 | postgresql | PostgreSQL |
-| sqlite | SQLite and shared local libSQL files |
 | libsql | libSQL and Turso |
 | duckdb | DuckDB |
 | mongodb | MongoDB |
@@ -89,11 +93,11 @@ The standard build accepts only a release asset whose length and SHA-256 digest 
 | sqlserver | SQL Server |
 | s3 | [Amazon S3 and compatible endpoints](Database-Drivers.md#browse-s3-objects) |
 
-Source builds without an index can still use the included MySQL driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
+Source builds without an index can still use the included SQLite driver. Use `cargo build --release --locked -p desktop-application --features bundled` for an offline build with all engines. The source-based Arch, RPM, Nix and Flatpak recipes opt into this mode.
 
 ## Keyboard and mouse
 
-The default shortcuts Mod+4 through Mod+8 now open workbench views. To restore numbered tab selection, clear or reassign those bindings in Settings. Mod means Command on macOS and Control on Linux and Windows.
+The default shortcuts Mod+4 through Mod+9 now open workbench views. To restore numbered tab selection, clear or reassign those bindings in Settings. Mod means Command on macOS and Control on Linux and Windows.
 
 In **Settings → Fonts**, filter by family, then choose **Preview** to see a SQL sample without changing preferences. Apply a family to the interface or choose a monospaced family for the editor. Only selected and previewed fonts are registered for the session.
 
@@ -137,7 +141,7 @@ The status bar adds the desktop and connected driver processes in decimal MB. It
 
 After building the optional drivers for the host with `cargo xtask build`, set `KOSH_DRIVER_DIR` to the absolute path of `dist/drivers`. Build the separate check with `cargo build --locked --release -p desktop-application --features session-check --example session-check`. On a graphical desktop run `python3 scripts/test_desktop_session.py target/release/examples/session-check --require-budget`. On Windows use `python` and append `.exe` to the example path.
 
-The check opens a fresh temporary profile and real window for each process mode, shared and dedicated. Leave the window untouched until it closes. It restores 12 short queries without connecting, then runs five console queries against three independent in-memory SQLite databases. It also tests a failed edit, a corrected edit, duplicate submission, switching tabs during the write and reading back the saved value. It verifies separate temporary tables, each result and the expected driver process IDs. It opens the session list, cancels a disconnect, previews a font and saves a profile offline. It samples the desktop and registered drivers about every five milliseconds. It can miss work during launch or between samples. A run at or above 150,000,000 bytes fails the publication check. A smaller sample describes this workload only. The installer never includes the test example.
+The check opens a fresh temporary profile and real window for each process mode, shared and dedicated. Leave the window untouched until it closes. It restores 12 short queries without connecting, then runs five console queries against three independent in-memory SQLite databases. It also tests a failed edit, a corrected edit, duplicate submission, switching tabs during the write and reading back the saved value. It verifies separate temporary tables, each result and the expected driver process IDs. It opens the session list, cancels a disconnect, previews a font and saves a profile offline. It samples the desktop and registered drivers about every five milliseconds. It can miss work during launch or between samples. Shared mode must stay below 150,000,000 bytes for publication. Dedicated workers add a process per profile. In that mode a run at 150,000,000 bytes triggers a warning and a run at 500,000,000 bytes blocks publication. These checks measure a test workload and impose no runtime memory limit. A smaller sample describes this workload only. The installer never includes the test example.
 
 ## Linux rendering
 
@@ -206,4 +210,4 @@ cargo test --workspace --locked
 The Rust smoke test runs in-memory queries against SQLite, libSQL and DuckDB. Other drivers must reject requests before login. Live connection tests require disposable local servers. The Linux packaging workflow checks the AppImage tool and embedded runtime against pinned SHA-256 hashes. It launches the AppImage on Xvfb, rejects a single-color window, then tests keyboard navigation through the marketplace at 720 × 480. Software Vulkan uses a single sample for paths to reduce buffer memory. Hardware rendering retains multisampling where supported.
 
 
-The Linux session test launches the extracted RPM in a private Xvfb display. It restores twelve SQL tabs without opening a database, runs four queries through keyboard shortcuts and checks the saved SQL and database for each one. It checks both modes. Three SQLite sessions must keep the same shared process or three dedicated processes. The fourth query must reuse the first profile. The test reports idle CPU, the desktop resident high-water mark and samples of combined desktop and driver RSS. The larger memory value must stay below 150,000,000 bytes when publishing. Rehearsals report an overrun as a warning so installer verification can finish. Passing this workload alone cannot establish an upper bound for all sessions.
+The Linux session test launches the extracted RPM in a private Xvfb display. It restores twelve SQL tabs without opening a database, runs four queries through keyboard shortcuts and checks the saved SQL and database for each one. It checks both modes. Three SQLite sessions must use the desktop process or three dedicated workers. The fourth query must reuse the first profile. The test reports idle CPU, the desktop resident high-water mark and samples of combined desktop and driver RSS. The larger measurement must stay below 150,000,000 bytes in shared mode and 500,000,000 bytes in dedicated mode when publishing. Dedicated mode also warns at 150,000,000 bytes. Rehearsals report an overrun as a warning so installer verification can finish. Passing this workload alone cannot establish an upper bound for all sessions.

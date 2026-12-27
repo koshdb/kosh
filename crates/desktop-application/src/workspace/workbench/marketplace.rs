@@ -160,13 +160,34 @@ fn data_rows(host: &ExtensionHost, page: Page, filter: MarketFilter, current: &s
     }
     if filter.includes(true) {
         if page == Page::Extensions {
+            for ext in extensions.iter().filter(|e| e.is_builtin) {
+                let manifest = &ext.manifest;
+                if matches!(manifest.id.as_str(), "koshdb.db-client" | "koshdb.mcp") {
+                    rows.push(Row {
+                        title: manifest.name.clone(),
+                        detail: if manifest.enabled {
+                            "Included · Enabled"
+                        } else {
+                            "Included · Disabled"
+                        }
+                        .into(),
+                        icon: if manifest.id == "koshdb.db-client" {
+                            IconName::Database
+                        } else {
+                            IconName::Puzzle
+                        },
+                        action: Choice::TogglePack(manifest.id.clone(), !manifest.enabled),
+                    });
+                }
+            }
             // Native drivers and scripts have separate permissions in Tools.
             rows.extend(
                 extensions
                     .into_iter()
                     .map(|ext| ext.manifest)
                     .filter(|m| {
-                        !m.snippets.is_empty()
+                        (!m.snippets.is_empty() || !m.contributes.is_empty())
+                            && !matches!(m.id.as_str(), "koshdb.db-client" | "koshdb.mcp")
                             && m.entry_script.is_none()
                             && m.driver.is_none()
                             && m.theme_file.is_none()
@@ -174,8 +195,12 @@ fn data_rows(host: &ExtensionHost, page: Page, filter: MarketFilter, current: &s
                     .map(|m| Row {
                         title: m.name,
                         detail: format!(
-                            "{} snippets · {}",
-                            m.snippets.len(),
+                            "{} · {}",
+                            if m.contributes.activities.is_empty() {
+                                format!("{} snippets", m.snippets.len())
+                            } else {
+                                format!("{} views", m.contributes.activities.len())
+                            },
                             if m.enabled { "Disable" } else { "Enable" }
                         ),
                         icon: IconName::Braces,
@@ -268,6 +293,10 @@ impl KoshWorkspace {
         if !page.install_from_file() {
             return;
         }
+        if matches!(page, Page::Drivers | Page::Repair(_)) && !self.require_db_extension(window, cx)
+        {
+            return;
+        }
         let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -296,6 +325,7 @@ impl KoshWorkspace {
                 }
                 run_on_tokio(manager.runtime(), async move {
                     if matches!(page, Page::Drivers | Page::Repair(_)) {
+                        let _client = host.acquire_database_client()?;
                         let repair = if let Page::Repair(engine) = page {
                             Some(engine)
                         } else {
@@ -320,6 +350,7 @@ impl KoshWorkspace {
                     Ok(None) => return,
                     Ok(Some((name, pack_id))) => {
                         this.sync_completion_context();
+                        this.refresh_extension_views(cx);
                         if active {
                             if let Some(pack_id) = pack_id {
                                 this.reveal_installed_pack(page, pack_id, window, cx);
@@ -332,13 +363,17 @@ impl KoshWorkspace {
                                 let engine = EngineKind::all_builtin()
                                     .iter()
                                     .find(|e| e.display_name() == name);
-                                this.open_catalog(
-                                    page,
-                                    MarketFilter::Installed,
-                                    engine.map(|e| e.id()),
-                                    window,
-                                    cx,
-                                );
+                                if let Some(engine) = engine {
+                                    this.reveal_installed_pack(page, engine.id(), window, cx);
+                                } else {
+                                    this.open_catalog(
+                                        page,
+                                        MarketFilter::Installed,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }
                         }
                         (ToastLevel::Success, format!("{name} installed"))

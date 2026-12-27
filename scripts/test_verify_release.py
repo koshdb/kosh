@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import shutil
 import tempfile
@@ -7,6 +9,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from test_desktop_session import verify as verify_session
+from test_packaged_desktop import verify_drivers
 from update_registry_manifests import update_aur_packages, update_flatpak_manifest
 from verify_release import ARCHES, DRIVERS, PLATFORMS, digest, verify
 
@@ -33,6 +36,26 @@ class SourcePackages(unittest.TestCase):
                 self.assertEqual("--features bundled" in build, bundled)
 
 
+class PackagedDesktop(unittest.TestCase):
+    def test_only_sqlite_included_and_all_other_engines_installable(self):
+        optional = DRIVERS | {"mariadb", "valkey"}
+        sqlite = dict(id="sqlite", included=True, package=False)
+        records = [sqlite] + [dict(id=f, included=False, package=True) for f in optional]
+        verify_drivers(records, "0.6.4")
+        for engine in records:
+            for field in ("included", "package"):
+                broken = [dict(d) for d in records]
+                broken[records.index(engine)][field] = not engine[field]
+                with self.subTest(engine=engine["id"], field=field), self.assertRaises(ValueError):
+                    verify_drivers(broken, "0.6.4")
+
+    def test_duplicated_engine_does_not_mask_a_missing_alias(self):
+        records = [dict(id="sqlite", included=True, package=False)]
+        records.extend(dict(id=f, included=False, package=True) for f in DRIVERS)
+        with self.assertRaisesRegex(ValueError, "registrations"):
+            verify_drivers(records + [records[1], records[1]], "0.6.4")
+
+
 class SessionBudget(unittest.TestCase):
     def test_strict_decimal_limit(self):
         result = "KOSH_SESSION offline=50000000 combined={} samples=600"
@@ -40,6 +63,19 @@ class SessionBudget(unittest.TestCase):
         for peak in (150_000_000, 150_000_001):
             with self.assertRaisesRegex(SystemExit, "150 MB"):
                 verify_session(result.format(peak), True)
+
+    def test_dedicated_workers_warn_at_target_and_stop_at_publication_threshold(self):
+        result = "KOSH_SESSION offline=50000000 combined={} samples=600"
+        for peak in (150_000_000, 499_999_999):
+            with redirect_stdout(StringIO()) as log:
+                verify_session(result.format(peak), True, "dedicated")
+            self.assertIn("::warning::", log.getvalue())
+        for peak in (500_000_000, 500_000_001):
+            with self.assertRaisesRegex(SystemExit, "500 MB"):
+                verify_session(result.format(peak), True, "dedicated")
+        with redirect_stdout(StringIO()) as log:
+            verify_session(result.format(500_000_000), False, "dedicated")
+        self.assertIn("::warning::", log.getvalue())
 
     def test_incomplete_or_inconsistent_session_fails_even_in_rehearsal(self):
         result = "KOSH_SESSION offline=50000000 combined=60000000 samples=600"
@@ -61,7 +97,7 @@ class ReleaseAssets(unittest.TestCase):
             (self.assets / f"Kosh-1.0.0-{name}").write_bytes(b"installer")
         for arch, win, deb in ARCHES:
             for name in (f"{arch}.msi", f"{arch}.msix", f"{arch}-windows.zip",
-                         f"{arch}.AppImage", f"{arch}.rpm", f"{deb}.deb"):
+                         f"{arch}.AppImage", f"{arch}.flatpak", f"{arch}.rpm", f"{deb}.deb"):
                 (self.assets / f"Kosh-1.0.0-{name}").write_bytes(b"installer")
             msi = self.assets / f"Kosh-1.0.0-{arch}.msi"
             metadata = dict(product_code="{" + str(uuid4()) + "}", msi=msi.name,
@@ -86,8 +122,16 @@ class ReleaseAssets(unittest.TestCase):
     def test_complete(self):
         verify("1.0.0", self.assets, self.metadata)
 
+    def test_reject_previous_driver_set(self):
+        path = next(self.assets.glob("kosh-drivers-*.json"))
+        entries = json.loads(path.read_bytes())
+        entries["sqlite"] = entries.pop("mysql")
+        path.write_text(json.dumps(entries))
+        with self.assertRaisesRegex(ValueError, "Unexpected driver list"):
+            verify("1.0.0", self.assets, self.metadata)
+
     def test_corruption_or_omission(self):
-        for pattern in ("*.msi", "kosh-driver-sqlite-*.exe", "*.AppImage", "*.msix", "*.pkg", "*.json"):
+        for pattern in ("*.msi", "kosh-driver-mysql-*.exe", "*.AppImage", "*.flatpak", "*.msix", "*.pkg", "*.json"):
             path = next(self.assets.glob(pattern))
             original = path.read_bytes()
             with self.subTest(pattern=pattern):

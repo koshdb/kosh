@@ -1,3 +1,4 @@
+use ui_components::Disableable as _;
 use gpui::{
     Context,
     InteractiveElement as _, IntoElement,
@@ -389,7 +390,7 @@ impl KoshWorkspace {
                                                     cx.notify();
                                                     return;
                                                 }
-                                                this.manager.replace_external_drivers(this.extensions.external_drivers());
+                                                this.refresh_extension_views(cx);
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 let _ = window;
@@ -483,13 +484,15 @@ impl KoshWorkspace {
                                                     .ghost()
                                                     .with_size(btn_sz)
                                                     .label("Remove")
+                                                    .disabled(ext.is_builtin)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if !this.may_toggle(&id_rm, false, cx) { return; }
                                                         if let Err(error) = this.extensions.remove_extension(&id_rm) {
                                                             this.status_notice = format!("Could not remove extension. {error:#}");
                                                             cx.notify();
                                                             return;
                                                         }
-                                                        this.manager.replace_external_drivers(this.extensions.external_drivers());
+                                                        this.refresh_extension_views(cx);
                                                         this.sync_completion_context();
                                                         this.apply_preferences(cx);
                                                         this.status_notice = "Removed extension.".to_string();
@@ -497,12 +500,13 @@ impl KoshWorkspace {
                                                     })),
                                             )
                                             .child(Switch::new(SharedString::from(format!("ext-sw-{id}"))).with_size(in_sz).checked(enabled).on_click(cx.listener(move |this, val, _, cx| {
+                                                if !this.may_toggle(&id, *val, cx) {return;}
                                                 if let Err(error) = this.extensions.set_extension_enabled(&id, *val) {
                                                     this.status_notice = format!("Could not change extension. {error:#}");
                                                     cx.notify();
                                                     return;
                                                 }
-                                                this.manager.replace_external_drivers(this.extensions.external_drivers());
+                                                this.refresh_extension_views(cx);
                                                 this.sync_completion_context();
                                                 this.apply_preferences(cx);
                                                 cx.notify();
@@ -900,7 +904,7 @@ impl KoshWorkspace {
                 Ok(m) => {
                     self.ext_install_source_input
                         .update(cx, |i, cx| i.set_value("", window, cx));
-                    self.manager.replace_external_drivers(self.extensions.external_drivers());
+                    self.refresh_extension_views(cx);
                     self.sync_completion_context();
                     self.apply_preferences(cx);
                     self.status_notice = format!("Installed extension: {} v{}", m.name, m.version);
@@ -934,7 +938,7 @@ impl KoshWorkspace {
                     Ok(m) => {
                         this.ext_install_source_input
                             .update(cx, |i, cx| i.set_value("", window, cx));
-                        this.manager.replace_external_drivers(this.extensions.external_drivers());
+                        this.refresh_extension_views(cx);
                         this.sync_completion_context();
                         this.apply_preferences(cx);
                         this.status_notice =

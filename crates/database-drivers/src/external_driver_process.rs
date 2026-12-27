@@ -15,15 +15,20 @@ use crate::session_manager::{DatabaseSession, ObjectKind};
 mod local;
 pub use local::PackagedDriverPool;
 
-/// Select the same verified executable for consent, registration and login.
-/// The profile keeps its original engine and its own connection.
-pub fn package_engine(profile: &ConnectionProfile) -> &EngineKind {
-    if local::eligible(profile) {
-        &EngineKind::Sqlite
-    } else {
-        &profile.engine
+/// Resolve aliases to their verified package while preserving the engine on the wire.
+pub fn package_family(engine: &EngineKind) -> &EngineKind {
+    match engine {
+        EngineKind::MariaDb => &EngineKind::MySql,
+        EngineKind::Valkey => &EngineKind::Redis,
+        _ => engine,
     }
 }
+
+pub fn package_engine(profile: &ConnectionProfile) -> &EngineKind {
+    package_family(&profile.engine)
+}
+
+pub(crate) use local::eligible as shared_local_file;
 
 enum Transport {
     Dedicated(Box<RpcIo>),
@@ -39,7 +44,7 @@ struct RpcIo {
 
 // Keep unrelated shell credentials and loader overrides out of the child process.
 // Native packages still run with the current user's file and network access.
-fn driver_command(executable: &str) -> Command {
+fn driver_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(executable);
     cmd.env_clear();
     for name in [
@@ -56,6 +61,7 @@ fn driver_command(executable: &str) -> Command {
 
 /// Hosts a native database driver via the SDK's framed stdio protocol.
 pub struct ExternalProcessSession {
+    pub(crate) login_tracker: Option<crate::session_manager::LoginTracker>,
     io: Mutex<Transport>,
     pid: u32,
     timeout: std::time::Duration,
@@ -71,20 +77,19 @@ impl RpcIo {
         if shared {
             cmd.arg("--local-sqlite");
         }
-        cmd.args(&manifest.args)
-            .kill_on_drop(true)
+        cmd.args(&manifest.args);
+        Self::start(cmd, &manifest.name)
+    }
+
+    fn start(mut cmd: Command, name: &str) -> Result<Self> {
+        cmd.kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         #[cfg(target_os = "windows")]
         cmd.creation_flags(0x0800_0000);
 
-        let mut child = cmd.spawn().with_context(|| {
-            format!(
-                "Failed spawning external driver '{}' ({})",
-                manifest.name, manifest.executable
-            )
-        })?;
+        let mut child = cmd.spawn().with_context(|| format!("Failed to start {name} driver"))?;
 
         let stdin = child
             .stdin
@@ -114,6 +119,16 @@ impl PackagedDriverPool {
 }
 
 impl ExternalProcessSession {
+    /// Only a desktop binary which implements the private SQLite entry point opts in.
+    /// Never resolve a legacy downloaded SQLite executable or a program on PATH.
+    #[cfg(feature = "driver-sqlite")]
+    pub(crate) async fn isolated_sqlite(profile: &ConnectionProfile) -> Result<Self> {
+        let mut command = driver_command(std::env::current_exe()?);
+        command.arg(crate::worker::SQLITE_WORKER_ARG);
+        let io = RpcIo::start(command, "SQLite")?;
+        Self::start(profile, Transport::Dedicated(Box::new(io))).await
+    }
+
     pub async fn connect(profile: &ConnectionProfile, manifest: &DriverManifest) -> Result<Self> {
         Self::start(profile, Transport::Dedicated(Box::new(RpcIo::spawn(manifest, false)?))).await
     }
@@ -126,10 +141,15 @@ impl ExternalProcessSession {
         let session = Self {
             pid,
             io: Mutex::new(io),
-            timeout: crate::session_manager::query_timeout_for(profile),
+            // Let the S3 HTTP timeout return a normal, framed error before
+            // considering the worker unresponsive and retiring the session.
+            timeout: crate::session_manager::query_timeout_for(profile)
+                + if profile.engine == EngineKind::S3 { std::time::Duration::from_secs(2) }
+                  else { std::time::Duration::ZERO },
             next_id: AtomicU64::new(1),
             engine: profile.engine.clone(),
             database: parking_lot::RwLock::new(Some(profile.database.clone())),
+            login_tracker: None,
             capabilities: std::sync::OnceLock::new(),
         };
 
@@ -211,6 +231,12 @@ impl ExternalProcessSession {
             let _ = self.capabilities.set(capabilities);
         }
         if !resp.ok {
+            if let Some(limit) = resp.login_limit {
+                if let Some(tracker) = &self.login_tracker {
+                    tracker.record(limit);
+                }
+                return Err(anyhow::Error::new(limit).context(resp.error.unwrap_or_else(|| limit.to_string())));
+            }
             bail!(
                 resp.error
                     .unwrap_or_else(|| "Unknown external driver error".into())
@@ -413,6 +439,7 @@ mod tests {
             next_id: AtomicU64::new(1),
             engine: EngineKind::External("fixture".into()),
             database: parking_lot::RwLock::new(Some("sales".into())),
+            login_tracker: None,
             capabilities: Default::default(),
         };
         let mut reply = RpcResponse {
@@ -420,6 +447,7 @@ mod tests {
             ok: true,
             result: Some(DriverRpcResult::Ack),
             active_database: None,
+            login_limit: None,
             error: None,
             capabilities: None,
         };

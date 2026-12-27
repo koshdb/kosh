@@ -100,7 +100,7 @@ impl KoshWorkspace {
 
     pub(super) fn toggle_setting_row(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         title: &str,
         subtitle: &str,
         checked: bool,
@@ -109,6 +109,7 @@ impl KoshWorkspace {
     ) -> impl IntoElement {
         let on_click = std::rc::Rc::new(on_click);
         let on_click_lbl = on_click.clone();
+        let id = id.into();
         h_flex()
             .w_full()
             .py_0p5()
@@ -1508,7 +1509,7 @@ impl KoshWorkspace {
                             .items_center()
                             .child(field_label("SQLite process"))
                             .children([
-                                (false, "Shared", "Use less memory. Connections stay separate, but a crash affects the group."),
+                                (false, if modal.engine == EngineKind::Sqlite { "In app" } else { "Shared" }, "Use less memory. Each profile keeps a separate database handle."),
                                 (true, "Dedicated", "Separate process for this connection. Allows ATTACH and global SQLite settings."),
                             ].into_iter().map(|(isolated, label, hint)| {
                                 let button = Button::new(label)

@@ -18,7 +18,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 const CAPACITY: usize = 4;
 
-pub(super) fn eligible(profile: &ConnectionProfile) -> bool {
+pub(crate) fn eligible(profile: &ConnectionProfile) -> bool {
     let path = profile
         .file_path
         .as_deref()
@@ -249,10 +249,11 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_local_libsql_files_use_the_sqlite_package() {
+    fn local_libsql_files_share_a_libsql_worker_and_never_use_a_sqlite_package() {
         let mut p = ConnectionProfile::new("test", EngineKind::LibSql);
         p.file_path = Some("retail.db".into());
         assert!(eligible(&p));
+        assert_eq!(crate::external_driver_process::package_engine(&p), &EngineKind::LibSql);
         for uri in ["https://host", "http://host", "libsql://host", "file:retail.db"] {
             p.uri = Some(uri.into());
             assert!(!eligible(&p));

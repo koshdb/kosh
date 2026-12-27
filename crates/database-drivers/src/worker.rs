@@ -109,8 +109,28 @@ impl ExternalDriver for Driver {
     }
 }
 
-/// Serve a driver over stdin and stdout. Only the packaged SQLite worker
-/// provides a second connector for isolated local handles on a shared pipe.
+#[cfg(feature = "driver-sqlite")]
+pub const SQLITE_WORKER_ARG: &str = "--sqlite-worker";
+
+/// The desktop launches itself in this mode for one isolated SQLite profile.
+/// Keep the worker independent of UI, extensions, profile storage and networking.
+#[cfg(feature = "driver-sqlite")]
+pub fn serve_isolated_sqlite() -> Result<()> {
+    let connector: Connector = |profile| {
+        Box::pin(async move {
+            anyhow::ensure!(profile.engine == database_domain::EngineKind::Sqlite, "Expected SQLite");
+            let db = crate::sqlite_driver::SqliteSession::connect(profile).await?;
+            Ok(Arc::new(db) as Arc<dyn DatabaseSession>)
+        })
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve_stdio(Driver::new(connector)))
+}
+
+/// Local SQLite-compatible adapters can provide a second connector for
+/// independent database handles sharing one process.
 pub async fn serve(connect: Connector, local_sqlite: Option<Connector>) -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--local-sqlite")) {
         return local::serve(local_sqlite.context("Local SQLite mode is unavailable")?).await;

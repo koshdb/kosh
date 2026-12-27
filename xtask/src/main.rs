@@ -12,7 +12,7 @@ use std::{
 
 // This order is also the canonical order in the release index.
 const FAMILIES: &[(&str, &str)] = &[
-    ("sqlite", "driver-sqlite"),
+    ("mysql", "driver-mysql"),
     ("postgresql", "driver-postgres"),
     ("libsql", "driver-libsql,driver-sqlite"),
     ("duckdb", "driver-duckdb"),
@@ -242,19 +242,19 @@ mod tests {
     #[test]
     fn families_and_platforms() {
         assert_eq!(options("build").unwrap().families.len(), 9);
-        let subset = options("verify --only sqlite redis --target x86_64-pc-windows-msvc").unwrap();
+        let subset = options("verify --only mysql redis --target x86_64-pc-windows-msvc").unwrap();
         assert!(subset.action == Action::Verify);
         assert!(options("smoke").unwrap().action == Action::Smoke);
-        assert!(options("smoke --only sqlite").is_err());
-        assert_eq!(subset.families, ["sqlite", "redis"]);
+        assert!(options("smoke --only mysql").is_err());
+        assert_eq!(subset.families, ["mysql", "redis"]);
         assert_eq!(
             asset_name("redis", &subset.target.unwrap()),
             format!("kosh-driver-redis-{VERSION}-x86_64-pc-windows-msvc.exe")
         );
         for invalid in [
             "build --only",
-            "verify --only mysql",
-            "build --only sqlite sqlite",
+            "verify --only sqlite",
+            "build --only mysql mysql",
             "build --target ../other",
             "build --target x-y-../z",
             "deploy",
@@ -268,8 +268,8 @@ mod tests {
         let dir = env::temp_dir().join(format!("kosh-drivers-{}", std::process::id()));
         fs::create_dir(&dir)?;
         let target = "aarch64-apple-darwin";
-        let families = ["sqlite"];
-        let name = asset_name("sqlite", target);
+        let families = ["mysql"];
+        let name = asset_name("mysql", target);
         let file = dir.join(&name);
         assert!(index(&dir, target, &families).is_err());
         fs::write(&file, b"")?;
@@ -277,10 +277,10 @@ mod tests {
         fs::write(&file, b"abc")?;
         let expected = index(&dir, target, &families)?;
         let entry: serde_json::Value = serde_json::from_slice(&expected)?;
-        assert_eq!(entry["sqlite"]["bytes"], 3);
-        assert_eq!(entry["sqlite"]["asset"], name);
+        assert_eq!(entry["mysql"]["bytes"], 3);
+        assert_eq!(entry["mysql"]["asset"], name);
         assert_eq!(
-            entry["sqlite"]["sha256"],
+            entry["mysql"]["sha256"],
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         fs::write(&file, b"abd")?;

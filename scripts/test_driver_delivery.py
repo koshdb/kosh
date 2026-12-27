@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import threading
 
+from verify_release import DRIVERS
+
 
 def certificate(folder):
     def openssl(*args):
@@ -40,9 +42,10 @@ def main():
         ["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
     index = json.loads((drivers / f"kosh-drivers-{version}-{target}.json").read_bytes())
     assets = {entry["asset"] for entry in index.values()}
-    if len(assets) != 9 or any(Path(name).name != name for name in assets):
+    expected_assets = {f"kosh-driver-{family}-{version}-{target}" for family in DRIVERS}
+    if set(index) != DRIVERS or assets != expected_assets:
         raise ValueError("Invalid fixture driver index")
-    sqlite = index["sqlite"]["asset"]
+    mysql = index["mysql"]["asset"]
     prefix = f"/koshdb/kosh/releases/download/v{version}/"
     requests = Counter()
 
@@ -56,7 +59,7 @@ def main():
                 self.send_error(400)
                 return
             requests[name] += 1
-            attempt = requests[name] if name == sqlite else 0
+            attempt = requests[name] if name == mysql else 0
             if attempt == 1:
                 self.send_error(503)
                 return
@@ -91,10 +94,10 @@ def main():
                 server.shutdown()
                 worker.join()
     expected = Counter(assets)
-    expected[sqlite] += 3
+    expected[mysql] += 3
     if requests != expected:
         raise ValueError(f"Unexpected requests: {requests}")
-    print("Nine verified packages, three rejected responses and one shared SQLite download.")
+    print("Nine verified packages, three rejected responses and one shared MySQL/MariaDB download.")
 
 
 if __name__ == "__main__":

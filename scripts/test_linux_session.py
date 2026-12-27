@@ -1,23 +1,20 @@
-"""Exercise a packaged desktop with real SQLite processes on a private X display."""
+"""Exercise in-process and isolated SQLite sessions on a private X display."""
 
 import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import time
 import uuid
 
-LIMIT = 150_000_000
+from test_desktop_session import check_budget
 
 
-def fixture(home, driver, version, isolated):
+def fixture(home, isolated):
     config = home / "config/kosh"
-    package = config / "drivers" / version / driver.name
-    package.parent.mkdir(parents=True)
-    shutil.copy2(driver, package)
+    config.mkdir(parents=True)
     profiles = [
         dict(id=str(uuid.uuid4()), name=f"fixture-{i}", engine={"kind": "Sqlite"},
              host="127.0.0.1", port=None, database=":memory:", username="",
@@ -42,7 +39,7 @@ def fixture(home, driver, version, isolated):
         "console_tabs": {"tabs": tabs, "active_idx": 0},
     }.items():
         (config / f"{name}.json").write_text(json.dumps(data))
-    return config, package
+    return config
 
 
 def memory(pid):
@@ -65,7 +62,7 @@ def children(pid):
     return result
 
 
-def exercise(app, config, package, display, isolated):
+def exercise(app, config, display, isolated):
     peak = 0
     drivers = set()
 
@@ -121,13 +118,16 @@ def exercise(app, config, package, display, isolated):
                 and latest["sql"].rstrip(";") == f"SELECT {index + 1} AS result"):
             raise RuntimeError(f"Unexpected query or connection in tab {index + 1}")
         pids = sample()
-        expected = min(index + 1, 3) if isolated else 1
+        expected = min(index + 1, 3) if isolated else 0
         if not drivers <= pids or len(pids) != expected:
             raise RuntimeError("Unexpected driver count or replacement")
         for pid in pids:
-            if not Path(f"/proc/{pid}/exe").samefile(package):
+            if not Path(f"/proc/{pid}/exe").samefile(f"/proc/{app.pid}/exe"):
                 raise RuntimeError("Unexpected child executable")
         drivers = pids
+
+    if (config / "drivers").exists() and any((config / "drivers").rglob("kosh-driver-*")):
+        raise RuntimeError("SQLite created a downloadable driver in a fresh profile")
 
     # Keep the results visible with focus back in the editor while idle.
     def cpu_ticks():
@@ -151,8 +151,6 @@ def exercise(app, config, package, display, isolated):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path)
-    parser.add_argument("driver", type=Path)
-    parser.add_argument("version")
     parser.add_argument("--require-budget", action="store_true")
     args = parser.parse_args()
     # Exercise both a fresh dock and a real restored layout. The very first
@@ -164,7 +162,7 @@ def main():
 def run_session(args, isolated, layout=None):
     with tempfile.TemporaryDirectory(prefix="kosh-session-") as directory:
         home = Path(directory)
-        config, package = fixture(home, args.driver, args.version, isolated)
+        config = fixture(home, isolated)
         dock = config / "workspace_layout.json"
         if layout is not None:
             dock.write_bytes(layout)
@@ -182,15 +180,12 @@ def run_session(args, isolated, layout=None):
                 env["DISPLAY"] = f":{int(x.stdout.readline())}"
                 with subprocess.Popen([args.desktop.resolve()], env=env) as app:
                     try:
-                        peak = exercise(app, config, package, env, isolated)
+                        peak = exercise(app, config, env, isolated)
                     finally:
                         app.terminate()
             finally:
                 x.terminate()
-        if peak >= LIMIT:
-            if args.require_budget:
-                raise SystemExit("Desktop and drivers exceeded the 150 MB memory budget")
-            print("::warning::Desktop and drivers exceeded the 150 MB memory budget")
+        check_budget(peak, args.require_budget, dedicated=isolated)
         return dock.read_bytes()
 
 

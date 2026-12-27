@@ -237,6 +237,10 @@ impl ExtensionHost {
     }
 
     fn reload(&self) -> Result<()> {
+        self.reload_using(None)
+    }
+
+    fn reload_using(&self, override_disabled: Option<std::collections::BTreeSet<String>>) -> Result<()> {
         let mut paths = Vec::new();
         for entry in fs::read_dir(&self.extensions_dir)? {
             let entry = entry?;
@@ -261,7 +265,14 @@ impl ExtensionHost {
             st.ui_overrides = None;
         }
 
-        let mut loaded_list: Vec<LoadedExtension> = Vec::new();
+        let disabled = override_disabled.unwrap_or_else(|| {
+            crate::shell::disabled(&self.config_dir).unwrap_or_else(|err| {
+                self.state.lock().report_issue(&format!("Cannot read feature settings: {err}"));
+                crate::shell::BUILTINS.into_iter().map(String::from).collect()
+            })
+        });
+        let mut loaded_list = crate::shell::defaults(&disabled);
+        let mut pending = Vec::new();
 
         for dir in paths {
             if !dir.join("extension.toml").exists() {
@@ -276,6 +287,11 @@ impl ExtensionHost {
                     continue;
                 }
             };
+            pending.push((dir, manifest));
+        }
+        // Resolve consumers before drivers, regardless of directory names.
+        pending.sort_by_key(|(_, m)| m.kind == crate::ExtensionKind::Driver || m.driver.is_some());
+        for (dir, manifest) in pending {
             if loaded_list.iter().any(|ext| ext.manifest.id == manifest.id) {
                 self.state
                     .lock()
@@ -284,7 +300,13 @@ impl ExtensionHost {
             }
             let status = if !manifest.enabled {
                 "Disabled".into()
-            } else if let Err(err) = self.activate(&dir, &manifest, &mut engine) {
+            } else if manifest.driver.as_ref().is_some_and(|d|
+                self.state.lock().drivers.iter().any(|other| d.id == other.id)) {
+                let message = format!("{} failed: duplicate driver ID", manifest.id);
+                self.state.lock().report_issue(&message);
+                message
+            } else if let Err(err) = crate::shell::check_driver(&manifest, &loaded_list)
+                .and_then(|_| self.activate(&dir, &manifest, &mut engine)) {
                 let message = format!("{} failed: {err}", manifest.id);
                 self.state.lock().report_issue(&message);
                 message
@@ -398,6 +420,20 @@ impl ExtensionHost {
         self.state.lock().drivers.clone()
     }
 
+    /// Resolve the runtime driver ID, which may differ from the package ID.
+    /// Activation already checked both sides of the host declaration.
+    pub fn driver_packages(&self, driver_id: &str) -> Option<(String, String)> {
+        let loaded = self.loaded.lock();
+        let ext = loaded.iter().find(|e| e.status == "Active"
+            && e.manifest.driver.as_ref().is_some_and(|d| d.id == driver_id))?;
+        let host = ext.manifest.contributes.requires_extension.as_deref().unwrap_or(crate::shell::DB_CLIENT);
+        Some((ext.manifest.id.clone(), host.into()))
+    }
+
+    pub fn active(&self, id: &str) -> bool {
+        self.loaded.lock().iter().any(|e| e.manifest.id == id && e.status == "Active")
+    }
+
     pub fn loaded_extensions(&self) -> Vec<LoadedExtension> {
         self.loaded.lock().clone()
     }
@@ -443,8 +479,98 @@ impl ExtensionHost {
         Ok(dir)
     }
 
+    fn feature_lock(&self, name: &str) -> Result<fs::File> {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.config_dir.join(name))
+            .context("Could not open the extension settings lock")
+    }
+
+    /// Hold the returned handle through driver setup, use and disconnect.
+    /// Recheck policy under the lock since another desktop may have changed it.
+    pub fn acquire_database_client(&self) -> Result<fs::File> {
+        let file = self.feature_lock("database-client.lock")?;
+        file.try_lock_shared().context("Database Client settings are changing. Try again.")?;
+        anyhow::ensure!(
+            self.active(crate::shell::DB_CLIENT)
+                && !crate::shell::disabled(&self.config_dir)?.contains(crate::shell::DB_CLIENT),
+            "Database Client is disabled. Reload extensions and enable Database Client first."
+        );
+        Ok(file)
+    }
+
+    fn package_lock(&self, id: &str) -> Result<fs::File> {
+        let slug = extension_slug(id)?;
+        self.feature_lock(&format!("package-{slug}.lock"))
+    }
+
+    fn exclusive_package_lock(&self, id: &str) -> Result<fs::File> {
+        let file = self.package_lock(id)?;
+        file.try_lock().context("Disconnect sessions using this package in all windows first.")?;
+        Ok(file)
+    }
+
+    /// A driver and its host may be managed from another desktop. Check each
+    /// manifest after locking to reject a stale enabled state or changed host.
+    pub fn acquire_driver_packages(&self, driver: &str) -> Result<Vec<fs::File>> {
+        let (package, host) = self.driver_packages(driver).context("Driver is not enabled")?;
+        let mut files = Vec::with_capacity(2);
+        for id in [&package, &host] {
+            if id == crate::shell::DB_CLIENT {
+                files.push(self.acquire_database_client()?);
+                continue;
+            }
+            let file = self.package_lock(id)?;
+            file.try_lock_shared().context("Driver settings are changing. Try again.")?;
+            let current = read_manifest(&self.extension_dir(id)?)?;
+            let loaded = self.loaded.lock();
+            let expected = loaded.iter().find(|e| e.manifest.id == *id && e.status == "Active")
+                .context("Reload extensions before connecting")?;
+            anyhow::ensure!(
+                current.enabled && serde_json::to_value(&current)? == serde_json::to_value(&expected.manifest)?,
+                "Driver settings changed. Reload extensions before connecting."
+            );
+            files.push(file);
+        }
+        Ok(files)
+    }
+
     pub fn set_extension_enabled(&self, ext_id: &str, enabled: bool) -> Result<()> {
         let _guard = self.changes.lock();
+        if crate::shell::BUILTINS.contains(&ext_id) {
+            // The state file is atomically replaced. Lock a stable sibling
+            // across read, validation and publish so two desktops cannot
+            // overwrite each other's changes to the MCP launch policy.
+            let policy_lock = self.feature_lock("disabled-features.lock")?;
+            policy_lock.try_lock().context(
+                "Could not lock extension settings. Retry after the other window finishes saving.",
+            )?;
+            let _exclusive = if ext_id == crate::shell::DB_CLIENT && !enabled {
+                let lock = self.feature_lock("database-client.lock")?;
+                lock.try_lock().context(
+                    "Disconnect sessions and finish driver installs in all windows before disabling Database Client.",
+                )?;
+                Some(lock)
+            } else {
+                None
+            };
+            let path = self.config_dir.join(crate::shell::STATE_FILE);
+            let mut disabled = crate::shell::disabled(&self.config_dir)?;
+            if enabled { disabled.remove(ext_id); } else { disabled.insert(ext_id.into()); }
+            let bytes = serde_json::to_vec(&disabled)?;
+            // A separate stdio process reads this file as its authorization
+            // gate. Publish the new policy only after validating activation.
+            self.reload_using(Some(disabled))?;
+            if let Err(err) = self.check_loaded(ext_id, enabled).and_then(|_| write_file(&path, &bytes)) {
+                self.reload().context("Could not restore the previous extension state")?;
+                return Err(err);
+            }
+            return Ok(());
+        }
+        let _exclusive = self.exclusive_package_lock(ext_id)?;
         let dir = self.extension_dir(ext_id)?;
         let path = dir.join("extension.toml");
         let original = read_asset(&dir, "extension.toml")?;
@@ -543,6 +669,7 @@ impl ExtensionHost {
             entry_script: None,
             theme_file: Some("theme.json".to_string()),
             driver: None,
+            contributes: Default::default(),
             snippets: Vec::new(),
         };
         extension_slug(&manifest.id)?;
@@ -613,6 +740,7 @@ impl ExtensionHost {
             entry_script: Some("init.rhai".to_string()),
             theme_file: None,
             driver: None,
+            contributes: Default::default(),
             snippets: Vec::new(),
         };
         let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
@@ -680,6 +808,7 @@ impl ExtensionHost {
             anyhow::ensure!(
                 staged.entry_script.is_none()
                     && staged.driver.is_none()
+                    && staged.contributes.is_empty()
                     && matches!(
                         staged.kind,
                         crate::ExtensionKind::Theme | crate::ExtensionKind::DialectPack
@@ -688,6 +817,7 @@ impl ExtensionHost {
                 "GitHub installs support themes and snippets only. Review scripts or drivers before installing from a trusted local folder."
             );
         }
+        crate::shell::check_driver(&staged, &self.loaded.lock())?;
         self.commit_install(stage, &staged, &slug)?;
         Ok(staged)
     }
@@ -733,6 +863,7 @@ impl ExtensionHost {
 
     pub fn remove_extension(&self, ext_id: &str) -> Result<()> {
         let _guard = self.changes.lock();
+        let _exclusive = self.exclusive_package_lock(ext_id)?;
         let dir = self.extension_dir(ext_id)?;
         let stage = tempfile::tempdir_in(&self.extensions_dir)?;
         let backup = stage.path().join("removed");
@@ -780,7 +911,7 @@ fn numeric_f32(tbl: &Map, key: &str) -> Option<f32> {
         .or_else(|| val.as_int().ok().map(|i| i as f32))
 }
 
-fn extension_slug(id: &str) -> Result<String> {
+pub(crate) fn extension_slug(id: &str) -> Result<String> {
     anyhow::ensure!(
         !id.is_empty()
             && id.len() <= 128
@@ -804,7 +935,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
 fn read_manifest(dir: &Path) -> Result<ExtensionManifest> {
     let raw = read_asset(dir, "extension.toml")?;
     let manifest: ExtensionManifest = toml::from_str(&raw).context("Invalid extension.toml")?;
-    extension_slug(&manifest.id)?;
+    let slug = extension_slug(&manifest.id)?;
+    anyhow::ensure!(!crate::shell::BUILTINS.iter().any(|id| id.replace('.', "-") == slug), "Reserved extension ID");
+    manifest.contributes.validate(&manifest)?;
     if manifest.id == "sql-essentials" {
         let shipped = include_str!("../../../packaging/extensions/sql-essentials/extension.toml");
         let mut doc: toml::Table = toml::from_str(&raw)?;

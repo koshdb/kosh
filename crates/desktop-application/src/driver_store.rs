@@ -35,7 +35,7 @@ pub struct Package {
     asset: String,
     bytes: u64,
     sha256: String,
-    // Redis and Valkey share the same entry. Unrelated packages can install in parallel.
+    // Aliases share the family lock. Unrelated drivers can install in parallel.
     #[serde(skip)]
     installing: tokio::sync::Mutex<()>,
 }
@@ -47,17 +47,13 @@ pub fn package(engine: &EngineKind) -> Option<&'static Package> {
     {
         return None;
     }
-    let family = if *engine == EngineKind::Valkey {
-        "redis"
-    } else {
-        engine.id()
-    };
+    let family = database_drivers::external_driver_process::package_family(engine);
     INDEX
         .get_or_init(|| {
             serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/drivers.json")))
                 .expect("packaged driver index")
         })
-        .get(family)
+        .get(family.id())
 }
 
 pub async fn import_driver(
@@ -222,6 +218,10 @@ impl Package {
         engine: &EngineKind,
         consent: bool,
     ) -> Result<DriverManifest> {
+        ensure!(
+            package(engine).is_some_and(|pkg| std::ptr::eq(self, pkg)),
+            "Driver does not match this database"
+        );
         let path = self.path(root);
         if !path.try_exists()? {
             ensure!(consent, "Driver installation needs approval");
@@ -258,7 +258,7 @@ impl Package {
             args: vec![],
             supports_sql: !matches!(
                 engine,
-                EngineKind::Redis | EngineKind::Valkey | EngineKind::MongoDb
+                EngineKind::Redis | EngineKind::Valkey | EngineKind::MongoDb | EngineKind::S3
             ),
         })
     }
@@ -421,7 +421,7 @@ mod tests {
     // A packaging job supplies the host-native driver directory. Run this
     // independently of --workspace, which enables all the built-in engines.
     #[tokio::test]
-    #[ignore = "requires KOSH_DRIVER_DIR and a MySQL-only desktop build"]
+    #[ignore = "requires KOSH_DRIVER_DIR and a SQLite-only desktop build"]
     async fn packaged_marketplace() -> Result<()> {
         use database_domain::{ConnectionProfile, Value};
         use database_drivers::{DatabaseSession, external_driver_process::ExternalProcessSession};
@@ -431,14 +431,28 @@ mod tests {
             PathBuf::from(std::env::var_os("KOSH_DRIVER_DIR").context("Set KOSH_DRIVER_DIR")?);
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        assert!(package(&EngineKind::MySql).is_none());
-        assert!(package(&EngineKind::MariaDb).is_none());
+        assert!(database_drivers::session_manager::is_builtin(&EngineKind::Sqlite));
+        assert!(package(&EngineKind::Sqlite).is_none());
+        let mysql = package(&EngineKind::MySql).context("Missing MySQL driver")?;
+        let maria = package(&EngineKind::MariaDb).context("Missing MariaDB driver")?;
+        assert!(std::ptr::eq(mysql, maria));
+        // Existing profiles survive upgrades. Old downloads never confer approval
+        // for the new driver or override the SQLite code embedded in this build.
+        let old = root.join("drivers/0.6.3");
+        fs::create_dir_all(&old)?;
+        let obsolete = old.join(format!("kosh-driver-sqlite-0.6.3-{}", env!("KOSH_TARGET")));
+        fs::write(&obsolete, b"obsolete")?;
+        assert!(import_driver(root, &obsolete, None).await.is_err());
+        fs::write(old.join(&mysql.asset), b"obsolete")?;
+        assert!(mysql.prepare(root, &EngineKind::MariaDb, false).await.is_err());
+        assert!(mysql.prepare(root, &EngineKind::Sqlite, true).await.is_err());
+        assert!(!mysql.path(root).exists());
         assert_eq!(
             package(&EngineKind::Redis).unwrap().asset,
             package(&EngineKind::Valkey).unwrap().asset
         );
         for engine in [
-            EngineKind::Sqlite,
+            EngineKind::MySql,
             EngineKind::PostgreSql,
             EngineKind::LibSql,
             EngineKind::DuckDb,
@@ -451,7 +465,7 @@ mod tests {
             let pkg = package(&engine).context("Driver missing from the installed client")?;
             assert!(pkg.prepare(root, &engine, false).await.is_err());
             if std::env::var_os("KOSH_TEST_HTTPS_PORT").is_some() {
-                if engine == EngineKind::Sqlite {
+                if engine == EngineKind::MySql {
                     // HTTP error, truncation, and incorrect hash, in that order.
                     for attempt in 0..3 {
                         let error = pkg
@@ -467,10 +481,11 @@ mod tests {
                     }
                     let (first, second) = tokio::join!(
                         pkg.prepare(root, &engine, true),
-                        pkg.prepare(root, &engine, true),
+                        maria.prepare(root, &EngineKind::MariaDb, true),
                     );
-                    first?;
-                    second?;
+                    let (first, second) = (first?, second?);
+                    assert_eq!(first.executable, second.executable);
+                    assert_eq!(second.id, EngineKind::MariaDb.id());
                 } else {
                     pkg.prepare(root, &engine, true).await?;
                 }
@@ -479,7 +494,13 @@ mod tests {
             }
             let driver = pkg.prepare(root, &engine, false).await?;
             assert_eq!(driver.id, engine.id());
-            if engine == EngineKind::Sqlite {
+            if engine == EngineKind::MySql {
+                let alias = maria.prepare(root, &EngineKind::MariaDb, false).await?;
+                assert_eq!(alias.executable, driver.executable);
+                assert_eq!(alias.id, EngineKind::MariaDb.id());
+            }
+            if engine == EngineKind::LibSql {
+                // Exercise an optional worker without a network service.
                 let host = ExtensionHost::with_dirs(root.into(), root.join("extensions"))?;
                 host.install_sql_essentials()?;
                 let mut profile = ConnectionProfile::new("Sample", engine);

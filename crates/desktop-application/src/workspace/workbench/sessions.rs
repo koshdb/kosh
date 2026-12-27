@@ -9,6 +9,24 @@ fn detail(state: &str, slots: Option<(usize, usize)>) -> String {
     }
 }
 
+fn activity_detail(
+    engine: &EngineKind,
+    activity: SessionActivity,
+    slots: Option<(usize, usize)>,
+) -> String {
+    let label = activity_label(activity);
+    // Reservations count profiles. The MongoDB SDK also monitors the topology.
+    if *engine == EngineKind::MongoDb
+        && !matches!(
+            activity,
+            SessionActivity::Released | SessionActivity::Unavailable
+        )
+    {
+        return detail(&format!("{label} + monitor"), slots);
+    }
+    detail(label, slots)
+}
+
 fn activity_label(activity: SessionActivity) -> &'static str {
     match activity {
         SessionActivity::Ready => "Session open",
@@ -80,7 +98,15 @@ impl KoshWorkspace {
         } else {
             Row {
                 title: "Connect".into(),
-                detail: "Open a session".into(),
+                detail: if self
+                    .session_profile(id)
+                    .is_some_and(|p| p.engine == EngineKind::MongoDb)
+                {
+                    "Also opens a monitor per server"
+                } else {
+                    "Open a session"
+                }
+                .into(),
                 icon: IconName::Database,
                 action: Choice::Connect(id),
             }
@@ -204,7 +230,7 @@ impl KoshWorkspace {
                     if let Some(row) = sheet.rows.iter_mut().find(|row| {
                         matches!(row.action, Choice::Open(Page::Session(target)) if target == id)
                     }) && let Some(p) = this.profiles.iter().find(|p| p.id == id) {
-                        row.detail = detail(activity_label(state), manager.server_usage(p));
+                        row.detail = activity_detail(&p.engine, state, manager.server_usage(p));
                         cx.notify();
                     }
                 });
@@ -217,6 +243,23 @@ impl KoshWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_mongo_monitor_from_a_second_profile() {
+        let active = activity_detail(
+            &EngineKind::MongoDb,
+            SessionActivity::Browsing,
+            Some((1, 1)),
+        );
+        assert_eq!(active, "Browsing + monitor · 1 of 1 reserved");
+        for state in [SessionActivity::Unavailable, SessionActivity::Released] {
+            assert!(!activity_detail(&EngineKind::MongoDb, state, None).contains("monitor"));
+        }
+        assert_eq!(
+            activity_detail(&EngineKind::MySql, SessionActivity::Busy, None),
+            "Busy"
+        );
+    }
 
     #[test]
     fn slots_are_distinct_from_physical_connections() {

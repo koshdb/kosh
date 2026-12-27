@@ -723,15 +723,26 @@ impl KoshWorkspace {
         }
     }
 
+    // A sample without an explicit target must not inherit a different
+    // command language from the previously active connection.
+    fn editor_connection(&self) -> Option<Uuid> {
+        let tab = self.tabs.get(self.active_tab_idx)?;
+        tab.connection_id.or_else(|| {
+            self.active_connection_id.filter(|id| self.profiles.iter().any(|p|
+                p.id == *id && p.engine.query_language() == tab.engine.query_language()))
+        })
+    }
+
     pub(super) fn run_editor_query(&mut self, run_entire_script: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.editor_connection();
+        if target.is_some() && !self.require_profile_driver(target, window, cx) { return; }
         self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
         let Some(tab) = self.tabs.get(self.active_tab_idx) else {
             return;
         };
         let tab_id = tab.id;
-        let conn_id = tab.connection_id.or(self.active_connection_id);
-        let Some(conn_id) = conn_id else {
-            self.status_notice = "Select or connect to a database first.".to_string();
+        let Some(conn_id) = target else {
+            self.status_notice = "Select a connection that matches this editor first.".to_string();
             cx.notify();
             return;
         };
@@ -1338,7 +1349,12 @@ impl KoshWorkspace {
             return;
         };
         let tab_id = tab.id;
-        let conn_id = tab.connection_id.or(self.active_connection_id);
+        let conn_id = self.editor_connection();
+        if !self.driver_available(conn_id) {
+            self.status_notice = "Enable the selected driver and its host before running Explain.".into();
+            cx.notify();
+            return;
+        }
         let Some(session) = conn_id.and_then(|id| self.manager.get_session(id)) else {
             self.status_notice = "Connect to a database first before running Explain.".to_string();
             cx.notify();

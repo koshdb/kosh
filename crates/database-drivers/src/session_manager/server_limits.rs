@@ -1,11 +1,13 @@
 //! Local admission control. Count one reservation per profile, including login
 //! and disconnect, without contacting the server or sharing session state.
+use super::LoginLimit;
 use anyhow::{Context, Result, ensure};
 use database_domain::{ConnectionProfile, EngineKind};
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -128,6 +130,22 @@ fn endpoints(profile: &ConnectionProfile) -> HashSet<Endpoint> {
     };
 
     let uri = uri.trim();
+    // mysql_async uses an explicit socket even with prefer_socket disabled.
+    // Its last socket parameter wins. Host and TCP port are ignored in this case.
+    if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb)
+        && let Ok(parsed) = url::Url::parse(uri)
+        && let Some(socket) = parsed
+            .query_pairs()
+            .filter_map(|(k, v)| (k == "socket").then_some(v))
+            .last()
+    {
+        // Fold repeated separators and "." without following symlinks or
+        // touching a network filesystem while the session list is drawn.
+        let path = std::path::Path::new(socket.as_ref());
+        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let normalized = absolute.components().collect::<std::path::PathBuf>();
+        return HashSet::from([(format!("socket:{}", normalized.display()), 0)]);
+    }
     let postgres = profile.engine == EngineKind::PostgreSql;
     if postgres && !uri.starts_with("postgres://") && !uri.starts_with("postgresql://") {
         postgres_fields(uri, field);
@@ -212,7 +230,28 @@ impl Request {
 type Active = HashMap<Uuid, (Request, watch::Sender<()>)>;
 
 #[derive(Default)]
-pub(super) struct ServerLimits(Arc<Mutex<Active>>);
+pub(super) struct ServerLimits {
+    active: Arc<Mutex<Active>>,
+    refusals: Arc<Mutex<Vec<Refusal>>>,
+}
+
+struct Refusal {
+    endpoints: HashSet<Endpoint>,
+    account: Option<String>,
+    limit: LoginLimit,
+    until: Instant,
+}
+
+fn mysql_user(profile: &ConnectionProfile) -> String {
+    remote_uri(profile)
+        .and_then(|s| url::Url::parse(s).ok())
+        .map(|url| {
+            percent_encoding::percent_decode_str(url.username())
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_else(|| profile.username.clone())
+}
 
 pub(super) struct Permit {
     active: Arc<Mutex<Active>>,
@@ -226,10 +265,82 @@ impl Drop for Permit {
     }
 }
 
+// The worker may exit immediately after a failed idle reconnect. Keep the
+// limit in the manager without copying the profile, credentials or URI.
+pub(crate) struct LoginTracker {
+    refusals: Arc<Mutex<Vec<Refusal>>>,
+    endpoints: HashSet<Endpoint>,
+    account: String,
+}
+
+impl LoginTracker {
+    pub(crate) fn record(&self, limit: LoginLimit) {
+        let mut holds = self.refusals.lock();
+        let now = Instant::now();
+        holds.retain(|r| r.until > now);
+        let account = (limit != LoginLimit::ServerFull).then_some(&self.account);
+        // A worker can repeat the same refusal during the pause. Retrying
+        // locally must not move the end of the cooldown.
+        if holds
+            .iter()
+            .any(|r| r.endpoints == self.endpoints && r.account.as_ref() == account)
+        {
+            return;
+        }
+        holds.push(Refusal {
+            endpoints: self.endpoints.clone(),
+            account: account.cloned(),
+            limit,
+            until: now + Duration::from_secs(15),
+        });
+    }
+}
+
 impl ServerLimits {
+    pub(super) fn tracker(&self, profile: &ConnectionProfile) -> Option<LoginTracker> {
+        matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb).then(|| LoginTracker {
+            refusals: self.refusals.clone(),
+            endpoints: endpoints(profile),
+            account: mysql_user(profile),
+        })
+    }
+
+    pub(super) fn refused(&self, profile: &ConnectionProfile, limit: LoginLimit) {
+        if let Some(tracker) = self.tracker(profile) {
+            tracker.record(limit);
+        }
+    }
+
+    fn check_refusal(&self, profile: &ConnectionProfile, request: &Request) -> Result<()> {
+        if !matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
+            return Ok(());
+        }
+        let Request::Network(addresses) = request else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let mut holds = self.refusals.lock();
+        holds.retain(|r| r.until > now);
+        if holds.is_empty() {
+            return Ok(());
+        }
+        let account = mysql_user(profile);
+        if let Some(hold) = holds.iter().find(|r| {
+            !r.endpoints.is_disjoint(addresses)
+                && r.account.as_ref().is_none_or(|user| user == &account)
+        }) {
+            let seconds = hold.until.saturating_duration_since(now).as_secs() + 1;
+            anyhow::bail!(
+                "{}. New logins paused. Reuse an open session or try again in {seconds}s.",
+                hold.limit
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn usage(&self, profile: &ConnectionProfile) -> Option<(usize, usize)> {
         let request = Request::new(profile)?;
-        Some(request.usage(&self.0.lock()))
+        Some(request.usage(&self.active.lock()))
     }
 
     pub(super) async fn reserve(&self, profile: &ConnectionProfile) -> Result<Option<Permit>> {
@@ -239,10 +350,11 @@ impl ServerLimits {
         let id = profile.id;
         loop {
             let mut previous = {
-                let mut active = self.0.lock();
+                let mut active = self.active.lock();
                 if let Some((_, closed)) = active.get(&id) {
                     closed.subscribe()
                 } else {
+                    self.check_refusal(profile, &request)?;
                     let (used, cap) = request.usage(&active);
                     ensure!(
                         used < cap,
@@ -250,7 +362,7 @@ impl ServerLimits {
                     );
                     active.insert(id, (request, watch::channel(()).0));
                     return Ok(Some(Permit {
-                        active: self.0.clone(),
+                        active: self.active.clone(),
                         id,
                     }));
                 }
@@ -268,6 +380,76 @@ impl ServerLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_refusal_outlives_worker_without_extending_the_pause() {
+        let limits = ServerLimits::default();
+        let profile = ConnectionProfile::new("resume", EngineKind::MySql);
+        let permit = limits.reserve(&profile).await.unwrap();
+        let tracker = limits.tracker(&profile).unwrap();
+        tracker.record(LoginLimit::ServerFull);
+        let until = limits.refusals.lock()[0].until;
+        tracker.record(LoginLimit::ServerFull);
+        drop(tracker);
+        drop(permit);
+        assert!(limits.reserve(&profile).await.is_err());
+        let holds = limits.refusals.lock();
+        assert_eq!(holds.len(), 1);
+        assert_eq!(holds[0].until, until);
+    }
+
+    #[tokio::test]
+    async fn socket_reservations_and_refusals_follow_the_socket() {
+        let limits = ServerLimits::default();
+        let mut first = ConnectionProfile::new("first", EngineKind::MySql);
+        first.uri = Some("mysql://localhost/db?socket=%2Ftmp%2Fa".into());
+        let mut alias = ConnectionProfile::new("alias", EngineKind::MariaDb);
+        alias.uri = Some("mysql://remote:3307/other?socket=/tmp//./a".into());
+        let mut second = ConnectionProfile::new("second", EngineKind::MySql);
+        second.uri = Some("mysql://localhost/db?socket=/tmp/b".into());
+        let permit = limits.reserve(&first).await.unwrap();
+        assert!(limits.reserve(&alias).await.is_err());
+        assert!(limits.reserve(&second).await.is_ok());
+        limits.refused(&first, LoginLimit::ServerFull);
+        drop(permit);
+        assert!(limits.reserve(&alias).await.is_err());
+        assert!(limits.reserve(&second).await.is_ok());
+        second.uri = Some("mysql://localhost/db".into());
+        assert!(limits.reserve(&second).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn worker_exit_preserves_only_the_refused_endpoint_or_account() {
+        let limits = ServerLimits::default();
+        let mut profile = ConnectionProfile::new("first", EngineKind::MySql);
+        profile.uri = Some("mysql://worker%2B1:secret@localhost:3306/app".into());
+        let mut other = ConnectionProfile::new("second", EngineKind::MariaDb);
+        other.host = "127.0.0.1".into();
+        other.username = "worker+1".into();
+        for kind in [
+            LoginLimit::AccountFull,
+            LoginLimit::AccountQuota,
+            LoginLimit::ServerFull,
+        ] {
+            let permit = limits.reserve(&profile).await.unwrap();
+            limits.refused(&profile, kind);
+            drop(permit);
+            for _ in 0..6 {
+                let message = limits.reserve(&other).await.err().unwrap().to_string();
+                assert!(message.contains("paused") && !message.contains("secret"));
+            }
+            let mut different = other.clone();
+            different.username = "reader".into();
+            assert_eq!(
+                limits.reserve(&different).await.is_ok(),
+                kind != LoginLimit::ServerFull
+            );
+            different.port = Some(3307);
+            assert!(limits.reserve(&different).await.is_ok());
+            limits.refusals.lock()[0].until = Instant::now();
+            assert!(limits.reserve(&other).await.is_ok());
+        }
+    }
 
     #[test]
     fn legacy_options_cannot_open_a_second_session() {
