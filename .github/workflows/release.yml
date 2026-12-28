@@ -33,8 +33,18 @@ jobs:
       tag: ${{ steps.info.outputs.tag }}
       version: ${{ steps.info.outputs.version }}
       is_prerelease: ${{ steps.info.outputs.is_prerelease }}
+      appstream_digest: ${{ steps.metadata.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
+      # The 22.04 packaging runners predate the AppStream 1.0 metadata format.
+      - name: Validate AppStream metadata
+        id: metadata
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y appstream
+          metadata=packaging/linux/cd.cc.kosh.Kosh.metainfo.xml
+          appstreamcli validate --no-net --pedantic "$metadata"
+          echo "sha256=$(sha256sum "$metadata" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Test installer verification
         run: python3 scripts/test_verify_release.py
       - name: Check component sources
@@ -355,7 +365,7 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm libarchive-tools file desktop-file-utils appstream xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm libarchive-tools file desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
       - name: Build and pin optional drivers
         run: |
           cargo xtask build
@@ -375,6 +385,7 @@ jobs:
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
           APPIMAGE_ARCH: ${{ matrix.file_arch }}
+          APPSTREAM_DIGEST: ${{ needs.meta.outputs.appstream_digest }}
         run: |
           mkdir -p dist/linux
           DEB_VER="${KOSH_VERSION//-/\~}"
@@ -412,11 +423,11 @@ jobs:
           (cd "$stage" && "$image" --appimage-extract 'usr/share/*' >/dev/null)
           share="$stage/squashfs-root/usr/share"
           desktop="$share/applications/cd.cc.kosh.Kosh.desktop"
-          metadata="$share/metainfo/cd.cc.kosh.Kosh.appdata.xml"
           cmp packaging/linux/cd.cc.kosh.Kosh.desktop "$desktop"
-          cmp packaging/linux/cd.cc.kosh.Kosh.metainfo.xml "$metadata"
           desktop-file-validate "$desktop"
-          appstreamcli validate --no-net "$metadata"
+          for suffix in metainfo appdata; do
+            cmp packaging/linux/cd.cc.kosh.Kosh.metainfo.xml "$share/metainfo/cd.cc.kosh.Kosh.$suffix.xml"
+          done
       - name: Check AppImage rendering and keyboard navigation
         env:
           KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench

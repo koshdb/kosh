@@ -62,6 +62,12 @@ find "$APPDIR" -type d -exec chmod 0755 {} +
 
 if command -v appimagetool >/dev/null 2>&1; then
     args=()
+    # Release builds use a current AppStream validator before packaging on 22.04.
+    if [[ -n "${APPSTREAM_DIGEST:-}" ]]; then
+        actual="$(sha256sum "$APPDIR/usr/share/metainfo/cd.cc.kosh.Kosh.metainfo.xml" | cut -d' ' -f1)"
+        [[ "$actual" == "$APPSTREAM_DIGEST" ]] || { echo "AppStream metadata changed after validation" >&2; exit 1; }
+        args+=(--no-appstream)
+    fi
     if [[ -n "${APPIMAGE_RUNTIME:-}" ]]; then
         args+=(--runtime-file "$APPIMAGE_RUNTIME")
     fi
