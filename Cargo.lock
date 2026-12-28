@@ -1457,6 +1457,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "compact_str"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "serde",
+ "static_assertions",
+ "zmij",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1902,7 +1916,7 @@ name = "database-domain"
 version = "0.6.4"
 dependencies = [
  "anyhow",
- "compact_str",
+ "compact_str 0.10.0",
  "serde",
  "serde_json",
  "smallvec",
@@ -1920,7 +1934,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clickhouse",
- "compact_str",
+ "compact_str 0.10.0",
  "database-domain",
  "driver-plugin-sdk",
  "duckdb",
@@ -2025,9 +2039,10 @@ version = "0.6.4"
 dependencies = [
  "anyhow",
  "chrono",
- "compact_str",
+ "compact_str 0.10.0",
  "database-domain",
  "database-drivers",
+ "digest-io",
  "directories",
  "driver-plugin-sdk",
  "embed-resource",
@@ -2045,7 +2060,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "sqlparser",
  "tar",
  "tempfile",
@@ -2081,6 +2096,15 @@ dependencies = [
  "const-oid 0.10.3",
  "crypto-common 0.2.2",
  "ctutils",
+]
+
+[[package]]
+name = "digest-io"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2de63d600bc7fab91180bc17385f29b342468dc8ef2af09dceba450a293de3da"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -6506,7 +6530,7 @@ checksum = "c3925b784c0bee6542637e425ed7511a63257bf11b7ecf51ffd845e2d24d9163"
 dependencies = [
  "ahash",
  "bitflags 2.13.2",
- "compact_str",
+ "compact_str 0.9.1",
  "no-std-compat",
  "num-traits",
  "once_cell",
@@ -9963,9 +9987,11 @@ name = "xtask"
 version = "0.6.4"
 dependencies = [
  "anyhow",
+ "digest-io",
+ "hex",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tokio",
 ]
 
