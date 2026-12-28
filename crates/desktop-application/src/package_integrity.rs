@@ -1,6 +1,7 @@
 //! Verify one artifact against an independently trusted length and SHA-256.
 //! A successful comparison establishes integrity, not permission to run code.
 use anyhow::{Result, ensure};
+use digest_io::IoWrapper;
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
@@ -21,10 +22,10 @@ pub fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<()> {
     );
     let file = fs::File::open(path)?;
     ensure!(file.metadata()?.len() == bytes, "Unexpected package length");
-    let mut hash = Sha256::new();
+    let mut hash = IoWrapper(Sha256::new());
     let read = std::io::copy(&mut file.take(bytes + 1), &mut hash)?;
     ensure!(
-        read == bytes && hex::encode(hash.finalize()).eq_ignore_ascii_case(sha256),
+        read == bytes && hex::encode(hash.0.finalize()).eq_ignore_ascii_case(sha256),
         "Package checksum mismatch. Remove the damaged file and reinstall."
     );
     Ok(())
@@ -42,6 +43,7 @@ mod tests {
         let bytes = data.len() as u64;
         let digest = hex::encode(Sha256::digest(&data));
         verify_file(file, bytes, &digest).unwrap();
+        verify_file(file, bytes, &digest.to_ascii_uppercase()).unwrap();
         for size in [0, bytes + 1, bytes - 1, MAX_PACKAGE_BYTES + 1] {
             assert!(verify_file(file, size, &digest).is_err());
         }

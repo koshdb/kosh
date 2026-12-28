@@ -1,11 +1,13 @@
 mod smoke;
 
 use anyhow::{Context, Result, bail, ensure};
+use digest_io::IoWrapper;
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use sha2::{Digest, Sha256};
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -175,13 +177,14 @@ fn index(dir: &Path, target: &str, families: &[&str]) -> Result<Vec<u8>> {
             info.is_file() && (1..=64 * 1024 * 1024).contains(&info.len()),
             "Invalid type or size for {asset}"
         );
-        let mut digest = Sha256::new();
-        let size = io::copy(&mut fs::File::open(&path)?, &mut digest)?;
+        let mut digest = IoWrapper(Sha256::new());
+        let mut file = fs::File::open(&path)?.take(info.len() + 1);
+        let size = io::copy(&mut file, &mut digest)?;
         ensure!(size == info.len(), "File changed during verification");
         map.serialize_entry(
             name,
             &Entry {
-                sha256: format!("{:x}", digest.finalize()),
+                sha256: hex::encode(digest.0.finalize()),
                 bytes: size,
                 asset,
             },
@@ -285,6 +288,11 @@ mod tests {
         );
         fs::write(&file, b"abd")?;
         assert_ne!(index(&dir, target, &families)?, expected);
+        let data = vec![0x5a; 128 * 1024 + 1];
+        fs::write(&file, &data)?;
+        let entry: serde_json::Value = serde_json::from_slice(&index(&dir, target, &families)?)?;
+        assert_eq!(entry["mysql"]["bytes"], data.len());
+        assert_eq!(entry["mysql"]["sha256"], hex::encode(Sha256::digest(&data)));
         fs::remove_file(file)?;
         fs::remove_dir(dir)?;
         Ok(())

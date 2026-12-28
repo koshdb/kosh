@@ -355,7 +355,7 @@ jobs:
       - name: Install Linux GUI & packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm libarchive-tools file desktop-file-utils xvfb xauth xdotool imagemagick mesa-vulkan-drivers
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config rpm libarchive-tools file desktop-file-utils appstream xvfb xauth xdotool imagemagick mesa-vulkan-drivers
       - name: Build and pin optional drivers
         run: |
           cargo xtask build
@@ -403,6 +403,20 @@ jobs:
           cp README.md LICENSE "$STAGE/"
           tar -C "$STAGE" -czf "dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.target }}.tar.gz" kosh README.md LICENSE
           rm -rf "$STAGE"
+      - name: Verify desktop and AppStream metadata in the packaged AppImage
+        env:
+          KOSH_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          image="$PWD/dist/linux/Kosh-${KOSH_VERSION}-${{ matrix.file_arch }}.AppImage"
+          stage="$(mktemp -d)"
+          (cd "$stage" && "$image" --appimage-extract 'usr/share/*' >/dev/null)
+          share="$stage/squashfs-root/usr/share"
+          desktop="$share/applications/cd.cc.kosh.Kosh.desktop"
+          metadata="$share/metainfo/cd.cc.kosh.Kosh.appdata.xml"
+          cmp packaging/linux/cd.cc.kosh.Kosh.desktop "$desktop"
+          cmp packaging/linux/cd.cc.kosh.Kosh.metainfo.xml "$metadata"
+          desktop-file-validate "$desktop"
+          appstreamcli validate --no-net "$metadata"
       - name: Check AppImage rendering and keyboard navigation
         env:
           KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
