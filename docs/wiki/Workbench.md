@@ -16,7 +16,7 @@ Type a condition such as `id > 900000` in **WHERE** and press Enter. Click a col
 
 Restoring a tab does not run SQL or contact the database. Choose **Load rows** to reload a saved table. Review pending changes before switching filters or pages.
 
-### Combined view and sidebar in development builds
+### Combined view and sidebar
 
 Table view stays the default. Press **Mod+4** to open SQL above the current result. Drag the divider to resize the editor. The clock opens query history. Use **Mod+Enter** in the editor to run a selection or the statement at the cursor. Focus the table to refresh the current filter. **Mod+8** restores the table view. Switching presentations preserves staged edits and uses the same session. Restoring a layout never runs the saved query.
 
@@ -26,11 +26,11 @@ Table view stays the default. Press **Mod+4** to open SQL above the current resu
 
 **Mod+9** focuses the activity menu. Use Left and Right to switch activities, Up and Down to select a command and Enter to open it. Under **Focus and navigation** you can hide individual icons or the entire bar. Hiding an icon keeps the extension enabled. In **Installed**, open a package to disable it or turn it back on.
 
-See [S3 folders and media](Database-Drivers.md#files-panel-in-development-builds) for **Mod+5**.
+See [S3 folders and media](Database-Drivers.md#files-panel) for **Mod+5**.
 
 ## Start with a connection
 
-A fresh development build includes SQLite. Kosh 0.6.3 ships MySQL and MariaDB together. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
+Kosh 0.6.4 includes SQLite. If you are upgrading from 0.6.3, install the shared MySQL and MariaDB driver when prompted. Open **New Connection** to add a profile. The first request for an optional driver shows the download size and asks for consent. Cancelling leaves the saved profile disconnected. Driver packages run as native programs with the same operating system permissions as Kosh. They receive the selected profile over a private pipe. Treat this as a grant of access to the database and the local account.
 
 ### Control server load
 
@@ -68,7 +68,7 @@ Use **Parse URI** or press Enter in the URI field to fill the connection form. A
 
 MySQL, MariaDB, PostgreSQL, Redis, Valkey, MongoDB, ClickHouse, SQL Server, S3 and remote libSQL release idle browsing connections after two minutes. Tab to **Release idle browsing connections after** and use the arrow keys to select 30 seconds, 2 minutes, 5 minutes or Never. Browsing reconnects on demand. Custom SQL, SQL filters, edits and Redis or Valkey console commands keep a session open to preserve temporary tables, transactions and other session state. Key previews with a MATCH pattern can still release their socket.
 
-In the development build, local and development SQLite profiles normally run in the desktop process. Each profile has its own connection. Select **Dedicated** under **SQLite process** for an isolated worker, for example when using `ATTACH`. Staging, production and URI profiles always use separate workers. A worker failure ends its session. Kosh never replays queries after a crash. Local and remote libSQL profiles use the optional libSQL package.
+Local and development SQLite profiles normally run in the desktop process. Each profile has its own connection. Select **Dedicated** under **SQLite process** for an isolated worker, for example when using `ATTACH`. Staging, production and URI profiles always use separate workers. A worker failure ends its session. Kosh never replays queries after a crash. Local and remote libSQL profiles use the optional libSQL package.
 
 **SQL Console Query Cap** in Settings controls the number of rows in a query preview. For a plain table read such as `SELECT * FROM orders`, MySQL, MariaDB, PostgreSQL and remote libSQL request one extra row to check for more data. Kosh keeps the original text in the editor and history. For joins, filters, locking reads and expressions, add your own `LIMIT` when you want to bound server output. A small result can still require a full scan or sort.
 
@@ -78,7 +78,7 @@ For remote connections choose **Require** or **Verify Full**. Both require a tru
 
 Kosh stores complete connection URIs, remote file URLs, passwords and recognized secret options in `credentials.vault`. Connection names, hosts, database names, usernames and local paths can appear in `connections.json`. Protect the configuration directory and back up `connections.json`, `credentials.vault` and `vault.key` together. Anyone who can read the vault and key can recover credentials. If Kosh reports an unreadable profile store, check permissions or restore the matching files before restarting. A failed save leaves the edit form open and the existing session connected.
 
-The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install for an offline workstation, copy the asset for that version and architecture into the application's `drivers/<version>/` directory. On macOS and Linux, verify the checksum and use `chmod u+x` on that file. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
+The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install offline, copy the matching file from the [driver catalog](https://kosh.cc.cd/drivers/) to the target machine. Use **Mod+7**, open the driver and press **F** to choose the file. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
 
 | Driver package | Engines |
 | --- | --- |
@@ -165,7 +165,7 @@ Open **Diagnostics** to view recent events and memory totals. Kosh indexes up to
 
 ## Local tools for editors and agents
 
-For editors that support portable plugins, install [Kosh Tools](https://github.com/koshdb/plugins/tree/71ad6d74fe55d66f946cd2f9e58bd2f712fe536a/plugins/kosh-tools) from the [plugin marketplace](https://github.com/koshdb/plugins). The editor must resolve `kosh` to a trusted Kosh executable (0.6.1 through 0.6.3). The plugin uses the same local protocol as the manual settings below. Use one integration per editor.
+For editors that support portable plugins, install [Kosh Tools](https://github.com/koshdb/plugins/tree/71ad6d74fe55d66f946cd2f9e58bd2f712fe536a/plugins/kosh-tools) from the [plugin marketplace](https://github.com/koshdb/plugins). The editor must resolve `kosh` to a trusted Kosh executable (0.6.1 through 0.6.4). The plugin uses the same local protocol as the manual settings below. Use one integration per editor.
 
 Kosh implements a subset of the [Model Context Protocol over standard input and output](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Configure a client that supports local stdio servers to launch the installed binary with `--stdio`. This path skips the UI, driver startup and saved connection loading. It does not listen on a port.
 

@@ -1,16 +1,16 @@
 {
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Native GPU-accelerated multi-database IDE built with Rust and GPUI.",
   "homepage": "https://kosh.cc.cd",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/koshdb/kosh/releases/download/v0.6.3/Kosh-0.6.3-x86_64-windows.zip",
-      "hash": "349e614f3b4dbd96b2b3bc8b3e548a0d835282c1871ef6bfd876983f48178a4e"
+      "url": "https://github.com/koshdb/kosh/releases/download/v0.6.4/Kosh-0.6.4-x86_64-windows.zip",
+      "hash": "b570d1b364c2cacdbfff3a55b60ab397caf7c9e547a5e2cdc058a15256ee3419"
     },
     "arm64": {
-      "url": "https://github.com/koshdb/kosh/releases/download/v0.6.3/Kosh-0.6.3-aarch64-windows.zip",
-      "hash": "15fcab2fc539fe4f0f8f7bb1461c418e42dbdbb6dc32a8e0df092e7cdf321f90"
+      "url": "https://github.com/koshdb/kosh/releases/download/v0.6.4/Kosh-0.6.4-aarch64-windows.zip",
+      "hash": "6bb64162ed58695b73277a77f69ef956ceb4387ce12aef0e9454a1e5d5da978b"
     }
   },
   "bin": "kosh.exe",

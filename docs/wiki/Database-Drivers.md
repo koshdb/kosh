@@ -12,7 +12,7 @@ Kosh supports **11 database engines** and **Amazon S3** through native Rust driv
 | **MongoDB** | Per-column BSON type inference (`ObjectId`, `Decimal128`, `DateTime` RFC3339, `Timestamp`, Binary UUID, `RegExp`, nested `Document`/`Array`), full mongosh `.find()` / `.aggregate()` syntax | Databases -> Collections, Views, Indexes |
 | **Redis / Valkey** | Inline commands & keyspace inspection, JSON array/scalar formatting | Keyspaces (`db0..`) |
 | **ClickHouse** | Typed `Int64`/`UInt64`/`Int128`, `UUID`, `Date`/`DateTime`, `Point`, `Array`, `Map`, `Tuple` | Databases -> Tables & Views |
-| **Amazon S3** | Object keys, size, modification time, storage class, ETag and bounded text previews | Bucket → objects |
+| **Amazon S3** | Object keys, size, modification time, storage class, ETag, text, image and media previews | Bucket → folders and objects |
 
 ## Browse S3 objects
 
@@ -30,9 +30,9 @@ For a connection with prefix `reports/`, open **objects** and page through the r
 
 Use a JSON string to preserve leading or trailing spaces. The driver issues read requests only and refuses redirects. Connecting makes a small list request. Listings use continuation tokens and fetch up to 1,000 keys per page. Requests, retrieval, transfer and optional audit logging can incur charges. To audit object reads in AWS, configure [CloudTrail data events](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-s3-info.html) for the relevant bucket. Treat keys and query history as potentially sensitive.
 
-### Files panel in development builds
+### Files panel
 
-The published 0.6.3 desktop uses the objects table. Folder navigation requires a desktop built with the matching S3 worker from the development checkout. The standalone [driver source](https://github.com/koshdb/driver-s3) describes the folder and range commands. A source listing alone does not install a worker.
+Use Kosh 0.6.4 with the matching S3 driver to browse folders. The objects table is still available. The standalone [driver source](https://github.com/koshdb/driver-s3) describes the folder and range commands. A source listing alone does not install a worker.
 
 Connect to a bucket or press **Mod+5**. Select a folder or file with the arrow keys, then press **Enter** or double-click. Use the breadcrumbs or **Backspace** to go up. **Page Down** and **Page Up** move through up to 200 entries at a time. The panel keeps the last 64 page tokens. **F5** starts again at the first page. **Mod+C** copies a selected key. The grid button opens the flat objects table.
 

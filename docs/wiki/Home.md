@@ -6,6 +6,10 @@ Welcome to the official **Kosh** documentation!
 
 ## Pages
 
+- [Install Kosh](Package-Registries.md)
+- [Workbench and sessions](Workbench.md)
+- [Kosh 0.6.4 release checks](Release-0.6.4.md)
+
 - [Architecture & Memory Model](Architecture.md)
 - [Supported Database Drivers & Types](Database-Drivers.md)
 - [Keyboard Shortcuts & Navigation](Keyboard-Shortcuts.md)
