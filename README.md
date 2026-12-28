@@ -3,20 +3,20 @@
 <img src="packaging/assets/kosh.svg" width="72" height="72" alt="Kosh application icon">
 
 [![CI](https://github.com/koshdb/kosh/actions/workflows/ci.yml/badge.svg)](https://github.com/koshdb/kosh/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases/tag/v0.6.3)
+[![Release](https://img.shields.io/github/v/release/koshdb/kosh?label=release)](https://github.com/koshdb/kosh/releases/tag/v0.6.4)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Kosh is an open-source desktop database client for macOS, Windows and Linux. Browse tables, run queries and review pending cell changes in a native Rust workspace.
 
-[Download 0.6.3](https://kosh.cc.cd/download) · [Workbench guide](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md) · [Marketplace](https://kosh.cc.cd/marketplace/) · [Editor integration](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#local-tools-for-editors-and-agents)
+[Download 0.6.4](https://kosh.cc.cd/download) · [Workbench guide](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md) · [Marketplace](https://kosh.cc.cd/marketplace/) · [Editor integration](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#local-tools-for-editors-and-agents)
 
-The 0.6.3 installer includes MySQL and MariaDB. The development build starts with SQLite, Database Client and MCP. Open [the sidebar](docs/wiki/Workbench.md#combined-view-and-sidebar-in-development-builds) to browse extensions and drivers. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
+The standard installer starts with SQLite, Database Client and MCP. MySQL and MariaDB share one optional driver. Open [the sidebar](docs/wiki/Workbench.md#combined-view-and-sidebar) to browse extensions and drivers. Choose another database in **New Connection** to see the download size and approve the verified driver. To build all drivers into the desktop from source, use `--features bundled`.
 
-Use the upper-left grip to switch or move a docked panel. Press **Shift+F10** for panel actions. [See workspace settings](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#choose-a-workspace).
+Use **Cmd/Ctrl+4** to see SQL and results together, **Cmd/Ctrl+8** to return to the grid or **Cmd/Ctrl+5** to browse S3 folders. Use the upper-left grip to switch or move a docked panel. Press **Shift+F10** for panel actions. [See workspace settings](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#choose-a-workspace).
 
 Open **Sessions** with Cmd + Option + C on macOS or Ctrl + Alt + C on Windows and Linux. Tabs share a session for the same profile. Each running copy of Kosh reserves one profile per server address or database file. Disconnect before switching profiles on the same address. [See how limits work](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#control-server-load).
 
-[Release notes](https://github.com/koshdb/kosh/releases/tag/v0.6.3) · [Test results](https://github.com/koshdb/kosh/blob/main/docs/wiki/Release-0.6.3.md) · [Checksums](https://github.com/koshdb/kosh/releases/download/v0.6.3/SHA256SUMS.txt) · [Documentation](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · [Discussions](https://github.com/koshdb/kosh/discussions) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
+[Release notes](https://github.com/koshdb/kosh/releases/tag/v0.6.4) · [Test results](https://github.com/koshdb/kosh/blob/main/docs/wiki/Release-0.6.4.md) · [Checksums](https://github.com/koshdb/kosh/releases/download/v0.6.4/SHA256SUMS.txt) · [Documentation](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · [Discussions](https://github.com/koshdb/kosh/discussions) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
 
 ---
 
@@ -33,8 +33,8 @@ The desktop and website display the same reviewed [source index](packaging/regis
 
 ## Highlights & Capabilities
 
-- **On-demand connections**. Restoring tabs and opening cached schemas work offline. A query or table read connects on demand. Use **Connect / Refresh Schema** for current metadata or **Disconnect Session** to release a profile. Separate saved profiles have separate sessions.
-- **MySQL, MariaDB, PostgreSQL, Redis and Valkey** release browsing sockets after two idle minutes. Custom SQL and filtered reads retain the session until disconnect to preserve state. Refreshing an active profile reuses the session.
+- **On-demand connections**. Restoring tabs and opening cached schemas work offline. A query or table read connects on demand. Use **Connect / Refresh Schema** for current metadata or **Disconnect Session** to release a profile. Disconnect before opening another profile for the same server address or file.
+- **Idle connections**. By default, Kosh releases idle browsing connections after two minutes. Custom SQL and filtered reads retain the session until disconnect to preserve state. Refreshing an active profile reuses the session.
 - **Query previews**. Plain table reads on MySQL, MariaDB, PostgreSQL and remote libSQL stop at the console cap plus one row. DuckDB and ClickHouse limit query results before the grid receives them. [See which queries still need an explicit limit](https://github.com/koshdb/kosh/blob/main/docs/wiki/Workbench.md#start-with-a-connection).
 - **Memory use** varies with results and edits. The first-page cache shares grid cells until edited and holds up to three pages with an estimated 3 MiB cell budget. Clean inactive tabs can unload their grids. Redis and Valkey show collection sizes and up to 4 KiB per string in previews.
 - **Drivers and extensions**. Search Marketplace for database drivers, 19 built-in themes and SQL Essentials completions.
@@ -45,28 +45,28 @@ The desktop and website display the same reviewed [source index](packaging/regis
 
 ---
 
-## Install & Package Registries (`v0.6.3`)
+## Install & Package Registries (`v0.6.4`)
 
-All official binaries and source archives are verified via [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.6.3/SHA256SUMS.txt) and [`https://kosh.cc.cd/release-manifest.json`](https://kosh.cc.cd/release-manifest.json).
+All official binaries and source archives are verified via [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.6.4/SHA256SUMS.txt) and [`https://kosh.cc.cd/release-manifest.json`](https://kosh.cc.cd/release-manifest.json).
 
 | Platform | Registry / Channel | Package ID | Status | Install / Build Command | Links |
 | --- | --- | --- | --- | --- | --- |
 | **macOS** | **Homebrew Cask Tap** | `koshdb/tap/kosh` | **Live** | `brew install --cask koshdb/tap/kosh` | [koshdb/homebrew-tap](https://github.com/koshdb/homebrew-tap) · [Casks/kosh.rb](packaging/macos/kosh.rb) |
-| **macOS** | **Universal DMG / PKG / tar.gz** | `Kosh.app` | **Live** | Open `Kosh-0.6.3-universal.dmg` or `Kosh-0.6.3-universal.pkg` | [GitHub Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.3) |
+| **macOS** | **Universal DMG / PKG / tar.gz** | `Kosh.app` | **Live** | Open `Kosh-0.6.4-universal.dmg` or `Kosh-0.6.4-universal.pkg` | [GitHub Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.4) |
 | **Windows** | **Scoop Bucket** | `koshdb/kosh` | **Live** | `scoop bucket add koshdb https://github.com/koshdb/scoop-bucket && scoop install kosh` | [koshdb/scoop-bucket](https://github.com/koshdb/scoop-bucket) · [kosh.json](packaging/windows/scoop/kosh.json) |
-| **Windows** | **Chocolatey** | `kosh` | **Approved** | `choco install kosh` | [chocolatey.org/packages/kosh](https://community.chocolatey.org/packages/kosh) · [nuspec](packaging/windows/chocolatey/kosh.nuspec) |
+| **Windows** | **Chocolatey** | `kosh` | [Check version](https://community.chocolatey.org/packages/kosh/0.6.4) | `choco install kosh` | [chocolatey.org/packages/kosh](https://community.chocolatey.org/packages/kosh) · [nuspec](packaging/windows/chocolatey/kosh.nuspec) |
 | **Windows** | **Winget (`winget-pkgs`)** | `cd.cc.kosh.Kosh` | PR Open | `winget install cd.cc.kosh.Kosh` *(pending CLA & review)* | [`microsoft/winget-pkgs#508348`](https://github.com/microsoft/winget-pkgs/pull/508348) · [Manifests](packaging/windows/winget/) |
-| **Windows** | **MSI / NSIS / ZIP / MSIX** | `cd.cc.kosh.Kosh` | **Live** | Run `Kosh-0.6.3-x86_64.msi` or `Add-AppxPackage .\Kosh-0.6.3-x86_64.msix` | [MSIX Manifest](packaging/windows/msix/AppxManifest.xml) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.3) |
-| **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.6.3/Kosh-0.6.3-amd64.deb && sudo apt install ./Kosh-0.6.3-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.6.3) |
-| **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.6.3/Kosh-0.6.3-x86_64.rpm && sudo dnf install ./Kosh-0.6.3-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.3) |
+| **Windows** | **MSI / NSIS / ZIP / MSIX** | `cd.cc.kosh.Kosh` | **Live** | Run `Kosh-0.6.4-x86_64.msi` or `Add-AppxPackage .\Kosh-0.6.4-x86_64.msix` | [MSIX Manifest](packaging/windows/msix/AppxManifest.xml) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.4) |
+| **Linux** | **Debian / Ubuntu (`.deb`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.6.4/Kosh-0.6.4-amd64.deb && sudo apt install ./Kosh-0.6.4-amd64.deb` | [Releases (`amd64` / `arm64`)](https://github.com/koshdb/kosh/releases/tag/v0.6.4) |
+| **Linux** | **Fedora / RHEL (`.rpm`)** | `kosh` | **Live** | `curl -fsSLO https://github.com/koshdb/kosh/releases/download/v0.6.4/Kosh-0.6.4-x86_64.rpm && sudo dnf install ./Kosh-0.6.4-x86_64.rpm` | [RPM Spec](packaging/linux/rpm/kosh.spec) · [Releases](https://github.com/koshdb/kosh/releases/tag/v0.6.4) |
 | **Linux** | **Nix Flake** | `github:koshdb/kosh` | **Live** | `nix run github:koshdb/kosh` | [`flake.nix`](flake.nix) |
-| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Direct download · listing merged | `chmod +x Kosh-0.6.3-x86_64.AppImage && ./Kosh-0.6.3-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
+| **Linux** | **AppImage / AppImageHub** | `Kosh.AppImage` | Direct download · listing merged | `chmod +x Kosh-0.6.4-x86_64.AppImage && ./Kosh-0.6.4-x86_64.AppImage` | [`appimage.github.io#13787`](https://github.com/AppImage/appimage.github.io/pull/13787) · [Script](packaging/linux/appimage/build_appimage.sh) |
 | **Linux** | **Arch Linux AUR** | `kosh` / `kosh-bin` | Recipe Synced | `cd packaging/linux/arch/kosh-bin && makepkg -si` | [`packaging/linux/arch/`](packaging/linux/arch/) |
-| **Linux** | **Flatpak / Flathub** | `cd.cc.kosh.Kosh` | Offline Verified | `flatpak-builder --user --install --force-clean build-dir packaging/linux/flatpak/cd.cc.kosh.Kosh.yml` | [`flathub#11653` Archive](https://github.com/flathub/flathub/pull/11653) · [Manifest](packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
+| **Linux** | **Flatpak / Flathub** | `cd.cc.kosh.Kosh` | Standalone download | `flatpak install --user ./Kosh-0.6.4-x86_64.flatpak` (also available for ARM64) | [`flathub#11653` Archive](https://github.com/flathub/flathub/pull/11653) · [Manifest](packaging/linux/flatpak/cd.cc.kosh.Kosh.yml) |
 | **Linux** | **Snapcraft** | `kosh` | Recipe Ready | `snapcraft pack` *(from `packaging/linux/snap/`)* | [`snapcraft.yaml`](packaging/linux/snap/snapcraft.yaml) |
 | **All OS** | **Cargo (From Source)** | `desktop-application` | **Live** | `cargo install --git https://github.com/koshdb/kosh desktop-application --locked` | [Cargo.toml](Cargo.toml) |
 
-> **Checksum Verification**: Run `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash .\<file> -Algorithm SHA256` (Windows) and compare against [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.6.3/SHA256SUMS.txt).
+> **Checksum Verification**: Run `shasum -a 256 <file>` (macOS/Linux) or `Get-FileHash .\<file> -Algorithm SHA256` (Windows) and compare against [`SHA256SUMS.txt`](https://github.com/koshdb/kosh/releases/download/v0.6.4/SHA256SUMS.txt).
 
 ---
 
@@ -86,7 +86,7 @@ Kosh supports 11 database backends and [read-only S3 browsing](https://github.co
 | **Redis** | `redis` | Inline command execution, keyspace prefix grouping, structured JSON/scalar rendering | Keyspaces (`db0..`) -> Keys |
 | **Valkey** | `redis` | Linux Foundation Valkey wire & TLS keyspace/command compatibility | Keyspaces (`db0..`) -> Keys |
 | **ClickHouse** | `clickhouse` | `Int64`/`UInt64`/`Int128`, `UUID`, `Date`/`DateTime`, `Point`, `Array`, `Map`, `Tuple` | Databases -> Tables (MergeTree/Memory) & Views |
-| **Amazon S3** | `rusty-s3` | Object metadata and read-only UTF-8 previews | Bucket → objects |
+| **Amazon S3** | `rusty-s3` | Read-only folders, text, images and browser media playback | Bucket → folders and objects |
 | **SQL Server (MSSQL)** | `tiberius` | `UNIQUEIDENTIFIER`, `XML`, `NUMERIC`, `DATE`/`TIME`/`DATETIME`/`DATETIME2`/`DATETIMEOFFSET`, `[MS-SSCLRT]` spatial UDT (`geometry`/`geography`) | Databases -> Schemas -> Tables, Views, Routines |
 
 ---
@@ -190,7 +190,7 @@ Every git tag `vX.Y.Z` triggers [`.github/workflows/release.yml`](.github/workfl
 - **macOS**: `make bundle-macos-universal` *(outputs Universal `.app`, `.dmg`, `.pkg`, and `.tar.gz` under `dist/macos/`)*
 - **Windows**:
   ```powershell
-  wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.6.3-x86_64.msi
+  wix build packaging\windows\wix\main.wxs -d TargetDir="target\release" -arch x64 -o dist\windows\Kosh-0.6.4-x86_64.msi
   makensis packaging\windows\nsis\installer.nsi
   ```
 - **Linux**:

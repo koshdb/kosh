@@ -1,6 +1,6 @@
 # Arch Linux / Manjaro / EndeavourOS PKGBUILD
 pkgname=kosh
-pkgver=0.6.3
+pkgver=0.6.4
 pkgrel=1
 pkgdesc="Native GPU-accelerated multi-database IDE built with Rust and GPUI"
 arch=('x86_64' 'aarch64')
@@ -19,7 +19,7 @@ depends=(
 )
 makedepends=('cargo' 'rust' 'cmake' 'pkgconf' 'clang')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/koshdb/kosh/releases/download/v$pkgver/Kosh-$pkgver-source.tar.gz")
-sha256sums=('ca9a468b7c17b312237cccbf0c25b974dd5c65ba75b1ae09f93f273d987295ac')
+sha256sums=('3271ec8dffe3eaae41933e694a45cc8a3a7f8cc481b885561f57811fa33adc52')
 
 prepare() {
   cd "$srcdir/Kosh-$pkgver"
