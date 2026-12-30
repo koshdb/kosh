@@ -97,7 +97,11 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn is_focus_handle_mounted_and_active(&self, fh: &FocusHandle, cx: &App) -> bool {
+    pub(super) fn is_focus_handle_mounted_and_active(&self, fh: &FocusHandle, window: &Window, cx: &App) -> bool {
+        if let Some(p) = self.panel_windows.iter().find(|p| p.handle == window.window_handle()) {
+            let root = self.dock_panels[p.section.panel_id_name()].focus_handle(cx);
+            return root.contains(fh, window) || (p.section == WorkspaceSection::Files && self.is_file_focus(fh, cx));
+        }
         if *fh == self.focus_handle {
             return true;
         }
@@ -154,9 +158,15 @@ impl KoshWorkspace {
         cx: &mut App,
     ) {
         if let Some(prev) = preferred
-            && self.is_focus_handle_mounted_and_active(&prev, cx)
+            && self.is_focus_handle_mounted_and_active(&prev, window, cx)
         {
             prev.focus(window);
+            return;
+        }
+        if let Some(p) = self.panel_windows.iter().find(|p| p.handle == window.window_handle()) {
+            if let Some(handle) = self.section_focus_handle(p.section, cx) {
+                handle.focus(window);
+            }
             return;
         }
         let dock = self.dock_area.read(cx);
@@ -199,6 +209,7 @@ impl KoshWorkspace {
         self.show_console_info_popover = false;
         let was_open = self.show_search_everywhere;
         self.show_search_everywhere = true;
+        self.search_window = window.window_handle();
         self.search_mode = mode;
         self.search_selected_idx = 0;
         self.search_scroll.set_offset(Point::default());
@@ -231,7 +242,7 @@ impl KoshWorkspace {
             Vec::new()
         };
         let executor = cx.background_executor().clone();
-        self.search_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.search_task = Some(self.spawn_workspace_task(window, cx, async move |this, cx| {
             if !query.is_empty() {
                 executor.timer(std::time::Duration::from_millis(24)).await;
             }
@@ -280,7 +291,23 @@ impl KoshWorkspace {
                 if std::mem::take(&mut ws.search_enter_pending)
                     && let Some(item) = ws.cached_search_results.get(ws.search_selected_idx).cloned()
                 {
-                    ws.execute_search_action(item.action, window, cx);
+                    // Ranking survives the source window closing. Dispatch in
+                    // the window that actually owns the search field.
+                    if ws.search_window == window.window_handle() {
+                        ws.execute_search_action(item.action, window, cx);
+                    } else {
+                        let owner = ws.search_window;
+                        let target = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |_, window, cx| {
+                                let _ = target.update(cx, |ws, cx| {
+                                    if ws.show_search_everywhere && ws.search_window == owner {
+                                        ws.execute_search_action(item.action, window, cx);
+                                    }
+                                });
+                            });
+                        });
+                    }
                 }
                 cx.notify();
             });
@@ -362,6 +389,19 @@ impl KoshWorkspace {
 
         // Minimized panels no longer appear in the dock tree.
         if matches!(self.search_mode, SearchMode::PanelTabs | SearchMode::Everything | SearchMode::QuickOpen) {
+            for floating in &self.panel_windows {
+                let section = floating.section;
+                let title = self.panel_dynamic_title(section, cx);
+                let id = section.panel_id_name();
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(format!("focus-{id}"), "Panel", title.clone(), "Separate window"),
+                    action: SearchAction::RevealSection(section),
+                });
+                all.push(SearchCandidate {
+                    entry: PaletteEntry::new(format!("dock-{id}"), "Panel", format!("Dock {title} back"), "Original group"),
+                    action: SearchAction::DockBack(section),
+                });
+            }
             for (name, _) in &self.minimized_dock_panels {
                 let Some(section) = WorkspaceSection::from_panel_id_name(name) else { continue };
                 all.push(SearchCandidate {
@@ -627,6 +667,12 @@ impl KoshWorkspace {
                 }
             }
             SearchAction::ActivatePanelTab(pid, tab_ix, pname) => {
+                if self.main_window.window_handle() != window.window_handle()
+                    && let Some(section) = WorkspaceSection::from_panel_id_name(&pname)
+                {
+                    self.reveal_section(section, window, cx);
+                    return;
+                }
                 let switched = self.dock_area.update(cx, |area, cx| {
                     area.focus_tab_panel_item(pid, tab_ix, window, cx)
                         || area.focus_panel_by_name(&pname, window, cx)
@@ -653,6 +699,7 @@ impl KoshWorkspace {
             SearchAction::SwitchTheme(tid) => self.select_theme(&tid, window, cx),
             SearchAction::ApplyLayout(pid) => self.switch_layout_preset(&pid, window, cx),
             SearchAction::InsertSql(sql) => self.insert_snippet_into_active(&sql, window, cx),
+            SearchAction::DockBack(sec) => self.dock_section(sec, None, window, cx),
             SearchAction::RevealSection(sec) => self.reveal_section(sec, window, cx),
             SearchAction::OpenSavedQuery(qid) => self.open_saved_query_in_tab(qid, window, cx),
             SearchAction::SaveQuery => {
@@ -705,7 +752,7 @@ impl KoshWorkspace {
             if cur_focused.as_ref() == Some(&search_fh)
                 || cur_focused
                     .as_ref()
-                    .is_none_or(|fh| !self.is_focus_handle_mounted_and_active(fh, cx))
+                    .is_none_or(|fh| !self.is_focus_handle_mounted_and_active(fh, window, cx))
             {
                 self.ensure_valid_workspace_focus(prev, window, cx);
             }
@@ -897,10 +944,7 @@ impl KoshWorkspace {
             }
         }
 
-        let active_name = self.dock_area.read(cx).active_panel_name(window, cx);
-        let section = active_name
-            .as_deref()
-            .and_then(WorkspaceSection::from_panel_id_name)
+        let section = self.active_section(window, cx)
             .unwrap_or(WorkspaceSection::QueryEditor);
         match section {
             WorkspaceSection::Explorer => {
@@ -1309,26 +1353,27 @@ impl KoshWorkspace {
 
         let opt_arrow_panel = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt;
         if shortcut_matches(cx, "focus_panel_left", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Left, w, cx));
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_panel_right", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Right, w, cx));
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_panel_up", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Top, w, cx));
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_panel_down", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Bottom, w, cx));
+            cx.stop_propagation();
+            return;
+        }
+        if shortcut_matches(cx, "toggle_panel_window", &ev.keystroke) {
+            self.toggle_panel_window(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1336,7 +1381,7 @@ impl KoshWorkspace {
             || (key == "f6" && !mods.shift && !cmd_or_ctrl && !mods.alt)
             || (opt_arrow_panel && key == "down")
         {
-            self.dock_area.update(cx, |d, cx| d.focus_next_panel(false, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_next_panel(false, w, cx));
             cx.stop_propagation();
             return;
         }
@@ -1344,7 +1389,7 @@ impl KoshWorkspace {
             || (key == "f6" && mods.shift && !cmd_or_ctrl && !mods.alt)
             || (opt_arrow_panel && key == "up")
         {
-            self.dock_area.update(cx, |d, cx| d.focus_next_panel(true, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_next_panel(true, w, cx));
             cx.stop_propagation();
             return;
         }
@@ -1473,9 +1518,7 @@ impl KoshWorkspace {
             return;
         }
         if shortcut_matches(cx, "close_active_tab", &ev.keystroke) {
-            if !self.close_catalog_tab(window, cx) {
-                self.request_close_documents(self.active_tab_idx, false, window, cx);
-            }
+            self.close_active_view(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1492,12 +1535,11 @@ impl KoshWorkspace {
                 || shortcut_matches(cx, "prev_tab", &ev.keystroke);
             // The document bar is the visible tab list inside SQL and Table.
             // Cycling their hidden dock siblings would leave the previous SQL active.
-            let focused = self.dock_area.read(cx).active_panel_name(window, cx);
             let documents = matches!(
-                focused.as_deref().and_then(WorkspaceSection::from_panel_id_name),
+                self.active_section(window, cx),
                 Some(WorkspaceSection::QueryEditor | WorkspaceSection::DataGrid)
             );
-            let dock_switched = !documents && self.dock_area
+            let dock_switched = !documents && self.main_window.window_handle() == window.window_handle() && self.dock_area
                 .update(cx, |dock, cx| dock.switch_tab_in_focused_panel(reverse, window, cx))
                 .is_some_and(|count| count > 1);
             if !dock_switched
@@ -1515,7 +1557,7 @@ impl KoshWorkspace {
             && (1..=9).contains(&digit)
         {
             let ix = digit - 1;
-            let switched = self
+            let switched = self.main_window.window_handle() == window.window_handle() && self
                 .dock_area
                 .update(cx, |d, cx| d.select_tab_in_focused_panel(ix, window, cx));
             if !switched && ix < self.tabs.len() {

@@ -77,7 +77,7 @@ impl KoshWorkspace {
         let request = Arc::downgrade(&b.request);
         let source = doc.source.clone();
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let result = run_on_tokio(manager.runtime(), async move {
                 tokio::task::spawn_blocking(move || document::render(source, index)).await?
             })

@@ -58,6 +58,7 @@ pub fn measure_session() {
     }
     let manager = crate::runtime();
     let isolated = std::env::args().any(|arg| arg == "--isolated");
+    let panels = std::env::args().any(|arg| arg == "--panels");
     let (home, extensions) = fixture(isolated);
     let monitor = manager.clone();
     let (stop, end) = std::sync::mpsc::channel::<()>();
@@ -170,6 +171,9 @@ pub fn measure_session() {
                 assert!(Instant::now() < deadline, "Grid fixture did not load");
             }
             for success in [false, true] {
+                if panels && success {
+                    verify_panel_windows(&this, cx).await;
+                }
                 this.update_in(cx, |ws, window, cx| {
                     assert_eq!(ws.history[0].rows, 2);
                     let grid = ws.tabs[3].grid.clone().unwrap();
@@ -441,4 +445,132 @@ pub fn measure_session() {
         .detach();
     });
     drop(home);
+}
+
+async fn verify_panel_windows(
+    this: &gpui::WeakEntity<KoshWorkspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    use super::{DockPlacement, WorkspaceSection as Section};
+    let section = Section::DataGrid;
+    let name = section.panel_id_name();
+    let (grid, workers, group, popup) = this.update_in(cx, |ws, main, cx| {
+        ws.reveal_section(section, main, cx);
+        let grid = ws.tabs[3].grid.clone().unwrap();
+        let group = ws.dock_area.read(cx).all_panel_tab_ids(cx).into_iter()
+            .find(|tab| tab.3 == name).unwrap();
+        ws.pop_panel(section, main, cx);
+        ws.reveal_section(section, main, cx);
+        assert!(ws.floating(section));
+        assert_eq!(ws.panel_windows.len(), 1);
+        assert_eq!(ws.dock_area.read(cx).find_panel_placement(name, cx), None);
+        assert!(ws.capture_layout_snapshot(Some(main), cx).minimized_panels.iter().any(|p| p.0 == name));
+        (grid, ws.manager.driver_pids(), group, ws.panel_windows[0].handle)
+    }).unwrap();
+    let pause = Duration::from_millis(240);
+    cx.background_executor().timer(pause).await;
+    popup.update(cx, |_, popup, cx| {
+        // Only the macOS backend exposes get_title. On other platforms
+        // check the mounted focus path and dispatch the same real shortcut.
+        #[cfg(target_os = "macos")]
+        assert!(popup.window_title().contains("Kosh"));
+        assert!(popup.focused(cx).is_some());
+        let key = if cfg!(target_os = "macos") { "cmd-alt-o" } else { "ctrl-alt-o" };
+        assert!(popup.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
+    }).unwrap();
+    cx.background_executor().timer(pause).await;
+    let popup = this.update_in(cx, |ws, main, cx| {
+        assert!(!ws.floating(section));
+        assert!(ws.dock_area.read(cx).all_panel_tab_ids(cx).contains(&group));
+        ws.pop_panel(Section::Explorer, main, cx);
+        assert!(!ws.dock_area.read(cx).is_dock_open(DockPlacement::Left, cx));
+        ws.pop_panel(section, main, cx);
+        assert_eq!(ws.panel_windows.len(), 2);
+        ws.panel_windows[0].handle
+    }).unwrap();
+    cx.background_executor().timer(pause).await;
+    popup.update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.background_executor().timer(pause).await;
+    this.update_in(cx, |ws, main, cx| {
+        assert_eq!(ws.panel_windows.len(), 1);
+        assert!(ws.visible_section(Section::Explorer, cx));
+        for edge in [DockPlacement::Right, DockPlacement::Bottom, DockPlacement::Left, DockPlacement::Center] {
+            ws.dock_section(section, Some(edge), main, cx);
+            let area = ws.dock_area.read(cx);
+            assert_eq!(area.find_panel_placement(name, cx), Some(edge));
+            assert_eq!(area.all_panel_tab_ids(cx).iter().filter(|p| p.3 == name).count(), 1);
+        }
+        assert!(ws.panel_windows.is_empty());
+        assert_eq!(ws.tabs[3].grid.as_ref(), Some(&grid));
+        assert_eq!(grid.read(cx).staged_change_count(), 1);
+        assert_eq!(ws.manager.active_connection_count(), 3);
+        assert_eq!(ws.manager.driver_pids(), workers);
+    }).unwrap();
+    let popup = this.update_in(cx, |ws, main, cx| {
+        ws.pop_panel(section, main, cx);
+        ws.panel_windows[0].handle
+    }).unwrap();
+    cx.background_executor().timer(pause).await;
+    // The view can disappear before the next event-loop tick. The commit
+    // callback must still reach the shared grid after the failure.
+    popup.update(cx, |_, w, cx| {
+        this.update(cx, |ws, cx| {
+            let statements = grid.read(cx).preview_staged_sql().unwrap();
+            let commit = super::state::GridCommit::new(&ws.tabs[3], statements);
+            ws.execute_commit_statements(commit, w, cx);
+            assert!(grid.read(cx).applying_changes());
+        }).unwrap();
+        w.remove_window();
+    }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.background_executor().timer(Duration::from_millis(40)).await;
+        if this.update_in(cx, |ws, _, cx| {
+            !ws.floating(section) && !grid.read(cx).applying_changes()
+        }).unwrap() {break}
+        assert!(Instant::now() < deadline, "Commit lost its completion when the window closed");
+    }
+    this.update_in(cx, |ws, main, cx| {
+        assert_eq!(grid.read(cx).staged_change_count(), 1);
+        let order = ws.dock_area.read(cx).all_panel_tab_ids(cx);
+        let pair = [Section::QueryEditor, Section::History];
+        for item in pair { ws.pop_panel(item, main, cx); }
+        assert_eq!(ws.panel_windows.len(), 2);
+        assert!(ws.panel_windows[0].handle != ws.panel_windows[1].handle);
+        for item in pair {
+            assert!(ws.floating(item));
+            assert!(ws.dock_area.read(cx).find_panel_placement(item.panel_id_name(), cx).is_none());
+        }
+        for item in pair { ws.dock_section(item, None, main, cx); }
+        assert!(ws.panel_windows.is_empty());
+        assert_eq!(ws.dock_area.read(cx).all_panel_tab_ids(cx), order);
+        // The right dock is hidden by default. A hidden, surviving group
+        // must retain the original order when a panel is docked back.
+        ws.reveal_section(Section::Ddl, main, cx);
+        let right = ws.dock_area.read(cx).all_panel_tab_ids(cx);
+        ws.pop_panel(Section::Ddl, main, cx);
+        assert!(ws.floating(Section::Ddl));
+        ws.toggle_tool_window(DockPlacement::Right, Section::Inspector, main, cx);
+        assert!(!ws.dock_area.read(cx).is_dock_open(DockPlacement::Right, cx));
+        ws.dock_section(Section::Ddl, None, main, cx);
+        assert!(ws.dock_area.read(cx).is_dock_open(DockPlacement::Right, cx));
+        assert_eq!(ws.dock_area.read(cx).all_panel_tab_ids(cx), right);
+        ws.toggle_tool_window(DockPlacement::Right, Section::Inspector, main, cx);
+        // Moving a neighboring tab while this one floats changes its slot.
+        let first = order.iter().find(|(_, _, i, _)| *i == 2).expect("three tabs in one group").0;
+        let names = |ws: &KoshWorkspace, cx: &gpui::App| ws.dock_area.read(cx)
+            .all_panel_tab_ids(cx).into_iter()
+            .filter(|(id, _, _, _)| *id == first)
+            .map(|(_, _, _, name)| Section::from_panel_id_name(&name).unwrap()).collect::<Vec<_>>();
+        let before = names(ws, cx);
+        ws.pop_panel(before[1], main, cx);
+        assert!(ws.floating(before[1]));
+        ws.dock_section(before[0], Some(DockPlacement::Bottom), main, cx);
+        ws.dock_section(before[1], None, main, cx);
+        assert_eq!(names(ws, cx), before[1..]);
+        assert_eq!(ws.manager.driver_pids(), workers);
+        assert_eq!(ws.manager.active_connection_count(), 3);
+        ws.reveal_section(section, main, cx);
+    }).unwrap();
+    println!("Panel window, shortcut, native close, four dock positions and staged edit verified.");
 }

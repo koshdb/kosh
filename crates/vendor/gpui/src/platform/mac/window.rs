@@ -932,6 +932,9 @@ impl MacWindow {
 impl Drop for MacWindow {
     fn drop(&mut self) {
         let mut this = self.0.lock();
+        // AppKit can deliver a queued displayLayer before the asynchronous
+        // native close. The view and renderer no longer exist at that point.
+        this.request_frame_callback.take();
         this.renderer.destroy();
         let window = this.native_window;
         this.display_link.take();

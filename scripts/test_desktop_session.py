@@ -39,16 +39,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("example", type=Path)
     parser.add_argument("--require-budget", action="store_true")
+    parser.add_argument("--panels", action="store_true",
+                        help="Exercise native panel windows with a pending grid edit")
     args = parser.parse_args()
     for mode in ("built-in", "dedicated"):
         with tempfile.TemporaryDirectory(prefix="kosh-check-") as home:
             env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home, TMPDIR=home,
                        TMP=home, TEMP=home, XDG_CONFIG_HOME=home, XDG_CACHE_HOME=home)
             command = [str(args.example.resolve())]
+            if args.panels:
+                command.append("--panels")
             if mode == "dedicated":
                 command.append("--isolated")
-            result = subprocess.run(command, env=env, check=True,
-                                    stdout=subprocess.PIPE, text=True, timeout=100)
+            result = subprocess.run(command, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=100,
+                                    check=False)
+            if result.returncode:
+                raise SystemExit(f"Desktop session failed ({result.returncode})\n{result.stderr[-4000:]}")
+            if args.panels:
+                output = result.stdout + result.stderr
+                for line in output.splitlines():
+                    if "Failed to get screen resources" in line or "window not found" in line:
+                        raise ValueError(f"Tried to refresh a closed panel window: {line[:300]}")
+                if "four dock positions and staged edit verified." not in result.stdout:
+                    raise ValueError("Panel window checks did not finish")
+                print(f"Native panel windows and staged edit passed ({mode})")
             verify(result.stdout, args.require_budget, mode)
 
 

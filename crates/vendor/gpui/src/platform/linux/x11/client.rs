@@ -1722,6 +1722,11 @@ impl X11ClientState {
         let Some(window_ref) = self.windows.get_mut(&x_window) else {
             return;
         };
+        // Visibility events can arrive between DestroyWindow and the deferred
+        // removal of the client entry. Its XID is already invalid for RandR.
+        if window_ref.window.state.borrow().destroyed {
+            return;
+        }
         let is_visible = window_ref.is_mapped
             && !matches!(window_ref.last_visibility, Visibility::FULLY_OBSCURED);
         match (is_visible, window_ref.refresh_state.take()) {
@@ -1811,7 +1816,11 @@ impl X11ClientState {
                     let xcb_connection = {
                         let mut state = client.0.borrow_mut();
                         let xcb_connection = state.xcb_connection.clone();
-                        if let Some(window) = state.windows.get_mut(&x_window) {
+                        // The final timer tick can precede drop_window. Do not
+                        // dispatch a frame to a root that has already gone.
+                        if let Some(window) = state.windows.get_mut(&x_window)
+                            .filter(|entry| !entry.window.state.borrow().destroyed)
+                        {
                             let expose_event_received = window.expose_event_received;
                             window.expose_event_received = false;
                             let window = window.window.clone();

@@ -28,6 +28,12 @@ impl KoshWorkspace {
     // All three presentations share the tab, editor, staged edits and grid.
     // Do not rebuild the result or touch the connection on a layout change.
     pub(super) fn show_worksheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Selecting the grid may replace the visible editor in its group.
+        // Resolve both the selection and editor host in one main-window update.
+        if window.window_handle() != self.main_window.window_handle() {
+            self.on_main(cx, |ws, main, cx| ws.show_worksheet(main, cx));
+            return;
+        }
         if self.tabs.is_empty() {
             self.new_console_tab(window, cx);
         }
@@ -44,9 +50,15 @@ impl KoshWorkspace {
                 grid.update(cx, |g, cx| g.set_browser_layout(true, cx));
             }
         }
-        self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+        self.reveal_section_preserving_focus(WorkspaceSection::DataGrid, window, cx);
         if let Some(input) = input {
-            input.focus(window);
+            let host = if self.editor_panel_visible(cx) { WorkspaceSection::QueryEditor } else { WorkspaceSection::DataGrid };
+            self.focus_in_section(host, input, window, cx);
+            if !self.floating(host) {
+                window.activate_window();
+            }
+        } else {
+            self.focus_section_window(WorkspaceSection::DataGrid, window, cx);
         }
         self.schedule_console_save(window, cx);
         cx.notify();
@@ -56,14 +68,14 @@ impl KoshWorkspace {
     // view IDs instead of asking each active dock panel for its title.
     fn editor_panel_visible(&self, cx: &App) -> bool {
         !self.catalog_visible()
-            && self
+            && (self.floating(WorkspaceSection::QueryEditor) || self
                 .dock_panels
                 .get(WorkspaceSection::QueryEditor.panel_id_name())
                 .is_some_and(|editor| {
                     self.dock_area
                         .read(cx)
                         .is_panel_selected(editor.panel_id(cx), cx)
-                })
+                }))
     }
 
     pub(super) fn worksheet_panel(
@@ -261,12 +273,6 @@ impl KoshWorkspace {
         self.sidebar = side;
         self.invalidate_sidebar(cx);
         self.reveal_section(WorkspaceSection::Explorer, window, cx);
-        match side {
-            Sidebar::Activity(_) => self.activity_focus.focus(window),
-            Sidebar::Explorer => self.explorer_filter.focus_handle(cx).focus(window),
-            Sidebar::Projects => self.project_input.focus_handle(cx).focus(window),
-            Sidebar::Marketplace => self.market_input.focus_handle(cx).focus(window),
-        }
         cx.notify();
     }
 
@@ -405,6 +411,16 @@ impl KoshWorkspace {
         &mut self, edge: DockPlacement, section: WorkspaceSection,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        if window.window_handle() != self.main_window.window_handle() {
+            self.on_main(cx, move |ws, main, cx| {
+                ws.toggle_tool_window(edge, section, main, cx);
+                let dock = ws.dock_area.read(cx);
+                if dock.panel_count_at(edge, cx) > 0 && dock.is_dock_open(edge, cx) {
+                    main.activate_window();
+                }
+            });
+            return;
+        }
         let dock = self.dock_area.read(cx);
         let name = section.panel_id_name();
         if dock.panel_count_at(edge, cx) > 0 {
@@ -435,7 +451,10 @@ impl KoshWorkspace {
         &self,
         title: &str,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> gpui::AnyElement {
+        if self.floating(WorkspaceSection::Explorer) {
+            return div().into_any_element();
+        }
         h_flex()
             .w_full()
             .flex_none()
@@ -459,6 +478,7 @@ impl KoshWorkspace {
                     .tooltip(format!("Hide sidebar · {}", self.keymap.display_for("toggle_left_dock")))
                     .on_click(cx.listener(|this, _, w, cx| this.hide_sidebar(w, cx))),
             )
+            .into_any_element()
     }
 
     pub(super) fn project_names(&self) -> Vec<String> {

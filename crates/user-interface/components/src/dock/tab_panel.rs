@@ -491,7 +491,7 @@ impl TabPanel {
         cx.notify();
     }
 
-    fn insert_panel_at(
+    pub(super) fn insert_panel_at(
         &mut self,
         panel: Arc<dyn PanelView>,
         ix: usize,
@@ -841,7 +841,7 @@ impl TabPanel {
         let current = self.active_ix;
         let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
             let available = (window.viewport_size().height - px(20.)).min(px(440.));
-            let scroll = window.rem_size() * (items.len() + 4) as f32 * 2.25 > available;
+            let scroll = window.rem_size() * (items.len() + 7) as f32 * 2.25 > available;
             let mut menu = menu.min_w(px(198.)).scrollable(scroll).max_h(available);
             if items.len() == 1 {
                 menu = menu.label(title);
@@ -859,6 +859,7 @@ impl TabPanel {
                 }
                 menu = menu.separator();
             }
+            menu = active.dropdown_menu(menu, window, cx);
             if zoomable {
                 let panel = target.clone();
                 menu = menu.item(PopupMenuItem::new(if zoomed { "Restore size" } else { "Maximize" })
@@ -876,7 +877,7 @@ impl TabPanel {
                     let _ = target.update(cx, |v, cx| v.on_action_close_panel(&ClosePanel, w, cx));
                 }));
             }
-            active.dropdown_menu(menu, window, cx)
+            menu
         });
         popup.focus_handle(cx).focus(window);
         self.menu_subscription = Some(cx.subscribe_in(&popup, window, |this, menu, _: &DismissEvent, window, cx| {

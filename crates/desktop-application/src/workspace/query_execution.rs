@@ -280,10 +280,7 @@ impl KoshWorkspace {
                     value,
                     explicit,
                 } => {
-                    let inspector_active = this
-                        .dock_area
-                        .read(cx)
-                        .is_panel_active_and_open(WorkspaceSection::Inspector.panel_id_name(), cx);
+                    let inspector_active = this.visible_section(WorkspaceSection::Inspector, cx);
                     if *explicit || !this.prefs.link_active_panels_only || inspector_active {
                         this.apply_cell_to_inspector(
                             *coord,
@@ -700,7 +697,7 @@ impl KoshWorkspace {
         // A focused, visible grid can refresh its own table even when the
         // catalog occupies the SQL panel. Never execute a hidden editor.
         if self.browsing() && self.catalog_visible()
-            && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
+            && self.visible_section(WorkspaceSection::DataGrid, cx)
             && self.tabs.get(self.active_tab_idx).and_then(|t| t.grid.as_ref())
                 .is_some_and(|g| g.read(cx).focus_handle(cx).is_focused(window))
         {
@@ -711,7 +708,7 @@ impl KoshWorkspace {
             return;
         }
         if self.browsing()
-            && self.dock_area.read(cx).is_panel_active_and_open(WorkspaceSection::DataGrid.panel_id_name(), cx)
+            && self.visible_section(WorkspaceSection::DataGrid, cx)
             && !self.tabs[self.active_tab_idx].editor.as_ref().is_some_and(|e| e.focus_handle(cx).is_focused(window))
         {
             self.refresh_table_view(window, cx);
@@ -928,7 +925,7 @@ impl KoshWorkspace {
 
         let sess_hist_db = hist_db_name.clone();
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let sql_clone = sql.clone();
             let res = run_on_tokio(manager.runtime(), async move {
@@ -1391,7 +1388,7 @@ impl KoshWorkspace {
         }
         self.status_notice = "Generating execution plan...".to_string();
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let plan =
                 run_on_tokio(manager.runtime(), async move { sess.explain(&stmt).await }).await;
@@ -1463,10 +1460,7 @@ impl KoshWorkspace {
         self.animate_scroll_handle_to_child(true, visible_index, window, cx);
         if sync_explorer && self.prefs.link_explorer_to_active_tab {
             let ex_active = !self.prefs.link_active_panels_only
-                || self
-                    .dock_area
-                    .read(cx)
-                    .is_panel_active_and_open(WorkspaceSection::Explorer.panel_id_name(), cx);
+                || self.visible_section(WorkspaceSection::Explorer, cx);
             if ex_active {
                 self.animate_explorer_to_context(conn_id, tbl_ctx.as_ref(), window, cx);
             }
@@ -1530,7 +1524,7 @@ impl KoshWorkspace {
         if !self.prefs.auto_reveal_grid_on_run {
             return;
         }
-        let grid_open = self
+        let grid_open = self.floating(WorkspaceSection::DataGrid) || self
             .dock_area
             .read(cx)
             .is_panel_open(WorkspaceSection::DataGrid.panel_id_name(), cx);
@@ -1544,9 +1538,8 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dock = self.dock_area.read(cx);
-        let insp_active = dock.is_panel_active_and_open(WorkspaceSection::Inspector.panel_id_name(), cx);
-        let ddl_active = dock.is_panel_active_and_open(WorkspaceSection::Ddl.panel_id_name(), cx);
+        let insp_active = self.visible_section(WorkspaceSection::Inspector, cx);
+        let ddl_active = self.visible_section(WorkspaceSection::Ddl, cx);
 
         if insp_active
             && let Some(tab) = self.tabs.get(self.active_tab_idx)
@@ -1627,10 +1620,7 @@ impl KoshWorkspace {
 
         self.active_table_context = Some((conn_id, schema.clone(), tname.clone()));
         let ddl_active = !self.prefs.link_active_panels_only
-            || self
-                .dock_area
-                .read(cx)
-                .is_panel_active_and_open(WorkspaceSection::Ddl.panel_id_name(), cx);
+            || self.visible_section(WorkspaceSection::Ddl, cx);
         if ddl_active {
             let ddl = table_definition(&engine, table);
             self.last_synced_ddl_key = Some((conn_id, schema.clone(), tname.clone()));
@@ -1911,7 +1901,7 @@ impl KoshWorkspace {
             .map(|p| p.name.clone());
         let db_name_hist = schema.clone().or_else(|| session.active_database());
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let sc = schema.clone();
             let tn = tname.clone();
@@ -2139,7 +2129,7 @@ impl KoshWorkspace {
         self.paging_tabs.insert(tab_id);
         let manager = self.manager.clone();
 
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let sc = schema.clone();
             let tn = tname.clone();
@@ -2232,7 +2222,7 @@ impl KoshWorkspace {
         let schema = routine.schema.clone();
         let name = routine.name.clone();
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let sc = schema.clone();
             let nm = name.clone();
@@ -2290,7 +2280,7 @@ impl KoshWorkspace {
         cx.notify();
 
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let statements = commit.statements.clone();
             let expected = origin.database.clone();

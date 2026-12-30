@@ -249,6 +249,7 @@ pub(crate) enum SearchAction {
     SwitchTheme(String),
     ApplyLayout(String),
     InsertSql(String),
+    DockBack(WorkspaceSection),
     RevealSection(WorkspaceSection),
     OpenSavedQuery(Uuid),
     SaveQuery,

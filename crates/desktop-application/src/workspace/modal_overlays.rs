@@ -214,7 +214,13 @@ impl KoshWorkspace {
     ) -> impl IntoElement {
         let items = &self.cached_search_results;
         let total_matches = items.len();
-        let list_h = px(360.0).min((window.viewport_size().height - px(240.0)).max(px(160.0)));
+        let viewport = window.viewport_size();
+        let rem = window.rem_size();
+        let short = viewport.height < rem * 27.;
+        let narrow = viewport.width < rem * 30.;
+        // Keep the search input and at least one result in a small pop-out.
+        let reserved = if short { rem * 8. + px(28.) } else { rem * 15. + px(28.) };
+        let list_h = (viewport.height - reserved).max(rem * 3.5).min(px(360.));
         let (modal_heading, modal_subtitle) = match self.search_mode {
             SearchMode::Everything => (
                 "Search everywhere",
@@ -253,7 +259,7 @@ impl KoshWorkspace {
                                 .flex_1()
                                 .min_w_0()
                                 .gap_1()
-                                .child(
+                                .when(!short, |col| col.child(
                                     v_flex()
                                         .gap_0p5()
                                         .child(
@@ -270,7 +276,7 @@ impl KoshWorkspace {
                                                 .truncate()
                                                 .child(modal_subtitle),
                                         ),
-                                )
+                                ))
                                 .child(
                                     h_flex()
                                         .flex_wrap()
@@ -290,7 +296,8 @@ impl KoshWorkspace {
                                                     .compact()
                                                     .with_size(Size::XSmall)
                                                     .icon(ic)
-                                                    .label(lbl);
+                                                    .when(narrow, |b| b.tooltip(lbl))
+                                                    .when(!narrow, |b| b.label(lbl));
                                                 (if active { b.primary() } else { b.outline() }).on_click(
                                                     cx.listener(move |this, _, window, cx| {
                                                         this.open_search_with_mode(m, window, cx);
@@ -305,7 +312,8 @@ impl KoshWorkspace {
                                 .outline()
                                 .with_size(Size::XSmall)
                                 .icon(IconName::Close)
-                                .label("Esc")
+                                .when(narrow, |b| b.tooltip("Close (Esc)"))
+                                .when(!narrow, |b| b.label("Esc"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_all_modals(window, cx);
                                 })),
@@ -338,7 +346,7 @@ impl KoshWorkspace {
                                 .when(items.is_empty(), |col| {
                                     col.child(
                                         v_flex()
-                                            .py_8()
+                                            .py(if short { rems(0.25) } else { rems(2.) })
                                             .items_center()
                                             .gap_1()
                                             .child(
@@ -432,7 +440,7 @@ impl KoshWorkspace {
                                 .child(Scrollbar::vertical(&self.search_scroll)),
                         ),
                 )
-                .child(
+                .when(!short, |col| col.child(
                     h_flex()
                         .pt_1()
                         .border_t_1()
@@ -441,9 +449,9 @@ impl KoshWorkspace {
                         .items_center()
                         .text_size(rems(0.75))
                         .text_color(theme.text_muted)
-                        .child(format!("{total_matches} matches"))
-                        .child("↑↓ Navigate · ↵ Open · ⇥ Switch Mode · Esc Close"),
-                ),
+                        .child(if total_matches == 1 { "1 match".into() } else { format!("{total_matches} matches") })
+                        .child(if narrow { "↵ Open · ⇥ Mode" } else { "↑↓ Navigate · ↵ Open · ⇥ Switch Mode · Esc Close" }),
+                )),
         ))
         .into_any_element()
     }

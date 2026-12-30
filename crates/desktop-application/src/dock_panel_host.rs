@@ -2,7 +2,7 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, Render, SharedString, Styled, WeakEntity, Window, div,
 };
-use ui_components::IconName;
+use ui_components::{IconName, button::Button, menu::{PopupMenu, PopupMenuItem}};
 use ui_components::dock::{Panel, PanelControl, PanelEvent};
 
 use crate::workspace::KoshWorkspace;
@@ -162,6 +162,37 @@ impl Panel for WorkspaceDockPanel {
 
     fn zoomable(&self, _cx: &App) -> Option<PanelControl> {
         Some(PanelControl::Both)
+    }
+
+    fn dropdown_menu(&mut self, menu: PopupMenu, window: &mut Window, cx: &mut Context<Self>) -> PopupMenu {
+        let section = self.section;
+        let target = self.workspace.clone();
+        let menu = menu.separator().item(
+            PopupMenuItem::new("Pop out into new window")
+                .icon(IconName::ExternalLink)
+                .on_click(move |_, w, cx| {
+                    let _ = target.update(cx, |ws, cx| ws.pop_panel(section, w, cx));
+                }),
+        );
+        let target = self.workspace.clone();
+        if menu.is_scrollable() {
+            return crate::workspace::panel_windows::destinations(menu, &target, section);
+        }
+        let submenu = PopupMenu::build(window, cx, move |menu, _, _| {
+            crate::workspace::panel_windows::destinations(menu, &target, section)
+        });
+        menu.item(PopupMenuItem::submenu("Move panel", submenu))
+    }
+
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let section = self.section;
+        let target = self.workspace.clone();
+        let shortcut = target.upgrade()?.read(cx).keymap.display_for("toggle_panel_window");
+        Some(vec![Button::new("pop-panel").icon(IconName::ExternalLink)
+            .tooltip(format!("Pop out panel · {shortcut}"))
+            .on_click(move |_, window, cx| {
+                let _ = target.update(cx, |ws, cx| ws.pop_panel(section, window, cx));
+            })])
     }
 
     fn inner_padding(&self, _cx: &App) -> bool {

@@ -1530,6 +1530,39 @@ impl DockArea {
         self.add_panel(panel, DockPlacement::Center, None, window, cx);
     }
 
+    /// Restore the original tab position if the group survived. A sole tab
+    /// can take its split with it, so fall back to the requested region.
+    pub fn dock_panel_at(
+        &mut self,
+        panel: Arc<dyn PanelView>,
+        destination: DockPlacement,
+        origin: Option<(EntityId, &[&str])>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((group, before)) = origin
+            && let Some(target) = self.all_tab_panels_including_closed(cx)
+                .into_iter().find(|t| t.entity_id() == group)
+        {
+            // A hidden edge still owns its tab group. Resolve the insertion
+            // point from that group before reopening it.
+            target.update(cx, |tabs, cx| {
+                let ix = tabs.tab_panel_names(cx).iter()
+                    .rposition(|name| before.contains(&name.as_str()))
+                    .map_or(0, |index| index + 1);
+                tabs.insert_panel_at(panel, ix, window, cx);
+            });
+        } else {
+            self.add_panel(panel, destination, None, window, cx);
+        }
+        if destination != DockPlacement::Center && !self.is_dock_open(destination, cx) {
+            self.toggle_dock(destination, window, cx);
+        }
+        self.update_toggle_button_tab_panels(window, cx);
+        cx.emit(DockEvent::LayoutChanged);
+        cx.notify();
+    }
+
     /// Remove panel from the DockArea at the given placement.
     pub fn remove_panel(
         &mut self,
