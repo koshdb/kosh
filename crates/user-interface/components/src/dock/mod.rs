@@ -1536,15 +1536,22 @@ impl DockArea {
         &mut self,
         panel: Arc<dyn PanelView>,
         destination: DockPlacement,
-        origin: Option<(EntityId, usize)>,
+        origin: Option<(EntityId, &[&str])>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((group, ix)) = origin
+        if let Some((group, before)) = origin
             && let Some(target) = self.all_tab_panels_including_closed(cx)
                 .into_iter().find(|t| t.entity_id() == group)
         {
-            target.update(cx, |tabs, cx| tabs.insert_panel_at(panel, ix, window, cx));
+            // A hidden edge still owns its tab group. Resolve the insertion
+            // point from that group before reopening it.
+            target.update(cx, |tabs, cx| {
+                let ix = tabs.tab_panel_names(cx).iter()
+                    .rposition(|name| before.contains(&name.as_str()))
+                    .map_or(0, |index| index + 1);
+                tabs.insert_panel_at(panel, ix, window, cx);
+            });
         } else {
             self.add_panel(panel, destination, None, window, cx);
         }

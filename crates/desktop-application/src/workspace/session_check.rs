@@ -544,6 +544,18 @@ async fn verify_panel_windows(
         for item in pair { ws.dock_section(item, None, main, cx); }
         assert!(ws.panel_windows.is_empty());
         assert_eq!(ws.dock_area.read(cx).all_panel_tab_ids(cx), order);
+        // The right dock is hidden by default. A hidden, surviving group
+        // must retain the original order when a panel is docked back.
+        ws.reveal_section(Section::Ddl, main, cx);
+        let right = ws.dock_area.read(cx).all_panel_tab_ids(cx);
+        ws.pop_panel(Section::Ddl, main, cx);
+        assert!(ws.floating(Section::Ddl));
+        ws.toggle_tool_window(DockPlacement::Right, Section::Inspector, main, cx);
+        assert!(!ws.dock_area.read(cx).is_dock_open(DockPlacement::Right, cx));
+        ws.dock_section(Section::Ddl, None, main, cx);
+        assert!(ws.dock_area.read(cx).is_dock_open(DockPlacement::Right, cx));
+        assert_eq!(ws.dock_area.read(cx).all_panel_tab_ids(cx), right);
+        ws.toggle_tool_window(DockPlacement::Right, Section::Inspector, main, cx);
         // Moving a neighboring tab while this one floats changes its slot.
         let first = order.iter().find(|(_, _, i, _)| *i == 2).expect("three tabs in one group").0;
         let names = |ws: &KoshWorkspace, cx: &gpui::App| ws.dock_area.read(cx)

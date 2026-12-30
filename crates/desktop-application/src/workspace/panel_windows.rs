@@ -11,7 +11,7 @@ pub(super) struct PanelWindow {
     pub(super) handle: AnyWindowHandle,
     pub(super) home: DockPlacement,
     group: gpui::EntityId,
-    before: Vec<WorkspaceSection>,
+    before: Vec<&'static str>,
 }
 
 struct PanelHost {
@@ -317,12 +317,13 @@ impl KoshWorkspace {
             .iter()
             .filter(|(id, _, i, _)| *id == group && *i < index)
             .filter_map(|(_, _, _, n)| WorkspaceSection::from_panel_id_name(n))
+            .map(WorkspaceSection::panel_id_name)
             .collect();
         before.extend(
             self.panel_windows
                 .iter()
-                .filter(|p| p.group == group && !p.before.contains(&section))
-                .map(|p| p.section),
+                .filter(|p| p.group == group && !p.before.contains(&name))
+                .map(|p| p.section.panel_id_name()),
         );
         let workspace = cx.weak_entity();
         let host = cx.new(|_| PanelHost {
@@ -468,20 +469,7 @@ impl KoshWorkspace {
         let origin = previous
             .as_ref()
             .filter(|p| p.home == destination)
-            .map(|p| {
-                let index = self
-                    .dock_area
-                    .read(cx)
-                    .all_panel_tab_ids(cx)
-                    .iter()
-                    .filter(|(id, _, _, n)| {
-                        *id == p.group && p.before.iter().any(|s| s.panel_id_name() == n)
-                    })
-                    .map(|(_, _, i, _)| i + 1)
-                    .max()
-                    .unwrap_or(0);
-                (p.group, index)
-            });
+            .map(|p| (p.group, p.before.as_slice()));
         self.dock_area.update(cx, |area, cx| {
             area.dock_panel_at(panel, destination, origin, window, cx);
             area.focus_panel_by_name(name, window, cx);
