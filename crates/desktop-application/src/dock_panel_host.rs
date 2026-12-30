@@ -167,16 +167,21 @@ impl Panel for WorkspaceDockPanel {
     fn dropdown_menu(&mut self, menu: PopupMenu, window: &mut Window, cx: &mut Context<Self>) -> PopupMenu {
         let section = self.section;
         let target = self.workspace.clone();
+        let menu = menu.separator().item(
+            PopupMenuItem::new("Pop out into new window")
+                .icon(IconName::ExternalLink)
+                .on_click(move |_, w, cx| {
+                    let _ = target.update(cx, |ws, cx| ws.pop_panel(section, w, cx));
+                }),
+        );
+        let target = self.workspace.clone();
+        if menu.is_scrollable() {
+            return crate::workspace::panel_windows::destinations(menu, &target, section);
+        }
         let submenu = PopupMenu::build(window, cx, move |menu, _, _| {
             crate::workspace::panel_windows::destinations(menu, &target, section)
         });
-        let target = self.workspace.clone();
-        menu.separator()
-            .item(PopupMenuItem::new("Pop out into new window").icon(IconName::ExternalLink)
-                .on_click(move |_, w, cx| {
-                    let _ = target.update(cx, |ws, cx| ws.pop_panel(section, w, cx));
-                }))
-            .item(PopupMenuItem::submenu("Move panel", submenu))
+        menu.item(PopupMenuItem::submenu("Move panel", submenu))
     }
 
     fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {

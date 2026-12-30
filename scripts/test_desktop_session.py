@@ -57,7 +57,8 @@ def main():
             if result.returncode:
                 raise SystemExit(f"Desktop session failed ({result.returncode})\n{result.stderr[-4000:]}")
             if args.panels:
-                if any(error in result.stderr for error in ("Failed to get screen resources", "window not found")):
+                output = result.stdout + result.stderr
+                if any(error in output for error in ("Failed to get screen resources", "window not found")):
                     raise ValueError("Tried to refresh a closed panel window")
                 if "four dock positions and staged edit verified." not in result.stdout:
                     raise ValueError("Panel window checks did not finish")

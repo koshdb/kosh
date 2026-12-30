@@ -158,6 +158,31 @@ impl KoshWorkspace {
         });
     }
 
+    pub(super) fn focus_main_dock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut DockArea, &mut Window, &mut Context<DockArea>) + 'static,
+    ) {
+        if self.main_window.window_handle() == window.window_handle() {
+            self.dock_area
+                .update(cx, |area, cx| change(area, window, cx));
+        } else {
+            self.on_main(cx, move |ws, main, cx| {
+                ws.dock_area.update(cx, |area, cx| change(area, main, cx));
+                main.activate_window();
+            });
+        }
+    }
+
+    pub(super) fn activate_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() && self.show_search_everywhere {
+            self.search_window = window.window_handle();
+            self.search_input.focus_handle(cx).focus(window);
+            cx.notify();
+        }
+    }
+
     pub(super) fn close_panel_windows(&mut self, cx: &mut App) {
         for floating in self.panel_windows.drain(..) {
             let _ = floating.handle.update(cx, |_, w, _| w.remove_window());
@@ -295,6 +320,14 @@ impl KoshWorkspace {
         let result = cx.open_window(options, |popup, cx| {
             #[cfg(target_os = "linux")]
             popup.set_app_id("cd.cc.kosh.Kosh");
+            host.update(cx, |_, cx| {
+                cx.observe_window_activation(popup, |host, popup, cx| {
+                    let _ = host
+                        .workspace
+                        .update(cx, |ws, cx| ws.activate_search(popup, cx));
+                })
+                .detach();
+            });
             cx.new(|cx| Root::new(host.clone(), popup, cx))
         });
         let Ok(handle) = result else {
@@ -337,12 +370,22 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let handle = self
-            .panel_window(section)
-            .map_or(self.main_window.window_handle(), |p| p.handle);
         let focus = self
             .section_focus_handle(section, cx)
             .unwrap_or_else(|| self.dock_panels[section.panel_id_name()].focus_handle(cx));
+        self.focus_in_section(section, focus, window, cx);
+    }
+
+    pub(super) fn focus_in_section(
+        &self,
+        section: WorkspaceSection,
+        focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self
+            .panel_window(section)
+            .map_or(self.main_window.window_handle(), |p| p.handle);
         if handle == window.window_handle() {
             focus.focus(window);
         } else {
@@ -412,7 +455,12 @@ impl KoshWorkspace {
         if let Some(p) = previous {
             let _ = p.handle.update(cx, |_, window, _| window.remove_window());
         }
-        self.focus_section_window(section, window, cx);
+        if self.show_search_everywhere && previous.is_some_and(|p| self.search_window == p.handle) {
+            self.search_window = main;
+            self.search_input.focus_handle(cx).focus(window);
+        } else {
+            self.focus_section_window(section, window, cx);
+        }
         window.activate_window();
         self.status_notice = format!("Docked {}.", section.title_label());
         self.schedule_layout_save(window, cx);

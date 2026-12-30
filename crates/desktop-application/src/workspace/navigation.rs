@@ -46,7 +46,8 @@ impl KoshWorkspace {
         }
         self.reveal_section(WorkspaceSection::DataGrid, window, cx);
         if let Some(input) = input {
-            input.focus(window);
+            let host = if self.editor_panel_visible(cx) { WorkspaceSection::QueryEditor } else { WorkspaceSection::DataGrid };
+            self.focus_in_section(host, input, window, cx);
         }
         self.schedule_console_save(window, cx);
         cx.notify();

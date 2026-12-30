@@ -364,6 +364,11 @@ impl PopupMenu {
         self
     }
 
+    /// Submenus need a flat alternative when the parent clips overflow.
+    pub fn is_scrollable(&self) -> bool {
+        self.scrollable
+    }
+
     /// Set the menu to be scrollable to show vertical scrollbar.
     ///
     /// NOTE: If this is true, the sub-menus will cannot be support.

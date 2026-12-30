@@ -97,7 +97,11 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn is_focus_handle_mounted_and_active(&self, fh: &FocusHandle, cx: &App) -> bool {
+    pub(super) fn is_focus_handle_mounted_and_active(&self, fh: &FocusHandle, window: &Window, cx: &App) -> bool {
+        if let Some(p) = self.panel_windows.iter().find(|p| p.handle == window.window_handle()) {
+            let root = self.dock_panels[p.section.panel_id_name()].focus_handle(cx);
+            return root.contains(fh, window) || (p.section == WorkspaceSection::Files && self.is_file_focus(fh, cx));
+        }
         if *fh == self.focus_handle {
             return true;
         }
@@ -154,7 +158,7 @@ impl KoshWorkspace {
         cx: &mut App,
     ) {
         if let Some(prev) = preferred
-            && self.is_focus_handle_mounted_and_active(&prev, cx)
+            && self.is_focus_handle_mounted_and_active(&prev, window, cx)
         {
             prev.focus(window);
             return;
@@ -205,6 +209,7 @@ impl KoshWorkspace {
         self.show_console_info_popover = false;
         let was_open = self.show_search_everywhere;
         self.show_search_everywhere = true;
+        self.search_window = window.window_handle();
         self.search_mode = mode;
         self.search_selected_idx = 0;
         self.search_scroll.set_offset(Point::default());
@@ -286,7 +291,23 @@ impl KoshWorkspace {
                 if std::mem::take(&mut ws.search_enter_pending)
                     && let Some(item) = ws.cached_search_results.get(ws.search_selected_idx).cloned()
                 {
-                    ws.execute_search_action(item.action, window, cx);
+                    // Ranking survives the source window closing. Dispatch in
+                    // the window that actually owns the search field.
+                    if ws.search_window == window.window_handle() {
+                        ws.execute_search_action(item.action, window, cx);
+                    } else {
+                        let owner = ws.search_window;
+                        let target = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |_, window, cx| {
+                                let _ = target.update(cx, |ws, cx| {
+                                    if ws.show_search_everywhere && ws.search_window == owner {
+                                        ws.execute_search_action(item.action, window, cx);
+                                    }
+                                });
+                            });
+                        });
+                    }
                 }
                 cx.notify();
             });
@@ -731,7 +752,7 @@ impl KoshWorkspace {
             if cur_focused.as_ref() == Some(&search_fh)
                 || cur_focused
                     .as_ref()
-                    .is_none_or(|fh| !self.is_focus_handle_mounted_and_active(fh, cx))
+                    .is_none_or(|fh| !self.is_focus_handle_mounted_and_active(fh, window, cx))
             {
                 self.ensure_valid_workspace_focus(prev, window, cx);
             }
@@ -1332,26 +1353,22 @@ impl KoshWorkspace {
 
         let opt_arrow_panel = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt;
         if shortcut_matches(cx, "focus_panel_left", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Left, w, cx));
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_panel_right", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Right, w, cx));
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_panel_up", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Top, w, cx));
             cx.stop_propagation();
             return;
         }
         if shortcut_matches(cx, "focus_panel_down", &ev.keystroke) {
-            self.dock_area
-                .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Bottom, w, cx));
             cx.stop_propagation();
             return;
         }
@@ -1364,7 +1381,7 @@ impl KoshWorkspace {
             || (key == "f6" && !mods.shift && !cmd_or_ctrl && !mods.alt)
             || (opt_arrow_panel && key == "down")
         {
-            self.dock_area.update(cx, |d, cx| d.focus_next_panel(false, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_next_panel(false, w, cx));
             cx.stop_propagation();
             return;
         }
@@ -1372,7 +1389,7 @@ impl KoshWorkspace {
             || (key == "f6" && mods.shift && !cmd_or_ctrl && !mods.alt)
             || (opt_arrow_panel && key == "up")
         {
-            self.dock_area.update(cx, |d, cx| d.focus_next_panel(true, window, cx));
+            self.focus_main_dock(window, cx, |d, w, cx| d.focus_next_panel(true, w, cx));
             cx.stop_propagation();
             return;
         }

@@ -535,7 +535,14 @@ async fn verify_panel_windows(
         let order = ws.dock_area.read(cx).all_panel_tab_ids(cx);
         let pair = [Section::QueryEditor, Section::History];
         for item in pair { ws.pop_panel(item, main, cx); }
+        assert_eq!(ws.panel_windows.len(), 2);
+        assert!(ws.panel_windows[0].handle != ws.panel_windows[1].handle);
+        for item in pair {
+            assert!(ws.floating(item));
+            assert!(ws.dock_area.read(cx).find_panel_placement(item.panel_id_name(), cx).is_none());
+        }
         for item in pair { ws.dock_section(item, None, main, cx); }
+        assert!(ws.panel_windows.is_empty());
         assert_eq!(ws.dock_area.read(cx).all_panel_tab_ids(cx), order);
         assert_eq!(ws.manager.driver_pids(), workers);
         assert_eq!(ws.manager.active_connection_count(), 3);

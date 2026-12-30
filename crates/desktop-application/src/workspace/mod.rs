@@ -219,6 +219,7 @@ pub struct KoshWorkspace {
     pub(crate) non_mac_menu_bar: Entity<ui_components::menu::AppMenuBar>,
     sheet: Option<Sheet>,
     pub(crate) show_search_everywhere: bool,
+    search_window: gpui::AnyWindowHandle,
     pub(crate) search_mode: SearchMode,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_scroll: ScrollHandle,
@@ -546,6 +547,7 @@ impl KoshWorkspace {
         });
 
         let mut subs = Vec::new();
+        subs.push(cx.observe_window_activation(window, Self::activate_search));
         let make_filter_input =
             |placeholder: &'static str, subs: &mut Vec<Subscription>, window: &mut Window, cx: &mut Context<Self>| {
                 let inp = cx.new(|cx| {
@@ -1020,6 +1022,7 @@ impl KoshWorkspace {
             non_mac_menu_bar: ui_components::menu::AppMenuBar::new(window, cx),
             sheet: None,
             show_search_everywhere: false,
+            search_window: window.window_handle(),
             search_mode: SearchMode::Everything,
             search_input,
             search_scroll: ScrollHandle::new(),
@@ -2606,26 +2609,22 @@ impl KoshWorkspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusNextDockPanel, win, cx| {
-                this.dock_area.update(cx, |d, cx| d.focus_next_panel(false, win, cx));
+                this.focus_main_dock(win, cx, |d, w, cx| d.focus_next_panel(false, w, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusPrevDockPanel, win, cx| {
-                this.dock_area.update(cx, |d, cx| d.focus_next_panel(true, win, cx));
+                this.focus_main_dock(win, cx, |d, w, cx| d.focus_next_panel(true, w, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusDockPanelLeft, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, win, cx));
+                this.focus_main_dock(win, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Left, w, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusDockPanelRight, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, win, cx));
+                this.focus_main_dock(win, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Right, w, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusDockPanelUp, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, win, cx));
+                this.focus_main_dock(win, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Top, w, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusDockPanelDown, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, win, cx));
+                this.focus_main_dock(win, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Bottom, w, cx));
             }))
             .on_action(cx.listener(|this, _: &RevealExplorer, win, cx| {
                 this.show_sidebar(Sidebar::Explorer, win, cx);
@@ -2810,8 +2809,12 @@ impl KoshWorkspace {
     }
 
     fn workspace_overlays(&mut self, root: gpui::Stateful<gpui::Div>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let active = cx.active_window().filter(|w| self.panel_windows.iter().any(|p| p.handle == *w))
-            .unwrap_or(self.main_window.window_handle());
+        let active = if self.show_search_everywhere {
+            self.search_window
+        } else {
+            cx.active_window().filter(|w| self.panel_windows.iter().any(|p| p.handle == *w))
+                .unwrap_or(self.main_window.window_handle())
+        };
         if window.window_handle() != active {
             return root;
         }

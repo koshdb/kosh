@@ -329,7 +329,9 @@ pub struct InputState {
     /// The first element is the x-coordinate (Pixels), preferred to use this.
     /// The second element is the column (usize), fallback to use this.
     pub(super) preferred_column: Option<(Pixels, usize)>,
-    _subscriptions: Vec<Subscription>,
+    _blink_subscription: Subscription,
+    listening_window: gpui::AnyWindowHandle,
+    window_subscriptions: [Subscription; 3],
 
     pub(super) _context_menu_task: Task<Result<()>>,
     pub(super) inline_completion: InlineCompletion,
@@ -346,25 +348,8 @@ impl InputState {
         let blink_cursor = cx.new(|_| BlinkCursor::new());
         let history = History::new().group_interval(std::time::Duration::from_secs(1));
 
-        let _subscriptions = vec![
-            // Observe the blink cursor to repaint the view when it changes.
-            cx.observe(&blink_cursor, |_, _, cx| cx.notify()),
-            // Blink the cursor when the window is active, pause when it's not.
-            cx.observe_window_activation(window, |input, window, cx| {
-                if input.focus_handle.is_focused(window) {
-                    input.blink_cursor.update(cx, |cursor, cx| {
-                        if window.is_window_active() {
-                            cursor.start(cx);
-                        } else {
-                            cursor.stop(cx);
-                        }
-                    });
-                }
-            }),
-            cx.on_focus(&focus_handle, window, Self::on_focus),
-            cx.on_blur(&focus_handle, window, Self::on_blur),
-        ];
-
+        let _blink_subscription = cx.observe(&blink_cursor, |_, _, cx| cx.notify());
+        let window_subscriptions = Self::listen_in(&focus_handle, window, cx);
         let text_style = window.text_style();
         let mouse_context_menu = MouseContextMenu::new(cx.entity(), window, cx);
 
@@ -409,7 +394,9 @@ impl InputState {
             hover_definition: HoverDefinition::default(),
             silent_replace_text: false,
             size: Size::default(),
-            _subscriptions,
+            _blink_subscription,
+            listening_window: window.window_handle(),
+            window_subscriptions,
             _context_menu_task: Task::ready(Ok(())),
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
@@ -1760,6 +1747,48 @@ impl InputState {
             && window.is_window_active()
     }
 
+    fn listen_in(
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 3] {
+        [
+            // Blink the cursor when the window is active, pause when it's not.
+            cx.observe_window_activation(window, |input, window, cx| {
+                if input.focus_handle.is_focused(window) {
+                    input.blink_cursor.update(cx, |cursor, cx| {
+                        if window.is_window_active() {
+                            cursor.start(cx);
+                        } else {
+                            cursor.stop(cx);
+                        }
+                    });
+                }
+            }),
+            cx.on_focus(focus_handle, window, Self::on_focus),
+            cx.on_blur(focus_handle, window, Self::on_blur),
+        ]
+    }
+
+    // Input entities keep their text, selection and undo history when a panel
+    // moves. GPUI registers focus and activation listeners on a single window.
+    fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.listening_window == window.window_handle() {
+            return;
+        }
+        self.listening_window = window.window_handle();
+        self.window_subscriptions = Self::listen_in(&self.focus_handle, window, cx);
+        self.context_menu = None;
+        self.hover_popover = None;
+        self.diagnostic_popover = None;
+        self.mouse_context_menu = MouseContextMenu::new(cx.entity(), window, cx);
+        if self.focus_handle.is_focused(window) {
+            self.on_focus(window, cx);
+        } else {
+            self.blink_cursor.update(cx, |cursor, cx| cursor.stop(cx));
+        }
+    }
+
     fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
@@ -2208,6 +2237,7 @@ impl Focusable for InputState {
 
 impl Render for InputState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bind_window(window, cx);
         if self._pending_update {
             self.mode
                 .update_highlighter(&(0..0), &self.text, "", false, cx);
