@@ -349,7 +349,7 @@ impl Backend {
             unsafe { (self.api.render)(self.renderer, params.as_mut_ptr()) } >= 0,
             "Cannot display this video"
         );
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         let frame = image::RgbaImage::from_raw(w, h, pixels).context("Invalid video frame")?;

@@ -1,6 +1,6 @@
 # Supported Database Drivers & Types
 
-Kosh supports **11 database engines** and **Amazon S3** through native Rust drivers.
+Kosh supports 11 database engines, Amazon S3, RabbitMQ, Jenkins and Kubernetes through native Rust drivers.
 
 | Engine | Spatial / Complex Types Decoded | Schema Explorer Mode |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Kosh supports **11 database engines** and **Amazon S3** through native Rust driv
 | **ClickHouse** | Typed `Int64`/`UInt64`/`Int128`, `UUID`, `Date`/`DateTime`, `Point`, `Array`, `Map`, `Tuple` | Databases -> Tables & Views |
 | **Amazon S3** | Object keys, size, modification time, storage class, ETag, text, image and media previews | Bucket → folders and objects |
 
-## Read-only service drivers in the 0.6.5 preview
+## Read-only service drivers
 
 Choose the service in **New Connection**. Enter the hostname and port separately and leave TLS on. Only loopback test servers accept plain HTTP. Use a read-only account scoped to the resources you need. Open a collection from Explorer or type one of the commands below in the console.
 
@@ -54,11 +54,11 @@ Opening a folder fetches names and metadata. Opening an object requests bytes on
 | --- | --- |
 | Text | Select and search the first 256 KiB of UTF-8 text. |
 | Image | PNG, JPEG, GIF, WebP, BMP, ICO and TIFF. The preview shows one frame. Images must fit within 12 MiB, 12 megapixels, 8,192 pixels per side and the decoder's allocation limit. |
-| PDF (0.6.5 preview) | Open a PDF up to 12 MiB. Use **Page Up** and **Page Down** to turn pages or **Home** and **End** to jump to the first or last page. |
-| Audio and video | In the 0.6.5 preview, press **Space** to play or pause, **M** to mute, **←** or **→** to seek ten seconds and **Home** to restart. Kosh 0.6.4 plays media in a browser. |
+| PDF | Open a PDF up to 12 MiB. Use **Page Up** and **Page Down** to turn pages or **Home** and **End** to jump to the first or last page. |
+| Audio and video | Press **Space** to play or pause, **M** to mute, **←** or **→** to seek ten seconds and **Home** to restart. |
 
-In the preview, press **+** or **−** to zoom an image or PDF, **0** to fit and **1** for original size. Use arrow keys to pan.
+Press **+** or **−** to zoom an image or PDF, **0** to fit and **1** for original size. Use arrow keys to pan.
 
-Playback in the preview uses AVFoundation on macOS. Linux needs `libmpv.so.2`. Windows needs a compatible `libmpv-2.dll` or `mpv-2.dll` beside the application. Codec support depends on the player. Kosh serves one object over a temporary loopback URL. Playback and seeking can request additional ranges.
+Playback uses AVFoundation on macOS. Linux needs `libmpv.so.2`. Windows needs a compatible `libmpv-2.dll` or `mpv-2.dll` beside the application. Codec support depends on the player. Kosh serves one object over a temporary loopback URL. Playback and seeking can request additional ranges.
 
 For media, keep the URL private. Anyone on this device who obtains the URL can request that object while the player is active. The URL contains no storage credentials. **Esc** or **Back to folder** closes the preview and stops serving media. Disconnecting also stops it. An unused player expires after ten minutes. If the object changes during a read, refresh the folder before reopening it.
