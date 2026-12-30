@@ -12,7 +12,7 @@ pub struct TableView {
     pub offset: usize,
     pub sort: Option<(String, bool)>,
     pub recent: Vec<String>,
-    // S3 can return short pages. These offsets are tied to live continuation
+    // Object and service APIs can return short pages. These offsets are tied to live continuation
     // tokens and cannot be used again after restoring a workspace.
     #[serde(skip)]
     previous_offsets: Vec<usize>,
@@ -32,21 +32,25 @@ impl TableView {
 
     pub fn page_size_for(&self, engine: &EngineKind, fallback: usize) -> usize {
         let size = self.page_size(fallback);
-        if *engine == EngineKind::S3 { size.min(1000) } else { size }
+        match engine {
+            EngineKind::S3 => size.min(1000),
+            engine if engine.is_service() => size.min(500),
+            _ => size,
+        }
     }
 
     pub fn navigate(&mut self, engine: &EngineKind, delta: i32, result: &QueryResult, fallback: usize) -> bool {
         self.offset = match delta {
             0 => 0,
             -1 if result.page_offset > 0 => {
-                if *engine == EngineKind::S3 {
+                if *engine == EngineKind::S3 || engine.is_service() {
                     self.previous_offsets.pop().unwrap_or(0)
                 } else {
                     result.page_offset.saturating_sub(self.page_size_for(engine, fallback))
                 }
             }
             1 if result.has_more => {
-                if *engine == EngineKind::S3 {
+                if *engine == EngineKind::S3 || engine.is_service() {
                     if self.previous_offsets.len() >= 64 {
                         self.previous_offsets.remove(0);
                     }
@@ -74,6 +78,9 @@ impl TableView {
     }
 
     pub fn clause(&self, engine: &EngineKind, filter: &str) -> Option<String> {
+        if engine.is_service() {
+            return None;
+        }
         if *engine == EngineKind::S3 {
             return (!filter.is_empty()).then(|| filter.to_owned());
         }
@@ -175,6 +182,8 @@ impl DataGridView {
         let locked = self.loading_more || self.loading_status.is_some() || self.applying_changes;
         let options = view.clone();
         let s3 = self.engine == EngineKind::S3;
+        let service = self.engine.is_service();
+        let sequential = s3 || service;
         let size = options.page_size_for(&self.engine, self.progressive_page_size);
         let grid = cx.entity();
         let extended = self.extra_tools;
@@ -194,7 +203,7 @@ impl DataGridView {
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DataGridEvent::PageRequested(-1)))),
             )
             .when_else(
-                self.jump_open && !s3,
+                self.jump_open && !sequential,
                 |strip| {
                     strip
                         .child(
@@ -213,8 +222,8 @@ impl DataGridView {
                             .compact()
                             .with_size(btn)
                             .label(label)
-                            .tooltip(if s3 { "S3 uses consecutive pages" } else { "Go to row in filtered results" })
-                            .disabled(locked || s3)
+                            .tooltip(if sequential { "Use Next and Previous to browse consecutive pages" } else { "Go to row in filtered results" })
+                            .disabled(locked || sequential)
                             .on_click(cx.listener(|g, _, window, cx| {
                                 g.jump_invalid = false;
                                 g.jump_open = true;
@@ -254,7 +263,7 @@ impl DataGridView {
                             .scrollable(true)
                             .max_h((window.viewport_size().height - px(20.)).min(px(420.)))
                             .when(options.browser, |menu| {
-                                menu.item(PopupMenuItem::new(if s3 { "Open S3 commands" } else { "Open SQL editor" }).on_click(
+                                menu.item(PopupMenuItem::new(if service { "Open resource commands" } else if s3 { "Open S3 commands" } else { "Open SQL editor" }).on_click(
                                     move |_, _, cx| {
                                         editor.update(cx, |_, cx| {
                                             cx.emit(DataGridEvent::OpenTableSql)
@@ -291,7 +300,7 @@ impl DataGridView {
                             .item(
                                 PopupMenuItem::new("Load as I scroll")
                                     .checked(!options.pages)
-                                    .disabled(locked)
+                                    .disabled(locked || service)
                                     .on_click(move |_, _, cx| {
                                         mode.update(cx, |g, cx| {
                                             if let Some(mut new) = g.table_view.clone() {
@@ -304,7 +313,7 @@ impl DataGridView {
                                     }),
                             );
                         for n in [25, 50, 100, 250, 500, 1000, 2000] {
-                            if s3 && n > 1000 {
+                            if (s3 && n > 1000) || (service && n > 500) {
                                 continue;
                             }
                             let target = grid.clone();
@@ -350,6 +359,15 @@ impl DataGridView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn service_requests_are_bounded_and_ignore_sql_state() {
+        for engine in [EngineKind::Kubernetes, EngineKind::Jenkins, EngineKind::RabbitMq] {
+            let view = TableView { size: Some(2000), sort: Some(("name".into(), true)), ..Default::default() };
+            assert_eq!(view.page_size_for(&engine, 2000), 500);
+            assert_eq!(view.clause(&engine, "status = 1"), None);
+        }
+    }
+
     #[test]
     fn s3_pages_follow_visited_offsets_even_for_short_responses() {
         let mut view = TableView::default();

@@ -1,6 +1,6 @@
 use gpui::{
     Context, InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, MouseButton,
-    MouseDownEvent, ParentElement as _, ScrollDelta, ScrollWheelEvent,
+    ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
     rems, uniform_list,
 };
@@ -23,7 +23,7 @@ use crate::structured_value_viewer::{
     build_syntax_folded_lines, render_fold_line_row_opts,
 };
 use crate::theme_and_preferences_bridge::{
-    ResolvedKoshTheme, adaptive_control_size, r_pill, r_xs, shortcut_label,
+    ResolvedKoshTheme, adaptive_control_size, r_xs, shortcut_label,
 };
 
 
@@ -1067,6 +1067,7 @@ impl KoshWorkspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active_tab = self.tabs.get(self.active_tab_idx);
+        let service = active_tab.filter(|t| t.engine.is_service()).map(|t| &t.engine);
         let s3 = active_tab.is_some_and(|t| t.engine == database_domain::EngineKind::S3);
         let btn_sz = adaptive_control_size(&self.prefs);
         let active_conn_id = active_tab
@@ -1092,9 +1093,6 @@ impl KoshWorkspace {
                 _ => table.clone(),
             });
 
-        let tabs_count = self.tabs.len();
-        let active_tab_idx = self.active_tab_idx;
-        let console_pill_r = r_xs(cx);
         let show_tabs = self.show_document_tabs(cx);
         let actions = |cx: &mut Context<Self>| {
             let show_btn_text = show_tabs && window.viewport_size().width > px(1000.) && self.prefs.toolbar_label_mode != "icons";
@@ -1128,7 +1126,9 @@ impl KoshWorkspace {
                         .when(show_btn_text || is_running, |b| {
                             b.label(if is_running { "Running..." } else { "Run" })
                         })
-                        .tooltip(if s3 {
+                        .tooltip(if let Some(engine) = service {
+                            format!("Run {} ({})", engine.sample_query(), shortcut_label(cx, "run_query"))
+                        } else if s3 {
                             format!("Run LIST [prefix] or GET <full key> ({})", shortcut_label(cx, "run_query"))
                         } else {
                             format!("Execute statement at cursor ({}) or full script ({})", shortcut_label(cx, "run_query"), shortcut_label(cx, "run_all_query"))
@@ -1171,7 +1171,7 @@ impl KoshWorkspace {
                             this.save_active_query(false, window, cx);
                         })),
                 )
-                .when(!s3, |row| row.child(
+                .when(!s3 && service.is_none(), |row| row.child(
                     Button::new("format-sql-btn")
                         .ghost()
                         .with_size(btn_sz)
@@ -1210,174 +1210,15 @@ impl KoshWorkspace {
             .when(show_tabs, |col| col.child(
                 h_flex()
                     .w_full()
-                    .min_h(rems(1.85))
-                    .py_0p5()
-                    .px_2()
+                    .h(rems(2.15))
+                    .flex_none()
+                    .pr_1()
                     .pl(cx.theme().panel_grip_inset().max(px(8.)))
                     .gap_2()
                     .items_center()
                     .justify_between()
-                    .bg(gpui::transparent_black())
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .id("console-tab-scroll")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.console_tab_scroll)
-                            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
-                                let delta = match ev.delta {
-                                    ScrollDelta::Pixels(p) => {
-                                        if f32::from(p.x).abs() > f32::from(p.y).abs() {
-                                            f32::from(p.x)
-                                        } else {
-                                            f32::from(p.y)
-                                        }
-                                    }
-                                    ScrollDelta::Lines(l) => {
-                                        (if l.x.abs() > l.y.abs() { l.x } else { l.y }) * 32.0
-                                    }
-                                };
-                                if delta.abs() > 0.01 {
-                                    let mut cur = this.console_tab_scroll.offset();
-                                    let min_x =
-                                        -f32::from(this.console_tab_scroll.max_offset().width)
-                                            .max(0.0);
-                                    cur.x = px((f32::from(cur.x) + delta).clamp(min_x, 0.0));
-                                    this.console_tab_scroll.set_offset(cur);
-                                    cx.notify();
-                                    cx.stop_propagation();
-                                }
-                            }))
-                            .children(self.tabs.iter().enumerate().filter(|(_, tab)| !tab.minimized).map(|(ix, tab)| {
-                                let is_cur = ix == active_tab_idx;
-                                let is_tab_loading = self.loading_tabs.contains(&tab.id);
-                                let title = tab.title.clone();
-                                let show_sep = !is_cur && ix + 1 < tabs_count && ix + 1 != active_tab_idx;
-                                let pill_bg = if is_cur {
-                                    theme.accent.opacity(0.16)
-                                } else {
-                                    gpui::transparent_black()
-                                };
-                                let pill_border = if is_cur {
-                                    theme.accent.opacity(0.45)
-                                } else {
-                                    gpui::transparent_black()
-                                };
-                                let tab_chip = h_flex()
-                                    .id(("tab-item", ix))
-                                    .relative()
-                                    .h(px(22.0))
-                                    .flex_shrink_0()
-                                    .items_center()
-                                    .px_1p5()
-                                    .gap_1()
-                                    .rounded(console_pill_r)
-                                    .border_1()
-                                    .border_color(pill_border)
-                                    .bg(pill_bg)
-                                    .when(!is_cur, |d| {
-                                        d.hover(|s| s.bg(theme.bg_surface))
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.restore_or_focus_console_tab(ix, window, cx);
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.context_menu = Some(WorkspaceContextMenu {
-                                                position: ev.position,
-                                                target: WorkspaceMenuTarget::QueryTab(ix),
-                                            });
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .when(is_tab_loading, |h| {
-                                        h.child(
-                                            div()
-                                                .w(px(6.0))
-                                                .h(px(6.0))
-                                                .rounded(r_pill(cx))
-                                                .bg(theme.warning),
-                                        )
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_size(rems(0.88))
-                                                    .font_weight(if is_cur {
-                                                        gpui::FontWeight::SEMIBOLD
-                                                    } else {
-                                                        gpui::FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if is_cur {
-                                                        theme.selection_border
-                                                    } else {
-                                                        theme.text_muted
-                                                    })
-                                                    .child(title),
-                                            )
-                                            .when(tab.dirty, |h| {
-                                                h.child(
-                                                    div()
-                                                        .w(px(6.0))
-                                                        .h(px(6.0))
-                                                        .rounded(r_pill(cx))
-                                                        .bg(theme.accent),
-                                                )
-                                            }),
-                                    )
-                                    .when(tabs_count > 1, |h| {
-                                        h.child(
-                                            div()
-                                                .id(("close-tab", ix))
-                                                .text_size(rems(0.86))
-                                                .text_color(theme.text_muted)
-                                                .hover(|s| s.text_color(theme.danger))
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    cx.stop_propagation();
-                                                    if this.tabs.len() > 1 {
-                                                        this.tabs.remove(ix);
-                                                        let next = this
-                                                            .active_tab_idx
-                                                            .min(this.tabs.len() - 1);
-                                                        this.activate_console_tab(next, true, window, cx);
-                                                        this.schedule_console_save(window, cx);
-                                                    }
-                                                }))
-                                                .child("×"),
-                                        )
-                                    });
-                                if show_sep {
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(tab_chip)
-                                        .child(
-                                            div()
-                                                .w(px(1.0))
-                                                .h(px(12.0))
-                                                .bg(theme.border),
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    tab_chip.into_any_element()
-                                }
-                            })),
-                    )
+                    .bg(theme.bg_header)
+                    .child(self.document_strip(cx))
                     .child(actions(cx)),
             ))
             // With one document the connection row doubles as the editor toolbar.
@@ -1427,7 +1268,11 @@ impl KoshWorkspace {
                                 div().text_xs().truncate().text_color(theme.text_muted)
                                     .child(format!("{} · LIST [prefix]   GET <full key>", active_db_label.as_deref().unwrap_or("S3"))),
                             ))
-                            .when_some(active_conn_id.filter(|_| !s3), |bar, cid| {
+                            .when_some(service, |bar, engine| bar.child(
+                                div().text_xs().truncate().text_color(theme.text_secondary)
+                                    .child(format!("LIST · {}", engine.service_collections().join(" / "))),
+                            ))
+                            .when_some(active_conn_id.filter(|_| !s3 && service.is_none()), |bar, cid| {
                                 let label = active_db_label
                                     .as_deref()
                                     .map(|d| format!("DB: {d} ▾"))
@@ -1481,7 +1326,12 @@ impl KoshWorkspace {
                     ),
             )
             .when(self.show_console_info_popover, |col| {
-                let items = if s3 {
+                let items = if service.is_some() {
+                    vec![
+                        ("Run LIST command", shortcut_label(cx, "run_query")),
+                        ("Save command", shortcut_label(cx, "save_query")),
+                    ]
+                } else if s3 {
                     vec![
                         ("Run command or selection", shortcut_label(cx, "run_query")),
                         ("Save command", shortcut_label(cx, "save_query")),
@@ -1515,7 +1365,7 @@ impl KoshWorkspace {
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(theme.text_primary)
-                                        .child(if s3 { "S3 · LIST uses a relative prefix, GET uses the full object key" } else { "SQL Console Keyboard Shortcuts & Tips" }),
+                                        .child(if service.is_some() { "Read-only resource commands" } else if s3 { "S3 · LIST uses a relative prefix, GET uses the full object key" } else { "SQL Console Keyboard Shortcuts & Tips" }),
                                 )
                                 .child(
                                     Button::new("console-info-close")

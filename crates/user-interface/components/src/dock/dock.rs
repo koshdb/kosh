@@ -234,6 +234,14 @@ impl Dock {
         cx.notify();
     }
 
+    pub(super) fn is_visible(&self, cx: &App) -> bool {
+        self.open && match &self.panel {
+            DockItem::Tabs { view, .. } => !view.read(cx).panels.is_empty(),
+            DockItem::Split { view, .. } => !view.read(cx).panels.is_empty(),
+            _ => true,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -268,6 +276,7 @@ impl Dock {
             item.set_collapsed(!open, window, cx);
             let _ = dock.dock_area.update(cx, |_, cx| {
                 cx.emit(super::DockEvent::LayoutChanged);
+                cx.notify();
             });
         });
         cx.notify();
@@ -348,22 +357,15 @@ impl Dock {
             DockPlacement::Bottom => area_bounds.bottom() - mouse_position.y,
             DockPlacement::Center => unreachable!(),
         };
-        match self.placement {
-            DockPlacement::Left => {
-                let max_size = area_bounds.size.width - PANEL_MIN_SIZE - right_dock_size;
-                self.size = size.clamp(PANEL_MIN_SIZE, max_size);
-            }
-            DockPlacement::Right => {
-                let max_size = area_bounds.size.width - PANEL_MIN_SIZE - left_dock_size;
-                self.size = size.clamp(PANEL_MIN_SIZE, max_size);
-            }
-            DockPlacement::Bottom => {
-                let max_size = area_bounds.size.height - PANEL_MIN_SIZE;
-                self.size = size.clamp(PANEL_MIN_SIZE, max_size);
-            }
+        let available = match self.placement {
+            DockPlacement::Left => area_bounds.size.width - right_dock_size,
+            DockPlacement::Right => area_bounds.size.width - left_dock_size,
+            DockPlacement::Bottom => area_bounds.size.height,
             DockPlacement::Center => unreachable!(),
-        }
-
+        };
+        // The window may have shrunk since the opposite dock was sized.
+        let max_size = (available - PANEL_MIN_SIZE).max(PANEL_MIN_SIZE);
+        self.size = size.clamp(PANEL_MIN_SIZE, max_size);
         cx.notify();
     }
 
@@ -372,6 +374,7 @@ impl Dock {
             self.resizing = false;
             let _ = self.dock_area.update(cx, |_, cx| {
                 cx.emit(super::DockEvent::LayoutChanged);
+                cx.notify();
             });
         }
     }

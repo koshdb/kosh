@@ -491,6 +491,11 @@ impl DataGridView {
     }
 
     pub fn focus_where(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.is_service() {
+            self.focus_filter(window, cx);
+            cx.notify();
+            return;
+        }
         if !self.show_where_bar {
             self.show_where_bar = true;
         }
@@ -1004,8 +1009,8 @@ impl DataGridView {
     }
 
     pub fn preview_staged_sql(&self) -> Result<Vec<String>, String> {
-        if self.engine == EngineKind::S3 {
-            return Err("S3 is read only.".into());
+        if self.engine == EngineKind::S3 || self.engine.is_service() {
+            return Err(format!("{} is read only.", self.engine.display_name()));
         }
         let Some(table) = &self.result.source_table else {
             return Err("Current query result is not bound to an editable table.".to_string());
@@ -1370,6 +1375,11 @@ impl DataGridView {
     }
 
     pub fn begin_edit_at(&mut self, coord: CellCoord, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.is_service() {
+            self.context_menu = None;
+            self.emit_inspect(coord, true, cx);
+            return;
+        }
         if self.engine == EngineKind::S3 {
             self.context_menu = None;
             if self.is_s3_listing() && let Some(Value::Text(key)) = self.result.grid.get(coord.row, 0) {
@@ -1585,7 +1595,7 @@ impl DataGridView {
         set_null: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.engine == EngineKind::S3 || self.applying_changes {
+        if self.engine == EngineKind::S3 || self.engine.is_service() || self.applying_changes {
             return;
         }
         let Some(meta) = self.result.columns.get(coord.col) else {
@@ -1639,7 +1649,7 @@ impl DataGridView {
     }
 
     pub fn set_selected_cells_null(&mut self, cx: &mut Context<Self>) {
-        if self.engine == EngineKind::S3 || self.applying_changes {
+        if self.engine == EngineKind::S3 || self.engine.is_service() || self.applying_changes {
             return;
         }
         self.editing_initial_text = None;
@@ -2212,7 +2222,7 @@ impl DataGridView {
     }
 
     pub fn paste_tsv_into_selection(&mut self, cx: &mut Context<Self>) {
-        if self.engine == EngineKind::S3 || self.applying_changes {
+        if self.engine == EngineKind::S3 || self.engine.is_service() || self.applying_changes {
             return;
         }
         let Some(text) = cx.read_clipboard_text() else {
@@ -2230,7 +2240,7 @@ impl DataGridView {
     }
 
     pub fn stage_add_row(&mut self, cx: &mut Context<Self>) {
-        if self.engine == EngineKind::S3 || self.applying_changes {
+        if self.engine == EngineKind::S3 || self.engine.is_service() || self.applying_changes {
             return;
         }
         if self.result.columns.is_empty() {
@@ -2242,7 +2252,7 @@ impl DataGridView {
     }
 
     pub fn stage_delete_selected_rows(&mut self, cx: &mut Context<Self>) {
-        if self.engine == EngineKind::S3 || self.applying_changes {
+        if self.engine == EngineKind::S3 || self.engine.is_service() || self.applying_changes {
             return;
         }
         let rows = self.selected_row_indices();
@@ -2861,7 +2871,7 @@ impl DataGridView {
             }
             _ => {
                 // Start typing directly inside selected cell(s), ignoring Cocoa PUA function keys
-                if plain_nav && self.engine != EngineKind::S3
+                if plain_nav && self.engine != EngineKind::S3 && !self.engine.is_service()
                     && let Some(ch) = ev.keystroke.key_char.as_deref()
                     && !ch.is_empty()
                     && !ch
@@ -3308,7 +3318,7 @@ impl DataGridView {
                 let is_sorted = self.sort_col.is_some_and(|(sc, _)| sc == hcol);
                 let pin_target = (hcol + 1).min(6);
                 let has_pins = self.pinned_data_cols > 0;
-                col.when(self.engine != EngineKind::S3, |col| col.child(item_row(
+                col.when(self.engine != EngineKind::S3 && !self.engine.is_service(), |col| col.child(item_row(
                     "ctx-hdr-sort-asc",
                     "Sort Ascending".into(),
                     String::new(),
@@ -3381,7 +3391,8 @@ impl DataGridView {
             })
             .when(cm.header_col.is_none(), |menu_col| {
                 let s3 = self.engine == EngineKind::S3;
-                let has_where_src = !s3 && self.source_table_name().is_some();
+                let writable = !s3 && !self.engine.is_service();
+                let has_where_src = writable && self.source_table_name().is_some();
                 menu_col
                     .child(item_row(
                         "ctx-inspect",
@@ -3390,13 +3401,13 @@ impl DataGridView {
                         false,
                         Box::new(move |this, _, cx| this.emit_inspect(cm.coord, true, cx)),
                     ))
-                    .child(item_row(
+                    .when(!self.engine.is_service(), |c| c.child(item_row(
                         "ctx-edit",
                         if s3 { "Preview Object" } else { "Edit Cell In Place" }.into(),
                         if s3 { "Enter".into() } else { shortcut_label(cx, "grid_edit_cell") },
                         false,
                         Box::new(move |this, window, cx| this.begin_edit_at(cm.coord, window, cx)),
-                    ))
+                    )))
                     .child(item_row(
                         "ctx-select-matching",
                         "Select Matching Values in Column".into(),
@@ -3404,7 +3415,7 @@ impl DataGridView {
                         false,
                         Box::new(move |this, _, cx| this.select_matching(cm.coord, cx)),
                     ))
-                    .when(!s3, |c| c.child(item_row(
+                    .when(writable, |c| c.child(item_row(
                         "ctx-null",
                         "Set Cell(s) to NULL".into(),
                         shortcut_label(cx, "grid_set_null"),
@@ -3461,7 +3472,7 @@ impl DataGridView {
                         false,
                         Box::new(|this, _, cx| this.copy_selection_markdown(cx)),
                     ))
-                    .when(!s3, |c| c.child(item_row(
+                    .when(writable, |c| c.child(item_row(
                         "ctx-paste",
                         "Paste".into(),
                         shortcut_label(cx, "grid_paste"),
@@ -3536,7 +3547,7 @@ impl DataGridView {
                             }),
                         ))
                     })
-                    .when(!s3, |c| c.child(sep())
+                    .when(writable, |c| c.child(sep())
                     .child(item_row(
                         "ctx-add-row",
                         "Insert New Row".into(),
@@ -4847,7 +4858,7 @@ impl Render for DataGridView {
         let show_btn_text = label_mode != "icons";
         let full_btn_text = label_mode == "full";
         let s3 = self.engine == EngineKind::S3;
-        let has_where_source = self.source_table_name().is_some() || (s3 && self.table_view.is_some());
+        let has_where_source = !self.engine.is_service() && (self.source_table_name().is_some() || (s3 && self.table_view.is_some()));
         let filter_has_text = !self.filter_input.read(cx).value().trim().is_empty();
         let where_text = self.where_input.read(cx).value();
         let where_has_text = if s3 { !where_text.is_empty() } else { !where_text.trim().is_empty() };
@@ -5055,7 +5066,7 @@ impl Render for DataGridView {
                                 .compact()
                                 .with_size(btn_sz)
                                 .tooltip(if browsing {
-                                    if s3 { format!("Open S3 commands · {ctx_tooltip}") } else { format!("Open SQL editor · {ctx_tooltip}") }
+                                    if self.engine.is_service() { format!("Open resource commands · {ctx_tooltip}") } else if s3 { format!("Open S3 commands · {ctx_tooltip}") } else { format!("Open SQL editor · {ctx_tooltip}") }
                                 } else {
                                     ctx_tooltip
                                 })
@@ -5531,7 +5542,7 @@ impl Render for DataGridView {
                                             })),
                                         )
                                 })
-                                .when(!s3, |h| h.child(
+                                .when(!s3 && !self.engine.is_service(), |h| h.child(
                                     Button::new("grid-add-row")
                                         .ghost()
                                         .compact()

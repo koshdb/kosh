@@ -20,6 +20,9 @@ pub enum EngineKind {
     ClickHouse,
     SqlServer,
     S3,
+    RabbitMq,
+    Jenkins,
+    Kubernetes,
     External(String),
 }
 
@@ -29,6 +32,7 @@ pub enum QueryLanguage {
     MongoJson,
     RedisCommand,
     S3,
+    Service,
 }
 
 impl EngineKind {
@@ -46,6 +50,9 @@ impl EngineKind {
             EngineKind::ClickHouse,
             EngineKind::SqlServer,
             EngineKind::S3,
+            EngineKind::RabbitMq,
+            EngineKind::Jenkins,
+            EngineKind::Kubernetes,
         ]
     }
 
@@ -63,6 +70,9 @@ impl EngineKind {
             EngineKind::ClickHouse => "clickhouse",
             EngineKind::SqlServer => "sqlserver",
             EngineKind::S3 => "s3",
+            EngineKind::RabbitMq => "rabbitmq",
+            EngineKind::Jenkins => "jenkins",
+            EngineKind::Kubernetes => "kubernetes",
             EngineKind::External(id) => id.as_str(),
         }
     }
@@ -81,6 +91,9 @@ impl EngineKind {
             EngineKind::ClickHouse => "ClickHouse",
             EngineKind::SqlServer => "SQL Server",
             EngineKind::S3 => "Amazon S3",
+            EngineKind::RabbitMq => "RabbitMQ",
+            EngineKind::Jenkins => "Jenkins",
+            EngineKind::Kubernetes => "Kubernetes",
             EngineKind::External(id) => id.as_str(),
         }
     }
@@ -99,6 +112,9 @@ impl EngineKind {
             EngineKind::ClickHouse => "CH",
             EngineKind::SqlServer => "MSSQL",
             EngineKind::S3 => "S3",
+            EngineKind::RabbitMq => "RabbitMQ",
+            EngineKind::Jenkins => "Jenkins",
+            EngineKind::Kubernetes => "K8s",
             EngineKind::External(_) => "EXT",
         }
     }
@@ -117,6 +133,9 @@ impl EngineKind {
             EngineKind::ClickHouse => "#F59E0B",
             EngineKind::SqlServer => "#DC2626",
             EngineKind::S3 => "#65A30D",
+            EngineKind::RabbitMq => "#E66B00",
+            EngineKind::Jenkins => "#C83D35",
+            EngineKind::Kubernetes => "#326CE5",
             EngineKind::External(_) => "#8B5CF6",
         }
     }
@@ -126,6 +145,7 @@ impl EngineKind {
             EngineKind::MongoDb => "Collections",
             EngineKind::Redis | EngineKind::Valkey => "Keyspaces",
             EngineKind::S3 => "Objects",
+            engine if engine.is_service() => "Resources",
             _ => "Tables",
         }
     }
@@ -148,6 +168,9 @@ impl EngineKind {
             EngineKind::ClickHouse => Some(8123),
             EngineKind::SqlServer => Some(1433),
             EngineKind::S3 => Some(443),
+            EngineKind::RabbitMq => Some(15671),
+            EngineKind::Jenkins => Some(443),
+            EngineKind::Kubernetes => Some(6443),
             EngineKind::External(_) => None,
         }
     }
@@ -157,8 +180,33 @@ impl EngineKind {
             EngineKind::MongoDb => QueryLanguage::MongoJson,
             EngineKind::Redis | EngineKind::Valkey => QueryLanguage::RedisCommand,
             EngineKind::S3 => QueryLanguage::S3,
+            engine if engine.is_service() => QueryLanguage::Service,
             _ => QueryLanguage::Sql,
         }
+    }
+
+    pub fn is_service(&self) -> bool {
+        !self.service_collections().is_empty()
+    }
+
+    pub fn service_collections(&self) -> &'static [&'static str] {
+        match self {
+            Self::RabbitMq => &["queues", "exchanges"],
+            Self::Jenkins => &["jobs", "queue"],
+            Self::Kubernetes => &["pods", "services", "deployments", "statefulsets", "jobs"],
+            _ => &[],
+        }
+    }
+
+    /// Validate the entire command before the driver issues any request.
+    pub fn service_collection(&self, command: &str) -> Option<&'static str> {
+        let mut words = command.split_whitespace();
+        let verb = words.next()?;
+        let resource = words.next()?;
+        if !verb.eq_ignore_ascii_case("list") || words.next().is_some() {
+            return None;
+        }
+        self.service_collections().iter().copied().find(|s| resource.eq_ignore_ascii_case(s))
     }
 
     pub fn is_embedded(&self) -> bool {
@@ -244,6 +292,9 @@ impl EngineKind {
             }
             EngineKind::Redis | EngineKind::Valkey => "INFO server",
             EngineKind::S3 => "LIST",
+            EngineKind::RabbitMq => "LIST queues",
+            EngineKind::Jenkins => "LIST jobs",
+            EngineKind::Kubernetes => "LIST pods",
         }
     }
 

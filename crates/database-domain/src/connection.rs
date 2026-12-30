@@ -116,6 +116,7 @@ impl fmt::Debug for ConnectionProfile {
 impl ConnectionProfile {
     pub fn new(name: impl Into<String>, engine: EngineKind) -> Self {
         let s3 = engine == EngineKind::S3;
+        let service = engine.is_service();
         let port = engine.default_port();
         let default_db = match engine {
             EngineKind::PostgreSql => "postgres".to_string(),
@@ -125,7 +126,9 @@ impl ConnectionProfile {
             EngineKind::ClickHouse => "default".to_string(),
             EngineKind::SqlServer => "master".to_string(),
             EngineKind::Sqlite | EngineKind::DuckDb | EngineKind::LibSql => ":memory:".to_string(),
-            EngineKind::S3 | EngineKind::External(_) => String::new(),
+            EngineKind::RabbitMq => "/".into(),
+            EngineKind::Kubernetes => "default".into(),
+            EngineKind::Jenkins | EngineKind::S3 | EngineKind::External(_) => String::new(),
         };
         let default_user = match engine {
             EngineKind::PostgreSql => "postgres".to_string(),
@@ -146,10 +149,10 @@ impl ConnectionProfile {
             password: String::new(),
             file_path: None,
             uri: None,
-            tls_mode: if s3 { TlsMode::VerifyFull } else { TlsMode::Prefer },
-            read_only: s3,
+            tls_mode: if s3 || service { TlsMode::VerifyFull } else { TlsMode::Prefer },
+            read_only: s3 || service,
             environment: EnvironmentTag::Local,
-            max_rows_per_page: 500,
+            max_rows_per_page: if service { 100 } else { 500 },
             query_timeout_secs: 30,
             folder: None,
             hidden: false,

@@ -141,10 +141,10 @@ impl ExternalProcessSession {
         let session = Self {
             pid,
             io: Mutex::new(io),
-            // Let the S3 HTTP timeout return a normal, framed error before
+            // Let the HTTP timeout return a normal, framed error before
             // considering the worker unresponsive and retiring the session.
             timeout: crate::session_manager::query_timeout_for(profile)
-                + if profile.engine == EngineKind::S3 { std::time::Duration::from_secs(2) }
+                + if profile.engine == EngineKind::S3 || profile.engine.is_service() { std::time::Duration::from_secs(2) }
                   else { std::time::Duration::ZERO },
             next_id: AtomicU64::new(1),
             engine: profile.engine.clone(),

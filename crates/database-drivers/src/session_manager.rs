@@ -179,6 +179,9 @@ pub fn is_builtin(engine: &EngineKind) -> bool {
         EngineKind::ClickHouse => cfg!(feature = "driver-clickhouse"),
         EngineKind::SqlServer => cfg!(feature = "driver-mssql"),
         EngineKind::S3 => cfg!(feature = "driver-s3"),
+        EngineKind::RabbitMq => cfg!(feature = "driver-rabbitmq"),
+        EngineKind::Jenkins => cfg!(feature = "driver-jenkins"),
+        EngineKind::Kubernetes => cfg!(feature = "driver-kubernetes"),
         EngineKind::External(_) => false,
     }
 }
@@ -243,6 +246,9 @@ async fn connect_native(profile: &ConnectionProfile) -> Result<Arc<dyn DatabaseS
         }
         #[cfg(feature = "driver-s3")]
         EngineKind::S3 => Ok(Arc::new(crate::s3_driver::S3Session::connect(profile).await?)),
+        #[cfg(any(feature = "driver-rabbitmq", feature = "driver-jenkins", feature = "driver-kubernetes"))]
+        engine if engine.is_service() && is_builtin(engine) =>
+            Ok(Arc::new(crate::service_driver::ServiceSession::connect(profile).await?)),
         other => bail!("{} is not included in this driver", other.display_name()),
     }
 }

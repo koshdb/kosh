@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import threading
 
-from verify_release import DRIVERS
+from verify_release import families_for
 
 
 def certificate(folder):
@@ -42,8 +42,9 @@ def main():
         ["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
     index = json.loads((drivers / f"kosh-drivers-{version}-{target}.json").read_bytes())
     assets = {entry["asset"] for entry in index.values()}
-    expected_assets = {f"kosh-driver-{family}-{version}-{target}" for family in DRIVERS}
-    if set(index) != DRIVERS or assets != expected_assets:
+    families = families_for(version)
+    expected_assets = {f"kosh-driver-{family}-{version}-{target}" for family in families}
+    if set(index) != families or assets != expected_assets:
         raise ValueError("Invalid fixture driver index")
     mysql = index["mysql"]["asset"]
     prefix = f"/koshdb/kosh/releases/download/v{version}/"
@@ -97,7 +98,7 @@ def main():
     expected[mysql] += 3
     if requests != expected:
         raise ValueError(f"Unexpected requests: {requests}")
-    print("Nine verified packages, three rejected responses and one shared MySQL/MariaDB download.")
+    print(f"{len(assets)} verified packages, three rejected responses and one shared MySQL/MariaDB download.")
 
 
 if __name__ == "__main__":

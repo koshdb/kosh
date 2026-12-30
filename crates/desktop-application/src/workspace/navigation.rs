@@ -1,4 +1,5 @@
 use super::*;
+use ui_components::Disableable as _;
 use ui_components::input::Input;
 use ui_components::menu::{DropdownMenu as _, PopupMenuItem};
 
@@ -102,7 +103,6 @@ impl KoshWorkspace {
                     .w_full()
                     .pl(cx.theme().panel_grip_inset().max(px(5.)))
                     .pr_1()
-                    .py_1()
                     .gap_1()
                     .bg(theme.bg_header)
                     .child(if self.show_document_tabs(cx) {
@@ -280,63 +280,46 @@ impl KoshWorkspace {
         let mut buttons = v_flex()
             .id("activity-rail")
             .py_1()
-            .w(px(36.))
+            .w(rems(3.))
             .flex_none()
             .h_full()
             .overflow_y_scroll()
             .items_center()
-            .gap_1()
+            .gap_0p5()
             .bg(theme.bg_sidebar)
             .rounded_l(cx.theme().panel_radius)
-            .border_1()
+            .border_r_1()
             .border_color(theme.border);
-        for (id, title, icon, side) in [
-            ("explore", "Explorer", IconName::Database, Sidebar::Explorer),
-            ("projects", "Projects", IconName::Folder, Sidebar::Projects),
-            (
-                "extensions",
-                "Extensions and drivers",
-                IconName::Puzzle,
-                Sidebar::Marketplace,
-            ),
-        ] {
-            if side == Sidebar::Explorer && !self.extensions.active(extension_runtime::DB_CLIENT) {
-                continue;
-            }
-            let selected = open && self.sidebar == side;
-            buttons = buttons.child(
-                Button::new(id)
-                    .ghost()
-                    .icon(icon)
-                    .tooltip(title)
-                    .when(selected, |b| b.primary())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if selected {
-                            this.hide_sidebar(window, cx);
-                        } else {
-                            this.show_sidebar(side, window, cx);
-                        }
-                    })),
-            );
+        let mut navigation = Vec::new();
+        if self.extensions.active(extension_runtime::DB_CLIENT) {
+            navigation.push((Sidebar::Explorer, "Explorer".to_owned(), IconName::Database, "focus_explorer"));
         }
-        for (index, label, glyph) in self.rail_items() {
-            let side = Sidebar::Activity(index);
+        navigation.extend([
+            (Sidebar::Projects, "Projects".into(), IconName::Folder, "open_projects"),
+            (Sidebar::Marketplace, "Extensions and drivers".into(), IconName::Puzzle, "focus_packages"),
+        ]);
+        let fixed = navigation.len();
+        navigation.extend(self.rail_items().map(|(index, label, glyph)|
+            (Sidebar::Activity(index), label.to_string(), glyph, "focus_activities")
+        ));
+        for (i, (side, title, icon, shortcut)) in navigation.into_iter().enumerate() {
             let selected = open && self.sidebar == side;
+            let hint = format!("{} · {}", title, self.keymap.display_for(shortcut));
+            if i == fixed {
+                buttons = buttons.child(div().w(rems(1.6)).my_0p5().h(px(1.)).bg(theme.border));
+            }
             buttons = buttons.child(
-                Button::new(("rail-activity", index))
-                    .ghost()
-                    .icon(glyph)
-                    .tooltip(format!(
-                        "{label} · {}",
-                        self.keymap.display_for("focus_activities")
+                Button::new(("activity", i)).ghost().w_full().h(rems(2.45)).flex_none()
+                    .justify_center().relative().cursor_pointer()
+                    .text_color(if selected { theme.text_primary } else { theme.text_secondary })
+                    .when(selected, |item| item.bg(theme.accent.opacity(0.09)).child(
+                        div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(theme.accent)
                     ))
-                    .when(selected, |b| b.primary())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if selected {
-                            this.hide_sidebar(w, cx)
-                        } else {
-                            this.show_sidebar(side, w, cx)
-                        }
+                    .child(Icon::new(icon).size(rems(1.25)))
+                    .tooltip(hint)
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        if selected { ws.hide_sidebar(window, cx) }
+                        else { ws.show_sidebar(side, window, cx) }
                     })),
             );
         }
@@ -345,7 +328,7 @@ impl KoshWorkspace {
                 Button::new("rail-search")
                     .ghost()
                     .icon(IconName::Search)
-                    .tooltip("Quick open")
+                    .tooltip(format!("Quick Open · {}", self.keymap.display_for("quick_open")))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.open_search_with_mode(SearchMode::QuickOpen, w, cx)
                     })),
@@ -418,17 +401,34 @@ impl KoshWorkspace {
             )
     }
 
-    fn hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = WorkspaceSection::Explorer.panel_id_name();
-        if self.dock_area.read(cx).find_panel_placement(id, cx) == Some(DockPlacement::Left) {
-            self.dock_area.update(cx, |area, cx| {
-                area.toggle_dock(DockPlacement::Left, window, cx)
-            });
+    pub(super) fn toggle_tool_window(
+        &mut self, edge: DockPlacement, section: WorkspaceSection,
+        window: &mut Window, cx: &mut Context<Self>,
+    ) {
+        let dock = self.dock_area.read(cx);
+        let name = section.panel_id_name();
+        if dock.panel_count_at(edge, cx) > 0 {
+            let closing = dock.is_dock_open(edge, cx);
+            self.dock_area.update(cx, |area, cx| area.toggle_dock(edge, window, cx));
+            if closing {
+                self.ensure_valid_workspace_focus(None, window, cx);
+            } else if self.dock_area.read(cx).is_panel_active_and_open(name, cx) {
+                self.reveal_section(section, window, cx);
+            }
             self.schedule_layout_save(window, cx);
+        } else if dock.is_panel_active_and_open(name, cx) {
+            self.minimize_dock_panel(name, window, cx);
         } else {
-            self.minimize_dock_panel(id, window, cx);
+            let restore = self.minimized_dock_panels.iter().rev()
+                .find(|(_, placement)| *placement == edge)
+                .and_then(|(name, _)| WorkspaceSection::from_panel_id_name(name));
+            self.reveal_section(restore.unwrap_or(section), window, cx);
         }
         cx.notify();
+    }
+
+    fn hide_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_tool_window(DockPlacement::Left, WorkspaceSection::Explorer, window, cx);
     }
 
     pub(super) fn sidebar_header(
@@ -439,7 +439,7 @@ impl KoshWorkspace {
         h_flex()
             .w_full()
             .flex_none()
-            .h(px(25.))
+            .h(rems(2.15))
             .pl(cx.theme().panel_grip_inset().max(px(6.)))
             .pr_1()
             .child(
@@ -447,7 +447,7 @@ impl KoshWorkspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_sm()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             )
@@ -455,8 +455,8 @@ impl KoshWorkspace {
                 Button::new("hide-sidebar")
                     .ghost()
                     .xsmall()
-                    .icon(IconName::Minus)
-                    .tooltip("Minimize sidebar")
+                    .icon(IconName::PanelLeftClose)
+                    .tooltip(format!("Hide sidebar · {}", self.keymap.display_for("toggle_left_dock")))
                     .on_click(cx.listener(|this, _, w, cx| this.hide_sidebar(w, cx))),
             )
     }
@@ -692,34 +692,6 @@ impl KoshWorkspace {
                 .is_some()
     }
 
-    fn document_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut tabs = h_flex()
-            .id("table-tabs")
-            .flex_1()
-            .min_w_0()
-            .overflow_x_scroll()
-            .gap_1();
-        for (index, t) in self.tabs.iter().enumerate().filter(|(_, t)| !t.minimized) {
-            let active = index == self.active_tab_idx;
-            tabs = tabs.child(
-                Button::new(("browse-tab", index))
-                    .ghost()
-                    .compact()
-                    .icon(if t.table_context.is_some() {
-                        IconName::Table2
-                    } else {
-                        IconName::SquareTerminal
-                    })
-                    .label(t.title.clone())
-                    .when(active, |b| b.primary())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.restore_or_focus_console_tab(index, w, cx)
-                    })),
-            );
-        }
-        tabs
-    }
-
     pub(super) fn table_panel(
         &self,
         window: &mut Window,
@@ -745,7 +717,7 @@ impl KoshWorkspace {
                         .gap_1()
                         .px_1()
                         .pl(cx.theme().panel_grip_inset().max(px(4.)))
-                        .py_1()
+                        .h(rems(2.15))
                         .bg(theme.bg_header)
                         .child(self.document_strip(cx))
                         .child(
@@ -753,7 +725,8 @@ impl KoshWorkspace {
                                 .compact()
                                 .ghost()
                                 .icon(IconName::PanelBottom)
-                                .tooltip("SQL and grid together")
+                                .when(width >= 930., |b| b.label("Split"))
+                                .tooltip(format!("Editor and grid · {}", self.keymap.display_for("open_worksheet")))
                                 .on_click(cx.listener(|this, _, w, cx| this.show_worksheet(w, cx))),
                         )
                         .child(
@@ -771,8 +744,8 @@ impl KoshWorkspace {
                                 .compact()
                                 .ghost()
                                 .icon(IconName::SquareTerminal)
-                                .when(width > 660., |b| b.label("SQL"))
-                                .tooltip("Show the SQL editor and full grid toolbar")
+                                .when(width > 660., |b| b.label(if tab.engine.query_language() == database_domain::QueryLanguage::Sql { "SQL" } else { "Editor" }))
+                                .tooltip(format!("Show editor · {}", self.keymap.display_for("focus_sql_editor")))
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.show_table(false, w, cx)),
                                 ),
@@ -781,30 +754,45 @@ impl KoshWorkspace {
             });
         if let Some(grid) = &tab.grid {
             if grid.read(cx).result().columns.is_empty() && !self.loading_tabs.contains(&tab.id) {
+                let profile = self.profiles.iter().find(|p| Some(p.id) == tab.connection_id);
+                let connected = profile.is_some_and(|p| self.manager.is_connected(p.id));
+                let connecting = profile.is_some_and(|p| self.connecting_ids.contains_key(&p.id));
+                let target = profile.map_or_else(|| tab.title.clone(), |p| {
+                    let table = tab.table_context.as_ref().map_or(tab.title.as_str(), |t| t.2.as_str());
+                    format!("{}  /  {table}", p.name)
+                });
                 content = content.child(
                     v_flex()
                         .track_focus(&grid.focus_handle(cx))
                         .flex_1()
                         .items_center()
                         .justify_center()
-                        .gap_2()
-                        .child(
-                            div().text_sm().child(
-                                tab.last_error.clone().unwrap_or_else(|| {
-                                    format!("{} · Table view restored", tab.title)
-                                }),
-                            ),
-                        )
+                        .gap_2().px_3()
+                        .child(Icon::new(IconName::Table2).size(rems(1.75)).text_color(theme.text_muted))
+                        .child(div().text_base().font_weight(gpui::FontWeight::SEMIBOLD).child(target))
+                        .child(div().text_sm().text_color(theme.text_secondary).child(
+                            tab.last_error.clone().unwrap_or_else(|| {
+                                if profile.is_none() { "This connection is unavailable. Select a table in Explorer." }
+                                else if connecting { "Connecting…" }
+                                else if connected { "Your filters are restored. Load the first page when ready." }
+                                else { "Disconnected · Your table and filters are restored." }.into()
+                            })
+                        ))
                         .when_some(tab.active_table_where.clone(), |el, s| {
                             el.child(div().text_xs().text_color(theme.text_secondary).child(s))
                         })
                         .child(
                             Button::new("browse-reload")
                                 .primary()
-                                .label("Load rows")
-                                .on_click(
-                                    cx.listener(|this, _, w, cx| this.refresh_table_view(w, cx)),
-                                ),
+                                .disabled(connecting)
+                                .label(if profile.is_none() { "Open Explorer" } else if connected { "Load rows" } else { "Connect and load rows" })
+                                .on_click(cx.listener({
+                                    let missing = profile.is_none();
+                                    move |this, _, w, cx| {
+                                        if missing { this.show_sidebar(Sidebar::Explorer, w, cx) }
+                                        else { this.refresh_table_view(w, cx) }
+                                    }
+                                })),
                         ),
                 );
             } else {

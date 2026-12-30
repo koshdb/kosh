@@ -4,7 +4,7 @@ mod sessions;
 pub(super) use marketplace::CatalogState;
 use marketplace::{MarketFilter, engine_family};
 
-use super::schema_view::{Diagram, Relationship};
+use super::schema_view::{Chart, Diagram, Relationship};
 use super::*;
 use crate::dialog_states::{modal_backdrop, modal_card};
 use crate::driver_store::package;
@@ -56,12 +56,12 @@ pub(super) struct Sheet {
     selected: usize,
     filter: MarketFilter,
     rows: Vec<Row>,
-    graph: Option<Diagram>,
+    graph: Option<Chart>,
 }
 
 impl Sheet {
     fn len(&self) -> usize {
-        self.graph.as_ref().map_or(self.rows.len(), Diagram::len)
+        self.graph.as_ref().map_or(self.rows.len(), |chart| chart.model.len())
     }
 }
 
@@ -168,9 +168,15 @@ impl KoshWorkspace {
                 ]
             }
         };
+        let mut selected = 0;
         let graph = if page == Page::Diagram {
             self.active_connection_id
                 .and_then(|id| self.catalogs.get(&id).map(|c| Diagram::new(id, c.clone())))
+                .map(|model| {
+                    let chart = Chart::new(model, self.active_table_context.as_ref(), window, cx);
+                    selected = chart.start;
+                    chart
+                })
         } else {
             None
         };
@@ -179,7 +185,7 @@ impl KoshWorkspace {
             id,
             graph,
             page,
-            selected: 0,
+            selected,
             filter,
             rows,
         });
@@ -194,7 +200,7 @@ impl KoshWorkspace {
         let graph = self
             .sheet
             .as_ref()
-            .and_then(|s| s.graph.as_ref().map(|g| g.snapshot.as_ref()))
+            .and_then(|s| s.graph.as_ref().map(|g| g.model.snapshot.as_ref()))
             .ok_or_else(|| anyhow::anyhow!("Connect to load a schema"))
             .and_then(database_domain::schema_dot);
         let (level, message) = match graph {
@@ -235,7 +241,18 @@ impl KoshWorkspace {
         (((height.min(700.0) - reserved) / 46.0) as usize).clamp(1, 9)
     }
 
+    pub(super) fn active_chart(&mut self) -> Option<(&mut Chart, &mut usize)> {
+        let sheet = self.sheet.as_mut()?;
+        Some((sheet.graph.as_mut()?, &mut sheet.selected))
+    }
+
     pub(super) fn sheet_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((chart, selected)) = self.active_chart()
+            && chart.key(selected, key, window, cx)
+        {
+            cx.notify();
+            return;
+        }
         let Some(sheet) = &mut self.sheet else { return };
         let size = Self::page_size(window, sheet.page);
         let last = sheet.len().saturating_sub(1);
@@ -451,7 +468,7 @@ impl KoshWorkspace {
 
     fn show_relation_ddl(&mut self, target: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = &self.sheet else { return };
-        let Some(graph) = &sheet.graph else { return };
+        let Some(graph) = sheet.graph.as_ref().map(|chart| &chart.model) else { return };
         let Some(link) = graph.get(sheet.selected) else {
             return;
         };
@@ -605,9 +622,15 @@ impl KoshWorkspace {
         preview
     }
 
-    pub(super) fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sheet(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = &self.theme;
         let sheet = self.sheet.as_ref().unwrap();
+        if let Some(chart) = &sheet.graph
+            && !chart.list
+            && chart.model.len() > 0
+        {
+            return chart.render(theme, sheet.selected, window, cx);
+        }
         let (title, message) = match sheet.page {
             Page::Sessions => (
                 "Connection sessions",
@@ -690,6 +713,16 @@ impl KoshWorkspace {
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.refresh_sessions(w, cx)
                                         })),
+                                )
+                            })
+                            .when(diagram && count > 0, |el| {
+                                el.child(
+                                    Button::new("diagram-map")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(IconName::Map)
+                                        .label("Map · L")
+                                        .on_click(cx.listener(|this, _, w, cx| this.sheet_key("l", w, cx))),
                                 )
                             })
                             .when(diagram, |el| {
@@ -783,13 +816,13 @@ impl KoshWorkspace {
             ));
         }
         if let Some(graph) = &sheet.graph
-            && let Some(link) = graph.get(sheet.selected)
+            && let Some(link) = graph.model.get(sheet.selected)
         {
             content = content.child(self.relationship_preview(link, cx));
         }
         for i in start..(start + size).min(count) {
             let (title, detail, icon, linked) =
-                if let Some(link) = sheet.graph.as_ref().and_then(|g| g.get(i)) {
+                if let Some(link) = sheet.graph.as_ref().and_then(|g| g.model.get(i)) {
                     if let Some(fk) = link.key {
                         (
                             format!("{} · {}", link.source_label(), fk.column),
@@ -904,7 +937,7 @@ impl KoshWorkspace {
                     },
                 )
                 .child(div().flex_1().truncate().child(
-                    if sheet.graph.as_ref().is_some_and(|g| g.truncated) {
+                    if sheet.graph.as_ref().is_some_and(|g| g.model.truncated) {
                         "Showing the first 8,192 entries"
                     } else {
                         "↑ ↓  Select     ↵  Open     Esc  Close"
@@ -940,6 +973,6 @@ impl KoshWorkspace {
                 },
                 content,
             ),
-        )
+        ).into_any_element()
     }
 }

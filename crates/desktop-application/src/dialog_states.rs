@@ -251,7 +251,7 @@ impl ConnectionModalState {
     pub fn visible_focus_handles(&self, cx: &gpui::App) -> Vec<FocusHandle> {
         let s3 = self.engine == EngineKind::S3;
         let mut list = vec![self.engine_focus.clone()];
-        if !s3 {
+        if !s3 && !self.engine.is_service() {
             list.push(self.uri_input.read(cx).focus_handle(cx));
         }
         list.push(self.name_input.read(cx).focus_handle(cx));
@@ -263,7 +263,9 @@ impl ConnectionModalState {
         if !self.engine.is_embedded() {
             list.push(self.host_input.read(cx).focus_handle(cx));
             list.push(self.port_input.read(cx).focus_handle(cx));
-            list.push(self.user_input.read(cx).focus_handle(cx));
+            if self.engine != EngineKind::Kubernetes {
+                list.push(self.user_input.read(cx).focus_handle(cx));
+            }
             list.push(self.pass_input.read(cx).focus_handle(cx));
         }
         if self.engine.is_embedded() || self.engine == EngineKind::LibSql {
@@ -271,7 +273,7 @@ impl ConnectionModalState {
         }
         list.push(self.env_focus.clone());
         list.push(self.tls_focus.clone());
-        if !s3 {
+        if !s3 && !self.engine.is_service() {
             list.push(self.ro_focus.clone());
         }
         if self.has_idle_control(cx) || self.has_process_control(cx) {
@@ -296,7 +298,9 @@ impl ConnectionModalState {
         }
         self.file_input.update(cx, |s, cx| s.set_masked(engine == EngineKind::LibSql, window, cx));
         let def = ConnectionProfile::new(format!("{} Connection", engine.display_name()), engine.clone());
-        if engine == EngineKind::S3 || self.engine == EngineKind::S3 {
+        if engine == EngineKind::S3 || self.engine == EngineKind::S3
+            || engine.is_service() || self.engine.is_service()
+        {
             let s3 = engine == EngineKind::S3;
             self.tls_mode = def.tls_mode;
             self.read_only = def.read_only;
@@ -415,7 +419,7 @@ impl ConnectionModalState {
     }
 
     pub fn tls_modes(&self) -> &'static [TlsMode] {
-        if self.engine == EngineKind::S3 {
+        if self.engine == EngineKind::S3 || self.engine.is_service() {
             &[TlsMode::VerifyFull, TlsMode::Disable]
         } else {
             &Self::TLS_MODES
@@ -504,6 +508,15 @@ impl ConnectionModalState {
         p.tls_mode = self.tls_mode;
         p.environment = self.environment;
         p.read_only = self.read_only;
+        if p.engine.is_service() {
+            p.host = p.host.trim().to_owned();
+            p.username = if p.engine == EngineKind::Kubernetes { String::new() } else { p.username.trim().to_owned() };
+            p.database = p.database.trim().to_owned();
+            p.read_only = true;
+            p.uri = None;
+            p.file_path = None;
+            p.max_rows_per_page = p.max_rows_per_page.clamp(1, 500);
+        }
         if p.engine == EngineKind::S3 {
             let region = self.region_input.read(cx).value();
             let region = match region.trim() {
@@ -531,18 +544,8 @@ impl ConnectionModalState {
     }
 
     pub fn validation_error(&self, profile: &ConnectionProfile, cx: &gpui::App) -> Option<&'static str> {
-        if profile.engine != EngineKind::S3 {
+        if profile.engine != EngineKind::S3 && !profile.engine.is_service() {
             return None;
-        }
-        if profile.database.is_empty() {
-            return Some("Enter the bucket name.");
-        }
-        if profile.options.get("prefix").is_some_and(|prefix| prefix.len() > 1024) {
-            return Some("Object prefixes must be 1024 bytes or shorter.");
-        }
-        if profile.options.get("region").is_none_or(|region| region.len() > 64
-            || !region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
-            return Some("Enter a region such as us-east-1.");
         }
         if profile.host.contains(['/', '@', '?', '#']) || profile.host.contains(char::is_whitespace) {
             return Some("Enter the endpoint host without a URL scheme or path.");
@@ -554,6 +557,32 @@ impl ConnectionModalState {
             && !profile.host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
         {
             return Some("Use HTTPS for remote endpoints. HTTP is available only on this computer.");
+        }
+        if profile.engine.is_service() {
+            if profile.host.is_empty() {
+                return Some("Enter the service host.");
+            }
+            if profile.database.is_empty() && profile.engine != EngineKind::Jenkins {
+                return Some(if profile.engine == EngineKind::Kubernetes {
+                    "Enter a namespace such as default."
+                } else {
+                    "Enter a virtual host such as /."
+                });
+            }
+            if profile.engine != EngineKind::Kubernetes && profile.username.is_empty() != profile.password.is_empty() {
+                return Some("Enter both credentials or leave both blank for anonymous access.");
+            }
+            return None;
+        }
+        if profile.database.is_empty() {
+            return Some("Enter the bucket name.");
+        }
+        if profile.options.get("prefix").is_some_and(|prefix| prefix.len() > 1024) {
+            return Some("Object prefixes must be 1024 bytes or shorter.");
+        }
+        if profile.options.get("region").is_none_or(|region| region.len() > 64
+            || !region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) {
+            return Some("Enter a region such as us-east-1.");
         }
         if profile.username.is_empty() != profile.password.is_empty() {
             return Some("Enter both access keys or leave both blank for public access.");

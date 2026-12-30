@@ -2,7 +2,7 @@
 //! authorizes executables. A remote catalog cannot change an asset or digest.
 use crate::package_integrity::{MAX_PACKAGE_BYTES, verify_file};
 use anyhow::{Context, Result, ensure};
-use database_domain::EngineKind;
+use database_domain::{EngineKind, QueryLanguage};
 use driver_plugin_sdk::DriverManifest;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -256,10 +256,7 @@ impl Package {
                 .to_string(),
             default_port: engine.default_port(),
             args: vec![],
-            supports_sql: !matches!(
-                engine,
-                EngineKind::Redis | EngineKind::Valkey | EngineKind::MongoDb | EngineKind::S3
-            ),
+            supports_sql: engine.query_language() == QueryLanguage::Sql,
         })
     }
 }
@@ -461,6 +458,9 @@ mod tests {
             EngineKind::ClickHouse,
             EngineKind::SqlServer,
             EngineKind::S3,
+            EngineKind::RabbitMq,
+            EngineKind::Jenkins,
+            EngineKind::Kubernetes,
         ] {
             let pkg = package(&engine).context("Driver missing from the installed client")?;
             assert!(pkg.prepare(root, &engine, false).await.is_err());

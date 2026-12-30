@@ -241,7 +241,7 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.profiles.iter().any(|p| p.id == conn_id && p.engine == database_domain::EngineKind::S3) {
+        if self.profiles.iter().any(|p| p.id == conn_id && (p.engine == database_domain::EngineKind::S3 || p.engine.is_service())) {
             return;
         }
         let trimmed = db_name.trim().to_string();
@@ -327,6 +327,7 @@ impl KoshWorkspace {
             || self.crash_report_modal.is_some()
             || self.connection_modal.is_some()
             || self.save_query_modal.is_some()
+            || self.pending_close.is_some()
             || self.table_designer_modal.is_some()
             || self.commit_diff_modal.is_some()
             || self.destructive_sql_modal.is_some()

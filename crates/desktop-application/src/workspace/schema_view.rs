@@ -1,3 +1,7 @@
+mod layout;
+mod view;
+pub(super) use view::Chart;
+
 use database_domain::{CatalogSnapshot, DatabaseInfo, ForeignKeyInfo, SchemaInfo, TableInfo};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -104,7 +108,7 @@ impl<'a> Relationship<'a> {
 }
 
 fn qualify(db: &str, schema: &str, table: &str) -> String {
-    [db, schema, table]
+    [db, if schema == db { "" } else { schema }, table]
         .into_iter()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -115,7 +119,7 @@ fn qualify(db: &str, schema: &str, table: &str) -> String {
 mod tests {
     use super::*;
 
-    fn catalog() -> CatalogSnapshot {
+    pub(super) fn catalog() -> CatalogSnapshot {
         let schema: SchemaInfo = serde_json::from_value(serde_json::json!({
             "name":"shop","tables":[
                 {"name":"orders","kind":"Table","columns":[],"triggers":[],"indexes":[],
@@ -160,5 +164,165 @@ mod tests {
         assert!(graph.get(0).unwrap().target().is_none());
         assert!(graph.truncated);
         assert_eq!(graph.len(), ROW_LIMIT);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::{layout::*, *};
+    use database_domain::ColumnInfo;
+
+    fn model() -> CatalogSnapshot {
+        let mut c = super::tests::catalog();
+        for db in &mut c.databases {
+            for t in &mut db.schemas[0].tables {
+                t.columns = (0..20)
+                    .map(|i| ColumnInfo {
+                        name: match i {
+                            0 => "id".into(),
+                            19 => "owner".into(),
+                            _ => format!("col_{i}"),
+                        },
+                        data_type: "INT".into(),
+                        nullable: false,
+                        default_value: None,
+                        is_primary_key: i == 0,
+                        is_unique: false,
+                        auto_increment: false,
+                        comment: None,
+                    })
+                    .collect();
+            }
+        }
+        c
+    }
+
+    #[test]
+    fn references_resolve_both_directions_and_pin_columns_in_wide_tables() {
+        let graph = Diagram::new(Uuid::nil(), Arc::new(model()));
+        let index = Index::new(&graph);
+        assert_eq!(index.matches("WEST.shop"), [2, 3]);
+        let row = index.start(
+            &graph,
+            Some(&(graph.connection, Some("shop".into()), "users".into())),
+        );
+        assert_eq!(row, 1);
+        let layout = Layout::new(&graph, &index, row);
+        assert_eq!(layout.cards.len(), 2);
+        assert_eq!(layout.edges.len(), 1);
+        let [a, _, _, b] = layout.route(&layout.edges[0]);
+        assert_eq!(a.y, layout.cards[1].anchor(Some(19)));
+        assert_eq!(b.y, layout.cards[0].anchor(Some(0)));
+        assert!(a.x < b.x);
+        assert!(layout.cards[1].fields.contains(&19));
+        assert_eq!(layout.cards[1].hidden, 12);
+        assert_eq!(index.rows[2].target, Some(3));
+    }
+
+    #[test]
+    fn cross_schema_and_missing_targets_never_fall_back_to_wrong_table() {
+        let mut c = model();
+        let db = &mut c.databases[0];
+        let mut schema = db.schemas[0].clone();
+        schema.name = "other".into();
+        let keys = &mut db.schemas[0].tables[0].foreign_keys;
+        keys[0].ref_schema = Some("other".into());
+        keys.push(keys[0].clone());
+        keys[1].ref_schema = Some("missing".into());
+        db.schemas.push(schema);
+        let graph = Diagram::new(Uuid::nil(), Arc::new(c));
+        let index = Index::new(&graph);
+        assert_eq!(index.next_key(0, true), 1);
+        assert_eq!(index.next_key(1, false), 0);
+        assert_eq!(index.rows[0].target, Some(3));
+        assert!(index.rows[1].target.is_none());
+        let layout = Layout::new(&graph, &index, 0);
+        assert!(layout.cards.iter().all(|c| c.id != 1));
+    }
+
+    #[test]
+    fn many_foreign_keys_prioritize_selected_link_and_fit_bounds() {
+        let mut c = model();
+        let tables = &mut c.databases[0].schemas[0].tables;
+        for i in 0..80 {
+            let mut t = tables[1].clone();
+            t.name = format!("users_{i}");
+            let mut fk = tables[0].foreign_keys[0].clone();
+            fk.ref_table = t.name.clone();
+            tables[0].foreign_keys.push(fk);
+            tables.push(t);
+        }
+        let graph = Diagram::new(Uuid::nil(), Arc::new(c));
+        let index = Index::new(&graph);
+        let layout = Layout::new(&graph, &index, 80);
+        assert_eq!(layout.edges[0].row, 80);
+        assert_eq!(layout.cards[1].id, 81);
+        assert_eq!(layout.cards[0].center().y, layout.cards[1].center().y);
+        assert!(layout.cards.len() < 80);
+        let vp = Pt { x: 800., y: 600. };
+        let mut cam = layout.fit(vp);
+        for (i, card) in layout.cards.iter().enumerate() {
+            let a = cam.project(card.origin, vp);
+            let b = cam.project(card.origin.offset(WIDTH, card.height()), vp);
+            assert!(a.x >= 0. && a.y >= 0. && b.x <= vp.x && b.y <= vp.y);
+            for other in &layout.cards[..i] {
+                assert!(
+                    (card.origin.x - other.origin.x).abs() >= WIDTH
+                        || card.origin.y >= other.origin.y + other.height()
+                        || other.origin.y >= card.origin.y + card.height()
+                );
+            }
+        }
+        let p = layout.cards[1].center();
+        let anchor = cam.project(p, vp);
+        cam.zoom(2., anchor, vp);
+        let next = cam.project(p, vp);
+        assert!((anchor.x - next.x).abs() < 0.001 && (anchor.y - next.y).abs() < 0.001);
+    }
+
+    #[test]
+    fn unrelated_tables_share_a_grid_without_synthetic_edges() {
+        let mut c = model();
+        c.databases[0].schemas[0].tables[0].foreign_keys.clear();
+        let graph = Diagram::new(Uuid::nil(), Arc::new(c));
+        let layout = Layout::new(&graph, &Index::new(&graph), 1);
+        assert_eq!(layout.cards.len(), 2);
+        assert_ne!(layout.cards[0].origin.x, layout.cards[1].origin.x);
+        assert!(layout.edges.is_empty());
+    }
+
+    #[test]
+    fn recursive_links_and_saturated_graphs_remain_navigable() {
+        let mut c = model();
+        let keys = &mut c.databases[0].schemas[0].tables[0].foreign_keys;
+        keys[0].ref_table = "orders".into();
+        keys[0].ref_column = "owner".into();
+        keys.resize(150, keys[0].clone());
+        let graph = Diagram::new(Uuid::nil(), Arc::new(c));
+        let index = Index::new(&graph);
+        let layout = Layout::new(&graph, &index, 149);
+        assert_eq!(layout.cards.len(), 1);
+        assert!(layout.clipped);
+        assert_eq!(layout.edges.len(), 96);
+        assert_eq!(layout.edges[0].row, 149);
+        let [a, b, _, d] = layout.route(&layout.edges[0]);
+        assert!(b.x > a.x && a.y != d.y);
+        assert_eq!(index.matches("  EAST.shop.orders "), [0]);
+        assert_eq!(index.next_key(149, false), 0);
+    }
+
+    #[test]
+    fn empty_and_duplicate_catalog_entries_have_no_phantom_targets() {
+        let graph = Diagram::new(Uuid::nil(), Arc::default());
+        let index = Index::new(&graph);
+        assert!(Layout::new(&graph, &index, 0).cards.is_empty());
+
+        let mut c = model();
+        let tables = &mut c.databases[0].schemas[0].tables;
+        tables.push(tables[1].clone());
+        let graph = Diagram::new(Uuid::nil(), Arc::new(c));
+        let index = Index::new(&graph);
+        assert!(index.rows[0].target.is_none());
+        assert!(Layout::new(&graph, &index, 0).edges.is_empty());
     }
 }

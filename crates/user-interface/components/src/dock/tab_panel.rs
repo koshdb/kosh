@@ -211,9 +211,9 @@ impl Panel for TabPanel {
 
     fn dump(&self, cx: &App) -> PanelState {
         let mut state = PanelState::new(self);
+        state.info = PanelInfo::tabs(self.active_ix);
         for panel in self.panels.iter() {
             state.add_child(panel.dump(cx));
-            state.info = PanelInfo::tabs(self.active_ix);
         }
         state
     }
@@ -534,12 +534,24 @@ impl TabPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(index) = self.panels.iter().position(|p| p.view() == panel.view()) else {
+            return;
+        };
+        self.panels.remove(index);
         panel.on_removed(window, cx);
-        let panel_view = panel.view();
-        self.panels.retain(|p| p.view() != panel_view);
-        if self.active_ix >= self.panels.len() {
-            self.set_active_ix(self.panels.len().saturating_sub(1), window, cx)
+        // Keep the same document selected if a preceding tab was closed.
+        // The next document may occupy the same numeric index as the old one.
+        if index < self.active_ix {
+            self.active_ix -= 1;
+        } else if index == self.active_ix {
+            self.active_ix = index.min(self.panels.len().saturating_sub(1));
+            if let Some(next) = self.panels.get(self.active_ix) {
+                next.set_active(true, window, cx);
+                self.focus_active_panel(window, cx);
+            }
         }
+        self.tab_bar_scroll_handle.scroll_to_item(self.active_ix);
+        cx.notify();
     }
 
     /// Check to remove self from the parent StackPanel, if there is no panel left

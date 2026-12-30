@@ -377,7 +377,7 @@ impl KoshWorkspace {
             flat_items.push(ExplorerRowSpec::Connection(cid));
 
             if is_expanded && let Some(cat) = catalog {
-                if self.prefs.explorer_detailed && prof.engine != EngineKind::S3 {
+                if self.prefs.explorer_detailed && prof.engine != EngineKind::S3 && !prof.engine.is_service() {
                     self.push_detailed_explorer_for_profile(
                         prof,
                         &cat,
@@ -405,6 +405,8 @@ impl KoshWorkspace {
                             let heading = if prof.engine == EngineKind::S3 {
                                 let prefix = prof.options.get("prefix").map_or("", String::as_str);
                                 format!("s3://{}/{prefix}", db.name)
+                            } else if prof.engine.is_service() {
+                                if db.name.is_empty() { "Resources".into() } else { format!("Resources · {}", db.name) }
                             } else if prof.engine == EngineKind::MongoDb {
                                 db.name.clone()
                             } else if multi_schema || sc.name != db.name {
@@ -577,15 +579,14 @@ impl KoshWorkspace {
                     })
                     .child(
                         Button::new("exp-mode-toggle")
-                            .outline()
+                            .ghost()
                             .with_size(btn_sz)
                             .icon(if self.prefs.explorer_detailed {
                                 IconName::Layers
                             } else {
                                 IconName::Columns3
                             })
-                            .label(if self.prefs.explorer_detailed { "Full" } else { "Simple" })
-                            .tooltip("Toggle Explorer tree between Simple and Complete Details")
+                            .tooltip(if self.prefs.explorer_detailed { "Show tables only" } else { "Show schemas, columns and keys" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prefs.explorer_detailed = !this.prefs.explorer_detailed;
                                 if this.prefs.explorer_detailed {
@@ -601,10 +602,10 @@ impl KoshWorkspace {
                     )
                     .child(
                         Button::new("exp-add")
-                            .outline()
+                            .ghost()
                             .with_size(btn_sz)
                             .icon(IconName::Plus)
-                            .tooltip("New Database Connection")
+                            .tooltip(format!("New connection · {}", self.keymap.display_for("open_connection_modal")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_connection_modal_focused(window, cx);
                             })),
@@ -1673,6 +1674,7 @@ impl KoshWorkspace {
 
         h_flex()
             .id(("conn-row", cid.as_u128() as u64))
+            .border_l_2().border_color(env_col)
             .track_focus(&conn_fh)
             .min_w_full()
             .h(row_h)
@@ -1794,25 +1796,15 @@ impl KoshWorkspace {
                     )
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .px_1()
-                            .rounded(r_xs(cx))
-                            .bg(env_col.opacity(0.18))
-                            .border_1()
-                            .border_color(env_col.opacity(0.45))
-                            .text_color(env_col)
-                            .text_size(rems(0.82))
-                            .line_height(rems(1.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(badge_label),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(rems(0.88))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .min_w_0().truncate()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .child(prof_name),
-                    ),
+                    )
+                    .when(!is_hovered_row && !is_connecting, |row| row.child(
+                        div().flex_shrink_0().text_xs().text_color(theme.text_muted)
+                            .child(badge_label)
+                    )),
             )
             .child(
                 h_flex()

@@ -279,6 +279,17 @@ pub fn validate_query_syntax(engine: &EngineKind, query: &str) -> SqlDiagnostic 
                 summary: if valid { "S3 command ready" } else { "Use LIST [prefix] or GET <key>" }.into(),
             }
         }
+        QueryLanguage::Service => {
+            let valid = engine.service_collection(trimmed).is_some();
+            SqlDiagnostic {
+                valid,
+                summary: if valid {
+                    "Read-only command ready".into()
+                } else {
+                    format!("Use LIST followed by {}", engine.service_collections().join(" or "))
+                },
+            }
+        }
         QueryLanguage::RedisCommand => SqlDiagnostic {
             valid: true,
             summary: "Redis/Valkey command ready".to_string(),
@@ -345,6 +356,28 @@ pub fn suggest_completions(
                             score: 95,
                         });
                     }
+                }
+            }
+            return items;
+        }
+        QueryLanguage::Service => {
+            let before = text_before_cursor.trim_start();
+            let arguments = before != prefix;
+            if arguments && !before.strip_suffix(prefix.as_str()).unwrap_or_default().trim().eq_ignore_ascii_case("list") {
+                return items;
+            }
+            for resource in engine.service_collections() {
+                let label = format!("LIST {resource}");
+                let insert = if arguments { *resource } else { label.as_str() };
+                if insert.to_ascii_lowercase().starts_with(&prefix_lower) {
+                    items.push(SuggestionItem {
+                        insert_text: insert.into(),
+                        label,
+                        detail: engine.display_name().to_owned(),
+                        documentation: Some(format!("Browse {resource} (read-only)")),
+                        kind: SuggestionKind::Command,
+                        score: 95,
+                    });
                 }
             }
             return items;
@@ -1120,6 +1153,27 @@ fn suggest_mongo_completions(
 mod completion_tests {
     use super::*;
     use crate::catalog::{CatalogSnapshot, ColumnInfo, DatabaseInfo, SchemaInfo, TableInfo, TableKind};
+
+    #[test]
+    fn service_commands_only_offer_registered_read_only_resources() {
+        for engine in [EngineKind::RabbitMq, EngineKind::Jenkins, EngineKind::Kubernetes] {
+            let sample = engine.sample_query();
+            assert!(validate_query_syntax(&engine, sample).valid);
+            let commands = suggest_completions(&engine, None, "L", 1, &[]);
+            assert_eq!(commands.len(), engine.service_collections().len());
+            for resource in engine.service_collections() {
+                let command = format!("LIST {resource}");
+                assert!(commands.iter().any(|item| item.insert_text == command));
+                let prefix = &command[..command.len() - 1];
+                let matches = suggest_completions(&engine, None, prefix, prefix.len(), &[]);
+                assert!(matches.iter().any(|item| item.insert_text == *resource));
+                assert!(validate_query_syntax(&engine, &command.to_lowercase()).valid);
+            }
+            for invalid in ["DROP jobs", "LIST secrets", "GET /api", "LIST pods; LIST jobs"] {
+                assert!(!validate_query_syntax(&engine, invalid).valid);
+            }
+        }
+    }
 
     #[test]
     fn object_commands_do_not_offer_writes_or_sql() {

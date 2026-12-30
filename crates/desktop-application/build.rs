@@ -17,6 +17,9 @@ fn verified_index(dir: &Path, target: &str) -> anyhow::Result<Vec<u8>> {
         "clickhouse",
         "sqlserver",
         "s3",
+        "rabbitmq",
+        "jenkins",
+        "kubernetes",
     ];
     let version = env!("CARGO_PKG_VERSION");
     let index = dir.join(format!("kosh-drivers-{version}-{target}.json"));

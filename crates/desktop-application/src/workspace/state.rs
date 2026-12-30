@@ -160,7 +160,7 @@ impl QueryTab {
         tab.table_context = saved.table_context;
         tab.active_table_where = saved.active_table_where;
         tab.view = saved.view;
-        if tab.engine == EngineKind::S3 {
+        if tab.engine == EngineKind::S3 || tab.engine.is_service() {
             tab.view.reset_paging();
             tab.view.sort = None;
         }
@@ -215,6 +215,7 @@ pub(crate) struct CellInspectorState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CachedTablePage {
+    pub(crate) page_size: usize,
     pub(crate) origin: ResultOrigin,
     pub(crate) result: QueryResult,
     pub(crate) fks: Vec<ForeignKeyInfo>,

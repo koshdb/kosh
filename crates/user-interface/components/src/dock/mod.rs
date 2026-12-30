@@ -463,15 +463,6 @@ impl DockItem {
                     });
                     return;
                 }
-                for item in items.iter() {
-                    if let DockItem::Tabs { view, .. } = item {
-                        view.update(cx, |tab_panel, cx| {
-                            tab_panel.add_panel(panel.clone(), window, cx);
-                        });
-                        return;
-                    }
-                }
-
                 // Unable to find tabs, create new tabs
                 let new_item = Self::tabs(vec![panel.clone()], dock_area, window, cx);
                 items.push(new_item.clone());
@@ -669,16 +660,11 @@ impl DockArea {
 
     fn collect_tab_panels_from(item: &DockItem, cx: &App, out: &mut Vec<Entity<TabPanel>>) {
         match item {
+            // Menu construction may be updating this exact tab group. Callers
+            // must be able to skip it by identity before borrowing the view.
             DockItem::Tabs { view, .. } => out.push(view.clone()),
-            DockItem::Split { view, items, .. } => {
-                let start_len = out.len();
-                Self::collect_stack_tab_panels(view, cx, out);
-                if out.len() == start_len {
-                    for child in items {
-                        Self::collect_tab_panels_from(child, cx, out);
-                    }
-                }
-            }
+            // The constructor's items become stale after moving or closing a group.
+            DockItem::Split { view, .. } => Self::collect_stack_tab_panels(view, cx, out),
             DockItem::Tiles { .. } | DockItem::Panel { .. } => {}
         }
     }
@@ -729,6 +715,27 @@ impl DockArea {
             .into_iter()
             .filter(|tp| tp.entity_id() != exclude_tp)
             .any(|tp| !tp.read(cx).panels.is_empty())
+    }
+
+    pub fn same_tab_group(&self, first: &str, second: &str, cx: &App) -> bool {
+        self.all_tab_panels(cx).into_iter().any(|group| {
+            let panels = &group.read(cx).panels;
+            panels.iter().any(|p| p.panel_name(cx) == first)
+                && panels.iter().any(|p| p.panel_name(cx) == second)
+        })
+    }
+
+    pub fn panel_count_at(&self, placement: DockPlacement, cx: &App) -> usize {
+        let item = match placement {
+            DockPlacement::Left => self.left_dock.as_ref().map(|d| &d.read(cx).panel),
+            DockPlacement::Bottom => self.bottom_dock.as_ref().map(|d| &d.read(cx).panel),
+            DockPlacement::Right => self.right_dock.as_ref().map(|d| &d.read(cx).panel),
+            DockPlacement::Center => Some(&self.items),
+        };
+        let Some(item) = item else { return 0 };
+        let mut groups = Vec::new();
+        Self::collect_tab_panels_from(item, cx, &mut groups);
+        groups.iter().map(|g| g.read(cx).panels.len()).sum()
     }
 
     /// Count total panels across all dock regions.
@@ -827,6 +834,12 @@ impl DockArea {
                 .cloned();
             if let Some(panel) = panel {
                 tp.update(cx, |tp, cx| tp.remove_panel(panel, window, cx));
+                if placement != DockPlacement::Center
+                    && self.panel_count_at(placement, cx) == 0
+                    && self.is_dock_open(placement, cx)
+                {
+                    self.toggle_dock(placement, window, cx);
+                }
                 self.update_toggle_button_tab_panels(window, cx);
                 cx.emit(DockEvent::LayoutChanged);
                 cx.notify();
@@ -1692,6 +1705,7 @@ impl DockArea {
                         })
                         .detach(),
                     PanelEvent::LayoutChanged => {
+                        cx.notify();
                         cx.spawn_in(window, async move |view, window| {
                             _ = view.update_in(window, |view, window, cx| {
                                 view.update_toggle_button_tab_panels(window, cx)
@@ -1841,7 +1855,7 @@ impl Render for DockArea {
                                     .when_some(
                                         self.left_dock
                                             .as_ref()
-                                            .filter(|d| d.read(cx).is_open())
+                                            .filter(|d| d.read(cx).is_visible(cx))
                                             .cloned(),
                                         |this, dock| {
                                             this.child(div().flex().flex_none().child(dock))
@@ -1863,15 +1877,17 @@ impl Render for DockArea {
                                                     .child(self.render_items(window, cx)),
                                             )
                                             // Bottom Dock
-                                            .when_some(self.bottom_dock.clone(), |this, dock| {
-                                                this.child(dock)
-                                            }),
+                                            .when_some(
+                                                self.bottom_dock.as_ref()
+                                                    .filter(|d| d.read(cx).is_visible(cx)).cloned(),
+                                                |this, dock| this.child(dock),
+                                            ),
                                     )
                                     // Right Dock (only reserve slot when open so closed docks don't double right panel_gap)
                                     .when_some(
                                         self.right_dock
                                             .as_ref()
-                                            .filter(|d| d.read(cx).is_open())
+                                            .filter(|d| d.read(cx).is_visible(cx))
                                             .cloned(),
                                         |this, dock| {
                                             this.child(div().flex().flex_none().child(dock))

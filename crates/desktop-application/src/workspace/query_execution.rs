@@ -40,6 +40,9 @@ fn table_definition(engine: &EngineKind, table: &TableInfo) -> String {
     if *engine == EngineKind::S3 {
         return "-- S3 objects have no SQL definition. Use LIST [prefix] or GET <full key>.".into();
     }
+    if engine.is_service() {
+        return format!("Read-only resource. Run LIST {} to view its items.", table.name);
+    }
     synthesize_table_ddl(engine, table)
 }
 
@@ -57,6 +60,7 @@ pub(super) fn table_editor_query(
             format!("{{\n  \"find\": {name},\n  \"filter\": {{}},\n  \"limit\": {rows}\n}}")
         }
         EngineKind::S3 => "LIST".into(),
+        e if e.is_service() => format!("LIST {table}"),
         EngineKind::Redis | EngineKind::Valkey => format!("SCAN 0 MATCH {table} COUNT {rows}"),
         _ => bounded_table_sql(engine, schema, table, None, rows),
     }
@@ -221,7 +225,7 @@ impl KoshWorkspace {
         let lang = match engine.query_language() {
             database_domain::QueryLanguage::Sql => "sql",
             database_domain::QueryLanguage::MongoJson => "json",
-            database_domain::QueryLanguage::RedisCommand | database_domain::QueryLanguage::S3 => "plaintext",
+            database_domain::QueryLanguage::RedisCommand | database_domain::QueryLanguage::S3 | database_domain::QueryLanguage::Service => "plaintext",
         };
         let editor = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -883,6 +887,8 @@ impl KoshWorkspace {
 
         let max_rows = if engine == EngineKind::S3 {
             self.prefs.page_size.min(1000)
+        } else if engine.is_service() {
+            self.prefs.page_size.min(500)
         } else {
             self.prefs.page_size
         };
@@ -1125,6 +1131,11 @@ impl KoshWorkspace {
                 cx.notify();
                 return;
             }
+            if engine.is_service() {
+                self.status_notice = format!("Use LIST followed by {}.", engine.service_collections().join(", "));
+                cx.notify();
+                return;
+            }
             let raw = ed_ent.read(cx).value().to_string();
             let formatted = if engine.query_language() == database_domain::QueryLanguage::MongoJson {
                 let res = auto_format_text(&raw, AutoFormatMode::Auto);
@@ -1360,8 +1371,8 @@ impl KoshWorkspace {
             cx.notify();
             return;
         };
-        if session.engine() == &EngineKind::S3 {
-            self.status_notice = "S3 has no query execution plan.".into();
+        if session.engine() == &EngineKind::S3 || session.engine().is_service() {
+            self.status_notice = format!("{} has no SQL execution plan.", session.engine().display_name());
             cx.notify();
             return;
         }
@@ -1448,7 +1459,8 @@ impl KoshWorkspace {
         self.active_table_context = tbl_ctx.clone();
         self.sync_completion_context();
         self.sync_active_tab_grid_context(cx);
-        self.animate_scroll_handle_to_child(true, ix, window, cx);
+        let visible_index = self.tabs[..ix].iter().filter(|tab| !tab.minimized).count();
+        self.animate_scroll_handle_to_child(true, visible_index, window, cx);
         if sync_explorer && self.prefs.link_explorer_to_active_tab {
             let ex_active = !self.prefs.link_active_panels_only
                 || self
@@ -1650,7 +1662,11 @@ impl KoshWorkspace {
             );
             new_tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
             new_tab.view.browser = self.prefs.open_tables_in_browser;
-            new_tab.view.pages = engine == EngineKind::S3;
+            new_tab.view.pages = engine == EngineKind::S3 || engine.is_service();
+            if new_tab.view.pages {
+                // Continuation tokens and page numbers belong to this listing.
+                new_tab.view.size = Some(page_size);
+            }
             new_tab.database_name = if engine == EngineKind::SqlServer {
                 session.active_database()
             } else {
@@ -1691,7 +1707,7 @@ impl KoshWorkspace {
             });
         }
 
-        let cached = cached.filter(|page| page.origin.matches(&session));
+        let cached = cached.filter(|page| page.page_size == page_size && page.origin.matches(&session));
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
@@ -1813,12 +1829,12 @@ impl KoshWorkspace {
             .map(|g| self.fks_for_result(conn_id, g.read(cx).result()))
             .unwrap_or_default();
         let page_size = view.page_size_for(&engine, self.prefs.progressive_page_size);
-        if engine == EngineKind::S3 {
+        if engine == EngineKind::S3 || engine.is_service() {
             let stale_cursor = view.offset != 0 && !self.tabs[tab_ix].origin.as_ref()
                 .is_some_and(|origin| origin.matches(&session));
             if stale_cursor {
                 push_simple_toast(
-                    "s3-restart", ToastLevel::Warning, "S3 session changed",
+                    "listing-restart", ToastLevel::Warning, "Listing session changed",
                     "Listing again from the first page. The previous cursor expired.", window, cx,
                 );
             }
@@ -1828,7 +1844,7 @@ impl KoshWorkspace {
             view.sort = None;
         }
         view.remember(&trimmed);
-        let cache = trimmed.is_empty() && view.sort.is_none() && view.offset == 0 && view.size.is_none();
+        let cache = trimmed.is_empty() && view.sort.is_none() && view.offset == 0;
         self.tabs[tab_ix].result_generation =
             self.tabs[tab_ix].result_generation.wrapping_add(1);
         let expected_gen = self.tabs[tab_ix].result_generation;
@@ -1839,6 +1855,8 @@ impl KoshWorkspace {
         }
         self.status_notice = if engine == EngineKind::S3 {
             "Listing objects…".into()
+        } else if engine.is_service() {
+            format!("Loading {tname}…")
         } else if trimmed.is_empty() {
             format!("Cleared WHERE filter on {tname}...")
         } else {
@@ -1965,6 +1983,8 @@ impl KoshWorkspace {
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
                         if update_cache {
+                            // A larger replacement can exceed the cache budget.
+                            this.table_cache.remove(&cache_key);
                             let entry_bytes = res.grid.approx_mem_bytes();
                             const MAX_CACHE_BYTES: usize = 3 * 1024 * 1024;
                             if entry_bytes <= 1_500_000 {
@@ -1995,6 +2015,7 @@ impl KoshWorkspace {
                                 this.table_cache.insert(
                                     cache_key.clone(),
                                     CachedTablePage {
+                                        page_size,
                                         origin: ResultOrigin::new(conn_id, &session, true),
                                         bytes: entry_bytes,
                                         result: res.clone(),
@@ -2599,6 +2620,7 @@ impl KoshWorkspace {
 pub(crate) fn detect_destructive_sql(engine: &EngineKind, query: &str) -> Option<&'static str> {
     match engine {
         EngineKind::S3 => return None,
+        engine if engine.is_service() => return None,
         EngineKind::MongoDb => {
             let low = query.to_ascii_lowercase();
             if low.contains(".drop(") || low.contains("\"drop\"") {

@@ -31,13 +31,17 @@ pub struct DockState {
 }
 
 impl DockState {
+    pub fn panel(&self) -> &PanelState {
+        &self.panel
+    }
+
     pub fn new(dock: Entity<Dock>, cx: &App) -> Self {
         let dock = dock.read(cx);
 
         Self {
             placement: dock.placement,
             size: dock.size,
-            open: dock.open,
+            open: dock.is_visible(cx),
             panel: dock.panel.view().dump(cx),
         }
     }
@@ -49,14 +53,22 @@ impl DockState {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Dock> {
-        let item = self.panel.to_item(dock_area.clone(), window, cx);
+        // Earlier workspaces serialized an empty container as a leaf named
+        // "TabPanel". Preserve its last width without creating a missing panel.
+        let empty = self.panel.children.is_empty()
+            && matches!(self.panel.panel_name.as_str(), "TabPanel" | "StackPanel");
+        let item = if empty {
+            DockItem::tabs(Vec::new(), &dock_area, window, cx)
+        } else {
+            self.panel.to_item(dock_area.clone(), window, cx)
+        };
         cx.new(|cx| {
             Dock::from_state(
                 dock_area.clone(),
                 self.placement,
                 self.size,
                 item,
-                self.open,
+                self.open && !empty,
                 window,
                 cx,
             )

@@ -41,19 +41,28 @@ class PackagedDesktop(unittest.TestCase):
         optional = DRIVERS | {"mariadb", "valkey"}
         sqlite = dict(id="sqlite", included=True, package=False)
         records = [sqlite] + [dict(id=f, included=False, package=True) for f in optional]
-        verify_drivers(records, "0.6.4")
+        verify_drivers(records, "0.6.5")
         for engine in records:
             for field in ("included", "package"):
                 broken = [dict(d) for d in records]
                 broken[records.index(engine)][field] = not engine[field]
                 with self.subTest(engine=engine["id"], field=field), self.assertRaises(ValueError):
-                    verify_drivers(broken, "0.6.4")
+                    verify_drivers(broken, "0.6.5")
+
+    def test_rollback_registrations(self):
+        old = {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis",
+               "valkey", "mysql", "mariadb", "sqlserver", "s3", "sqlite"}
+        for version, builtin in (("0.6.3", {"mysql", "mariadb"}), ("0.6.4", {"sqlite"})):
+            records = [dict(id=d, included=d in builtin, package=d not in builtin) for d in old]
+            verify_drivers(records, version)
+            with self.assertRaisesRegex(ValueError, "registrations"):
+                verify_drivers(records, "0.6.5")
 
     def test_duplicated_engine_does_not_mask_a_missing_alias(self):
         records = [dict(id="sqlite", included=True, package=False)]
         records.extend(dict(id=f, included=False, package=True) for f in DRIVERS)
         with self.assertRaisesRegex(ValueError, "registrations"):
-            verify_drivers(records + [records[1], records[1]], "0.6.4")
+            verify_drivers(records + [records[1], records[1]], "0.6.5")
 
 
 class SessionBudget(unittest.TestCase):

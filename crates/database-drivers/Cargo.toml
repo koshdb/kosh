@@ -20,6 +20,9 @@ pure-rust = [
     "driver-clickhouse",
     "driver-mssql",
     "driver-s3",
+    "driver-rabbitmq",
+    "driver-jenkins",
+    "driver-kubernetes",
 ]
 driver-sqlite = ["dep:rusqlite"]
 driver-libsql = ["dep:libsql-hrana", "dep:driver-http", "tokio-util/codec", "tokio-util/io"]
@@ -29,6 +32,9 @@ driver-mysql = ["dep:mysql_async"]
 driver-mongodb = ["dep:mongodb"]
 driver-redis = ["dep:redis"]
 driver-clickhouse = ["dep:clickhouse"]
+driver-rabbitmq = ["dep:driver-http"]
+driver-jenkins = ["dep:driver-http"]
+driver-kubernetes = ["dep:driver-http"]
 driver-s3 = ["dep:driver-http", "dep:rusty-s3"]
 driver-mssql = ["dep:tiberius"]
 

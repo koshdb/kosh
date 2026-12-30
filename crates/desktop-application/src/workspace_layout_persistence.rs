@@ -167,19 +167,23 @@ pub fn resolve_initial_window_bounds(
 pub fn dock_state_contains_required_panels(state: &DockAreaState, required: &[&str]) -> bool {
     let mut names = Vec::new();
     collect_panel_names(&state.center, &mut names);
+    if names.is_empty() {
+        return false;
+    }
     for dock in [&state.left_dock, &state.right_dock, &state.bottom_dock]
         .into_iter()
         .flatten()
     {
-        // DockState fields are private; if center contains the primary panels it is valid.
-        let _ = dock;
+        collect_panel_names(dock.panel(), &mut names);
     }
     required.iter().all(|req| names.iter().any(|n| n == req))
 }
 
 fn collect_panel_names(panel: &PanelState, out: &mut Vec<String>) {
-    if matches!(panel.info, PanelInfo::Panel(_)) && !panel.panel_name.is_empty() {
-        out.push(panel.panel_name.clone());
+    if matches!(panel.info, PanelInfo::Panel(_))
+        && !matches!(panel.panel_name.as_str(), "" | "TabPanel" | "StackPanel")
+    {
+        out.push(panel.panel_name.replacen("DBSutra", "Kosh", 1));
     }
     for child in &panel.children {
         collect_panel_names(child, out);
@@ -189,6 +193,23 @@ fn collect_panel_names(panel: &PanelState, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_validation_accepts_moved_editors_but_rejects_empty_workspaces() {
+        let mut state: DockAreaState = serde_json::from_value(serde_json::json!({
+            "center": {"panel_name": "KoshDataGridPanel", "children": [], "info": {"panel": null}},
+            "bottom_dock": {
+                "placement": "bottom", "open": false, "size": 246.0,
+                "panel": {"panel_name": "DBSutraQueryEditorPanel", "children": [], "info": {"panel": null}}
+            }
+        })).unwrap();
+        assert!(dock_state_contains_required_panels(&state, &["KoshQueryEditorPanel"]));
+        state.bottom_dock = None;
+        assert!(!dock_state_contains_required_panels(&state, &["KoshQueryEditorPanel"]));
+        assert!(dock_state_contains_required_panels(&state, &[]));
+        state.center.panel_name = "TabPanel".into();
+        assert!(!dock_state_contains_required_panels(&state, &[]));
+    }
 
     #[test]
     fn workspace_layout_roundtrip_preserves_window_and_dock() {

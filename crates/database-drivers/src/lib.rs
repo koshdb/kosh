@@ -24,6 +24,8 @@ pub mod sqlite_driver;
 pub mod sql_server_driver;
 #[cfg(feature = "driver-s3")]
 pub mod s3_driver;
+#[cfg(any(feature = "driver-rabbitmq", feature = "driver-jenkins", feature = "driver-kubernetes"))]
+mod service_driver;
 
 pub use session_manager::{
     ConnectionManager, DatabaseSession, ObjectKind, ensure_tls_crypto_provider,
