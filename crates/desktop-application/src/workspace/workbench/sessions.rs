@@ -212,7 +212,7 @@ impl KoshWorkspace {
                 continue;
             };
             let manager = self.manager.clone();
-            cx.spawn_in(window, async move |this, cx| {
+            self.spawn_workspace_task(window, cx, async move |this, cx| {
                 let probe = session.clone();
                 let state =
                     run_on_tokio(manager.runtime(), async move { Ok(probe.activity().await) })

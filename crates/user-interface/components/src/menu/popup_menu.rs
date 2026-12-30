@@ -320,7 +320,20 @@ impl PopupMenu {
         cx: &mut App,
         f: impl FnOnce(Self, &mut Window, &mut Context<PopupMenu>) -> Self,
     ) -> Entity<Self> {
-        cx.new(|cx| f(Self::new(cx), window, cx))
+        cx.new(|cx| {
+            let menu = f(Self::new(cx), window, cx);
+            // Panel extensions may supply ready-made submenu items. Link them
+            // too, so Left returns focus and a selection closes the whole menu.
+            for item in &menu.menu_items {
+                if let PopupMenuItem::Submenu { menu: child, .. } = item
+                    && child.read(cx).parent_menu.is_none()
+                {
+                    let parent = cx.weak_entity();
+                    child.update(cx, |child, _| child.parent_menu = Some(parent));
+                }
+            }
+            menu
+        })
     }
 
     /// Set the focus handle of Entity to handle actions.

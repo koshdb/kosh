@@ -363,10 +363,7 @@ impl KoshWorkspace {
             .files
             .as_ref()
             .is_some_and(|b| matches!(b.preview, Some(Preview::Player(_))))
-            && !self
-                .dock_area
-                .read(cx)
-                .is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx)
+            && !self.visible_section(WorkspaceSection::Files, cx)
         {
             if let Some(b) = &mut self.files {
                 b.clear_preview(cx);
@@ -505,7 +502,7 @@ impl KoshWorkspace {
             json!({"prefix":folder,"cursor":cursors.last()})
         );
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let result = run_on_tokio(manager.runtime(), async move {
                 let page = session.execute(&query, PAGE_SIZE).await.map_err(|error| {
                     if error.to_string().contains("Use LIST [prefix] or GET") {
@@ -571,23 +568,20 @@ impl KoshWorkspace {
         let req = Arc::downgrade(&b.request);
         let manager = self.manager.clone();
         self.file_focus.focus(window);
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let result = run_on_tokio(manager.runtime(), open(session, entry, req.clone())).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some(b) = this
-                    .files
-                    .as_mut()
-                    .filter(|b| req.ptr_eq(&Arc::downgrade(&b.request)))
-                else {
+                let floating = this.panel_windows.iter().find(|p| p.section == WorkspaceSection::Files).map(|p| p.handle);
+                let focused = if let Some(handle) = floating {
+                    handle.update(cx, |_, popup, _| this.file_focus.is_focused(popup)).unwrap_or(false)
+                } else {
+                    this.file_focus.is_focused(window) && this.visible_section(WorkspaceSection::Files, cx)
+                };
+                let Some(b) = this.files.as_mut().filter(|b| req.ptr_eq(&Arc::downgrade(&b.request))) else {
                     return;
                 };
                 b.busy = false;
-                if !this.file_focus.is_focused(window)
-                    || !this
-                        .dock_area
-                        .read(cx)
-                        .is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx)
-                {
+                if !focused {
                     this.refresh_files(cx);
                     return;
                 }
@@ -599,7 +593,12 @@ impl KoshWorkspace {
                                 .searchable(true)
                                 .default_value(text)
                         });
-                        doc.focus_handle(cx).focus(window);
+                        let focus = doc.focus_handle(cx);
+                        if let Some(handle) = floating {
+                            let _ = handle.update(cx, |_, popup, _| focus.focus(popup));
+                        } else {
+                            focus.focus(window);
+                        }
                         b.preview = Some(Preview::Text(doc, truncated));
                     }
                     Ok(Opened::Image(raster)) => b.preview = Some(Preview::Image(raster)),

@@ -120,7 +120,7 @@ impl KoshWorkspace {
         };
         let handle = self.console_tab_scroll.clone();
 
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             // Allow one paint pass so newly created tabs or expanded Explorer rows register bounds.
             if handle.bounds_for_item(target_child_ix).is_none() {
                 cx.background_executor()
@@ -278,13 +278,13 @@ impl KoshWorkspace {
         }
         let ex_name = WorkspaceSection::Explorer.panel_id_name();
         if self.prefs.link_active_panels_only
-            && !self.dock_area.read(cx).is_panel_active_and_open(ex_name, cx)
+            && !self.visible_section(WorkspaceSection::Explorer, cx)
         {
             cx.notify();
             return;
         }
         let ex_panel = self.dock_panels.get(ex_name).cloned();
-        if !self.prefs.link_active_panels_only {
+        if !self.prefs.link_active_panels_only && !self.floating(WorkspaceSection::Explorer) {
             self.dock_area.update(cx, |area, cx| {
                 if !area.reveal_panel_preserving_focus(ex_name, window, cx)
                     && let Some(p) = ex_panel
@@ -320,7 +320,7 @@ impl KoshWorkspace {
         }
         self.explorer_anim_gen = self.explorer_anim_gen.wrapping_add(1);
         let gen_val = self.explorer_anim_gen;
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(28))
                 .await;

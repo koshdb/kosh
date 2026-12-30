@@ -42,6 +42,10 @@ jobs:
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev cmake clang pkg-config xvfb xauth xdotool imagemagick mesa-vulkan-drivers weston
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Check native panel windows with live SQLite sessions
+        run: |
+          cargo build --locked -p desktop-application --features session-check --example session-check
+          KOSH_RENDERER=software xvfb-run -a -s "-screen 0 1440x900x24 -nolisten tcp" python3 scripts/test_desktop_session.py target/debug/examples/session-check --panels
       - name: Verify first launch and keyboard navigation
         env:
           KOSH_UI_CAPTURE_DIR: ${{ runner.temp }}/workbench
@@ -67,6 +71,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Check native panel windows with live SQLite sessions
+        run: |
+          cargo build --locked -p desktop-application --features session-check --example session-check
+          python3 scripts/test_desktop_session.py target/debug/examples/session-check --panels
 
   check-windows:
     name: Test (Windows x64)
@@ -77,3 +85,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: Check native panel windows with live SQLite sessions
+        run: |
+          cargo build --locked -p desktop-application --features session-check --example session-check
+          python scripts/test_desktop_session.py target/debug/examples/session-check.exe --panels

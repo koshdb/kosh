@@ -113,7 +113,7 @@ impl KoshWorkspace {
         };
         let refresh = cached.is_none();
         let catalog = manager.load_catalog_with_locks(profile.clone(), cached, locks);
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let register = manager.clone();
             let installed = missing.then(|| (engine.clone(), root.clone()));
             let outcome = run_on_tokio(manager.runtime(), async move {
@@ -264,7 +264,7 @@ impl KoshWorkspace {
 
         let mgr = self.manager.clone();
         let target_db = trimmed.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let sess = session.clone();
             let db_for_task = target_db.clone();
             let res = run_on_tokio(mgr.runtime(), async move {
@@ -394,7 +394,7 @@ impl KoshWorkspace {
         self.expanded_nodes.remove(&format!("conn:{id}"));
         let notice = if reconnect { format!("Reconnecting {name}…") } else { format!("Disconnecting {name}…") };
         self.status_notice = notice.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let result = task.await.map_err(anyhow::Error::from).and_then(|r| r);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.closing_ids.remove(&id);

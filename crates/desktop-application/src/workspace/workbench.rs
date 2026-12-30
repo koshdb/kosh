@@ -406,7 +406,7 @@ impl KoshWorkspace {
                     let verify = !repair && pkg.path(&root).exists();
                     let action = if verify { "Verifying" } else { "Downloading" };
                     self.status_notice = format!("{action} {name}…");
-                    cx.spawn_in(window, async move |this, cx| {
+                    self.spawn_workspace_task(window, cx, async move |this, cx| {
                         let selected = engine.clone();
                         let result = run_on_tokio(manager.runtime(), async move {
                             let _client = client;

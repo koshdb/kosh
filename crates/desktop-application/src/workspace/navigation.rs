@@ -56,14 +56,14 @@ impl KoshWorkspace {
     // view IDs instead of asking each active dock panel for its title.
     fn editor_panel_visible(&self, cx: &App) -> bool {
         !self.catalog_visible()
-            && self
+            && (self.floating(WorkspaceSection::QueryEditor) || self
                 .dock_panels
                 .get(WorkspaceSection::QueryEditor.panel_id_name())
                 .is_some_and(|editor| {
                     self.dock_area
                         .read(cx)
                         .is_panel_selected(editor.panel_id(cx), cx)
-                })
+                }))
     }
 
     pub(super) fn worksheet_panel(
@@ -261,12 +261,6 @@ impl KoshWorkspace {
         self.sidebar = side;
         self.invalidate_sidebar(cx);
         self.reveal_section(WorkspaceSection::Explorer, window, cx);
-        match side {
-            Sidebar::Activity(_) => self.activity_focus.focus(window),
-            Sidebar::Explorer => self.explorer_filter.focus_handle(cx).focus(window),
-            Sidebar::Projects => self.project_input.focus_handle(cx).focus(window),
-            Sidebar::Marketplace => self.market_input.focus_handle(cx).focus(window),
-        }
         cx.notify();
     }
 
@@ -405,6 +399,14 @@ impl KoshWorkspace {
         &mut self, edge: DockPlacement, section: WorkspaceSection,
         window: &mut Window, cx: &mut Context<Self>,
     ) {
+        if window.window_handle() != self.main_window.window_handle() {
+            self.on_main(cx, move |ws, main, cx| ws.toggle_tool_window(edge, section, main, cx));
+            return;
+        }
+        if self.floating(section) && self.dock_area.read(cx).panel_count_at(edge, cx) == 0 {
+            self.focus_section_window(section, window, cx);
+            return;
+        }
         let dock = self.dock_area.read(cx);
         let name = section.panel_id_name();
         if dock.panel_count_at(edge, cx) > 0 {
@@ -435,7 +437,10 @@ impl KoshWorkspace {
         &self,
         title: &str,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> gpui::AnyElement {
+        if self.floating(WorkspaceSection::Explorer) {
+            return div().into_any_element();
+        }
         h_flex()
             .w_full()
             .flex_none()
@@ -459,6 +464,7 @@ impl KoshWorkspace {
                     .tooltip(format!("Hide sidebar · {}", self.keymap.display_for("toggle_left_dock")))
                     .on_click(cx.listener(|this, _, w, cx| this.hide_sidebar(w, cx))),
             )
+            .into_any_element()
     }
 
     pub(super) fn project_names(&self) -> Vec<String> {

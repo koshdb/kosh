@@ -270,6 +270,12 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+8",
     },
     ShortcutDescriptor {
+        id: "toggle_panel_window",
+        label: "Pop Out or Dock Panel",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+Alt+o",
+    },
+    ShortcutDescriptor {
         id: "focus_next_panel",
         label: "Focus Next Dock Panel",
         category: ShortcutCategory::Navigation,

@@ -153,10 +153,7 @@ impl KoshWorkspace {
             && !self.has_modal_open()
             && (self.focus_handle.is_focused(window)
                 || self.market_input.focus_handle(cx).is_focused(window))
-            && self
-                .dock_area
-                .read(cx)
-                .is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
+            && self.visible_section(WorkspaceSection::QueryEditor, cx)
     }
 
     pub(in crate::workspace) fn resume_catalog(

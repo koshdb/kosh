@@ -64,6 +64,7 @@ mod explorer_panel;
 mod inspector_panel;
 mod memory;
 mod navigation;
+pub(crate) mod panel_windows;
 mod object_browser;
 mod media;
 use navigation::Sidebar;
@@ -141,6 +142,8 @@ pub struct KoshWorkspace {
     // Native Docking Area & Dock Panels (react-dockable + DataGrip)
     pub(crate) dock_area: Entity<DockArea>,
     pub(crate) dock_panels: HashMap<&'static str, Arc<dyn PanelView>>,
+    main_window: gpui::AsyncWindowContext,
+    panel_windows: Vec<panel_windows::PanelWindow>,
     pub(crate) minimized_dock_panels: Vec<(String, DockPlacement)>,
     pub(crate) last_window_bounds: Option<PersistedWindowBounds>,
     pub(crate) layout_save_gen: u64,
@@ -835,6 +838,30 @@ impl KoshWorkspace {
             .unwrap_or_default();
 
         let last_window_bounds = Some(PersistedWindowBounds::from(window.window_bounds()));
+        let main = window.window_handle();
+        // Some platforms close a window without calling should_close. Check
+        // the surviving handles after dispatch, including native title-bar X.
+        let ws_windows = ws_weak.clone();
+        subs.push(cx.on_window_closed(move |cx| {
+            let ws = ws_windows.clone();
+            cx.defer(move |cx| {
+                let windows = cx.windows();
+                if !windows.contains(&main) {
+                    let _ = ws.update(cx, |ws, cx| ws.close_panel_windows(cx));
+                    return;
+                }
+                let _ = main.update(cx, |_, window, cx| {
+                    let _ = ws.update(cx, |ws, cx| {
+                        let missing: Vec<_> = ws.panel_windows.iter()
+                            .filter(|p| !windows.contains(&p.handle)).map(|p| p.section).collect();
+                        for section in missing {
+                            ws.dock_section(section, None, window, cx);
+                        }
+                    });
+                });
+            });
+        }));
+        subs.push(cx.on_release(|ws, cx| ws.close_panel_windows(cx)));
         let ws_close = ws_weak.clone();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = ws_close.update(cx, |this, cx| {
@@ -925,6 +952,8 @@ impl KoshWorkspace {
             tab_anim_gen: 0,
             dock_area,
             dock_panels,
+            main_window: window.to_async(cx),
+            panel_windows: Vec::new(),
             minimized_dock_panels,
             last_window_bounds,
             layout_save_gen: 0,
@@ -1280,6 +1309,8 @@ impl KoshWorkspace {
         let minimized_panels = self
             .minimized_dock_panels
             .iter()
+            .cloned()
+            .chain(self.panel_windows.iter().map(|p| (p.section.panel_id_name().to_owned(), p.home)))
             .filter(|(name, _)| dock_read.find_panel_placement(name, cx).is_none())
             .map(|(name, pl)| {
                 let pl_str = match pl {
@@ -1336,7 +1367,7 @@ impl KoshWorkspace {
     pub(crate) fn schedule_console_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.console_save_gen = self.console_save_gen.wrapping_add(1);
         let gen_token = self.console_save_gen;
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(240))
                 .await;
@@ -1352,7 +1383,7 @@ impl KoshWorkspace {
     pub(crate) fn schedule_layout_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.layout_save_gen = self.layout_save_gen.wrapping_add(1);
         let gen_token = self.layout_save_gen;
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(180))
                 .await;
@@ -1366,6 +1397,12 @@ impl KoshWorkspace {
     }
 
     pub fn switch_layout_preset(&mut self, preset: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if window.window_handle() != self.main_window.window_handle() {
+            let preset = preset.to_owned();
+            self.on_main(cx, move |ws, main, cx| ws.switch_layout_preset(&preset, main, cx));
+            return;
+        }
+        self.close_panel_windows(cx);
         self.prefs.layout_preset = preset.to_string();
         Self::apply_layout_to_dock_area(&self.dock_area, &self.dock_panels, preset, window, cx);
         self.minimized_dock_panels.retain(|(name, _)| {
@@ -1536,6 +1573,19 @@ impl KoshWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.floating(section) {
+            if focus {
+                self.focus_section_window(section, window, cx);
+            }
+            return;
+        }
+        if window.window_handle() != self.main_window.window_handle() {
+            self.on_main(cx, move |ws, main, cx| {
+                ws.show_section(section, focus, main, cx);
+                if focus { main.activate_window(); }
+            });
+            return;
+        }
         let old_focus = window.focused(cx);
         let name = section.panel_id_name();
         let panel = self.dock_panels.get(name).cloned();
@@ -1969,348 +2019,7 @@ impl Render for KoshWorkspace {
             px(0.0)
         };
 
-        v_flex()
-            .id("kosh-workspace-root")
-            .key_context(if self.pending_close.is_some() { "CloseDocuments" } else { "KoshWorkspace" })
-            .track_focus(&self.focus_handle)
-            .size_full()
-            .text_color(theme.text_primary)
-            .on_action(cx.listener(|this, _: &NewQueryTab, win, cx| this.new_console_tab(win, cx)))
-            .on_action(cx.listener(|this, _: &SaveQuery, win, cx| this.save_active_query(false, win, cx)))
-            .on_action(cx.listener(|this, _: &SaveQueryAs, win, cx| this.save_active_query(true, win, cx)))
-            .on_action(cx.listener(|this, _: &NewConnectionModal, win, cx| {
-                this.open_connection_modal_focused(win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenTableDesigner, win, cx| {
-                this.open_table_designer_modal_focused(win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ReloadExtensions, _, cx| {
-                if let Err(error) = this.extensions.reload_all() {
-                    this.status_notice = format!("Could not reload extensions. {error:#}");
-                    cx.notify();
-                    return;
-                }
-                this.refresh_extension_views(cx);
-                this.sync_completion_context();
-                this.apply_preferences(cx);
-                this.status_notice = this.extensions.load_issue().unwrap_or_else(|| "Reloaded extensions.".into());
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &CloseActiveQueryTab, win, cx| {
-                if this.close_catalog_tab(win, cx) { return; }
-                this.request_close_documents(this.active_tab_idx, false, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FormatActiveSql, win, cx| this.format_active_sql(win, cx)))
-            .on_action(cx.listener(|this, _: &BatchEditSelection, win, cx| {
-                this.reveal_section(WorkspaceSection::DataGrid, win, cx);
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.begin_edit_selection(win, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SetSelectionNull, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.set_selected_cells_null(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CopySelectionTsv, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.copy_selection_tsv(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CopySelectionCsv, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.copy_selection_csv(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CopySelectionJson, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.copy_selection_json(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CopySelectionMarkdown, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.copy_selection_markdown(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PasteSelectionTsv, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.paste_tsv_into_selection(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &StageAddRow, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.stage_add_row(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &StageDeleteRows, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.stage_delete_selected_rows(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &UndoStagedGridChange, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.undo_staged(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &OpenSearchEverywhere, win, cx| {
-                this.open_search_with_mode(SearchMode::Everything, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenQuickOpen, win, cx| {
-                this.open_search_with_mode(SearchMode::QuickOpen, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenPanelTabSwitcher, win, cx| {
-                this.open_search_with_mode(SearchMode::PanelTabs, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTabInFocusedPanel, win, cx| {
-                if this.cycle_catalog_tab(false, win, cx) { return; }
-                let handled = this
-                    .dock_area
-                    .update(cx, |d, cx| d.switch_tab_in_focused_panel(false, win, cx))
-                    .map(|n| n > 1)
-                    .unwrap_or(false);
-                if !handled && this.tabs.len() > 1 {
-                    let next_ix = (this.active_tab_idx + 1) % this.tabs.len();
-                    this.activate_console_tab(next_ix, true, win, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PrevTabInFocusedPanel, win, cx| {
-                if this.cycle_catalog_tab(true, win, cx) { return; }
-                let handled = this
-                    .dock_area
-                    .update(cx, |d, cx| d.switch_tab_in_focused_panel(true, win, cx))
-                    .map(|n| n > 1)
-                    .unwrap_or(false);
-                if !handled && this.tabs.len() > 1 {
-                    let next_ix = if this.active_tab_idx == 0 {
-                        this.tabs.len() - 1
-                    } else {
-                        this.active_tab_idx - 1
-                    };
-                    this.activate_console_tab(next_ix, true, win, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FocusNextDockPanel, win, cx| {
-                this.dock_area.update(cx, |d, cx| d.focus_next_panel(false, win, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FocusPrevDockPanel, win, cx| {
-                this.dock_area.update(cx, |d, cx| d.focus_next_panel(true, win, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FocusDockPanelLeft, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, win, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FocusDockPanelRight, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, win, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FocusDockPanelUp, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, win, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FocusDockPanelDown, win, cx| {
-                this.dock_area
-                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, win, cx));
-            }))
-            .on_action(cx.listener(|this, _: &RevealExplorer, win, cx| {
-                this.show_sidebar(Sidebar::Explorer, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealEditor, win, cx| {
-                this.reveal_section(WorkspaceSection::QueryEditor, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealDataGrid, win, cx| {
-                this.reveal_section(WorkspaceSection::DataGrid, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealInspector, win, cx| {
-                this.reveal_section(WorkspaceSection::Inspector, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealDdl, win, cx| {
-                this.reveal_section(WorkspaceSection::Ddl, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealCustomize, win, cx| {
-                this.reveal_section(WorkspaceSection::Customize, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealTools, win, cx| {
-                this.reveal_section(WorkspaceSection::Tools, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealPlan, win, cx| {
-                this.reveal_section(WorkspaceSection::Plan, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealSqlDiff, win, cx| {
-                this.reveal_section(WorkspaceSection::SqlDiff, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealHistory, win, cx| {
-                this.reveal_section(WorkspaceSection::History, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LayoutDataGripStudio, win, cx| {
-                this.switch_layout_preset("datagrip-studio", win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LayoutVsCodeMinimal, win, cx| {
-                this.switch_layout_preset("vscode-minimal", win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LayoutSideBySide, win, cx| {
-                this.switch_layout_preset("side-by-side", win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &LayoutDbaSplit, win, cx| {
-                this.switch_layout_preset("dba-split", win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RunActiveQuery, win, cx| this.run_active_query(win, cx)))
-            .on_action(cx.listener(|this, _: &ExplainActiveQuery, win, cx| {
-                this.explain_active_query(win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CommitStagedChanges, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.request_commit(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &DiscardStagedChanges, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.discard_staged(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &RefreshActiveCatalog, win, cx| {
-                if let Some(cid) = this.active_connection_id {
-                    this.connect_profile(cid, false, win, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ui_components::input::Undo, window, cx| {
-                if !this.any_text_input_focused(window, cx)
-                    && let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.undo_staged(cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &OpenKeyboardShortcuts, win, cx| {
-                if !this.has_modal_open() {
-                    this.capture_previous_focus(win, cx);
-                }
-                this.show_shortcuts_modal = true;
-                this.focus_handle.focus(win);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ExpandViewerScopes, _, cx| {
-                this.inspector_collapsed_scopes.clear();
-                this.ddl_collapsed_scopes.clear();
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.expand_all_scopes(cx));
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &CollapseViewerScopes, _, cx| {
-                if let Some(tab) = this.tabs.get(this.active_tab_idx)
-                    && let Some(grid) = &tab.grid
-                {
-                    grid.update(cx, |g, cx| g.collapse_all_scopes(cx));
-                }
-                let insp_val = this.inspector_input.read(cx).value().to_string();
-                let (_, insp_scopes) = build_syntax_folded_lines(&insp_val, Some("json"), &HashSet::new());
-                this.inspector_collapsed_scopes = insp_scopes.into_iter().collect();
-                let ddl_val = this.ddl_editor.read(cx).value().to_string();
-                let ddl_hint = {
-                    let trimmed = ddl_val.trim_start();
-                    if trimmed.starts_with("// MongoDB") || trimmed.starts_with('{') {
-                        Some("json")
-                    } else if trimmed.starts_with('#') {
-                        Some("yaml")
-                    } else {
-                        Some("sql")
-                    }
-                };
-                let (_, ddl_scopes) = build_syntax_folded_lines(&ddl_val, ddl_hint, &HashSet::new());
-                this.ddl_collapsed_scopes = ddl_scopes.into_iter().collect();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &CheckForUpdates, win, cx| {
-                this.show_updates_modal = true;
-                this.trigger_update_check(false, win, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ViewReleaseNotes, win, cx| {
-                this.open_release_notes_modal(win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenDiagnostics, win, cx| {
-                this.sample_memory();
-                this.tools_subtab = ToolsSubTab::Diagnostics;
-                this.reveal_section(WorkspaceSection::Tools, win, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, win, cx| {
-                this.adjust_ui_zoom(0.05, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ZoomOut, win, cx| {
-                this.adjust_ui_zoom(-0.05, win, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ResetZoom, win, cx| {
-                this.prefs.ui_scale = 1.0;
-                this.ui_scale_slider.update(cx, |s, cx| s.set_value(1.0, win, cx));
-                this.apply_preferences(cx);
-                this.status_notice = "UI zoom reset to 100%.".to_string();
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    let mut changed = false;
-                    if this.context_menu.is_some() {
-                        this.context_menu = None;
-                        changed = true;
-                    }
-                    if this.color_picker.is_some() {
-                        this.color_picker = None;
-                        changed = true;
-                    }
-                    if this.show_console_info_popover {
-                        this.show_console_info_popover = false;
-                        changed = true;
-                    }
-                    if changed {
-                        cx.notify();
-                    }
-                }),
-            )
-            .font_family(cx.theme().font_family.clone())
-            .text_size(cx.theme().font_size)
-            // Bound actions run before raw key handlers. Keep the root tab
-            // order out of overlays that implement their own focus traversal.
-            .when(self.pending_close.is_some() || self.sheet.is_some() || self.connection_modal.is_some(), |root| {
-                root.on_action(cx.listener(|this, _: &ui_components::Tab, w, cx| {
-                    this.tab_in_overlay(false, w, cx);
-                })).on_action(cx.listener(|this, _: &ui_components::TabPrev, w, cx| {
-                    this.tab_in_overlay(true, w, cx);
-                }))
-            })
-            // The dialog's visible choice owns Enter and Space, even if a
-            // pointer press focused a button without completing the click.
-            .when(self.pending_close.is_some(), |root| {
-                root.capture_key_down(cx.listener(Self::handle_workspace_key_down))
-            })
-            .on_key_down(cx.listener(Self::handle_workspace_key_down))
+        let root = self.workspace_frame(cx)
             // 1. Clean Window TitleBar (native menus live in macOS top screen menu bar; non-macOS gets AppMenuBar)
             .child(
                 TitleBar::new()
@@ -2749,7 +2458,365 @@ impl Render for KoshWorkspace {
                                     .child(self.memory.label()),
                             ),
                     ),
+            );
+        self.workspace_overlays(root, window, cx)
+    }
+}
+
+impl KoshWorkspace {
+    fn workspace_frame(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        v_flex()
+            .id("kosh-workspace-root")
+            .key_context(if self.pending_close.is_some() { "CloseDocuments" } else { "KoshWorkspace" })
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .text_color(self.theme.text_primary)
+            .on_action(cx.listener(|this, _: &TogglePanelWindow, win, cx| this.toggle_panel_window(win, cx)))
+            .on_action(cx.listener(|this, _: &NewQueryTab, win, cx| this.new_console_tab(win, cx)))
+            .on_action(cx.listener(|this, _: &SaveQuery, win, cx| this.save_active_query(false, win, cx)))
+            .on_action(cx.listener(|this, _: &SaveQueryAs, win, cx| this.save_active_query(true, win, cx)))
+            .on_action(cx.listener(|this, _: &NewConnectionModal, win, cx| {
+                this.open_connection_modal_focused(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTableDesigner, win, cx| {
+                this.open_table_designer_modal_focused(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReloadExtensions, _, cx| {
+                if let Err(error) = this.extensions.reload_all() {
+                    this.status_notice = format!("Could not reload extensions. {error:#}");
+                    cx.notify();
+                    return;
+                }
+                this.refresh_extension_views(cx);
+                this.sync_completion_context();
+                this.apply_preferences(cx);
+                this.status_notice = this.extensions.load_issue().unwrap_or_else(|| "Reloaded extensions.".into());
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseActiveQueryTab, win, cx| {
+                this.close_active_view(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FormatActiveSql, win, cx| this.format_active_sql(win, cx)))
+            .on_action(cx.listener(|this, _: &BatchEditSelection, win, cx| {
+                this.reveal_section(WorkspaceSection::DataGrid, win, cx);
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.begin_edit_selection(win, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SetSelectionNull, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.set_selected_cells_null(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionTsv, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_tsv(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionCsv, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_csv(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionJson, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_json(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopySelectionMarkdown, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.copy_selection_markdown(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PasteSelectionTsv, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.paste_tsv_into_selection(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StageAddRow, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.stage_add_row(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StageDeleteRows, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.stage_delete_selected_rows(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &UndoStagedGridChange, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.undo_staged(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearchEverywhere, win, cx| {
+                this.open_search_with_mode(SearchMode::Everything, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenQuickOpen, win, cx| {
+                this.open_search_with_mode(SearchMode::QuickOpen, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPanelTabSwitcher, win, cx| {
+                this.open_search_with_mode(SearchMode::PanelTabs, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTabInFocusedPanel, win, cx| {
+                if this.cycle_catalog_tab(false, win, cx) { return; }
+                let handled = this.main_window.window_handle() == win.window_handle() && this
+                    .dock_area
+                    .update(cx, |d, cx| d.switch_tab_in_focused_panel(false, win, cx))
+                    .map(|n| n > 1)
+                    .unwrap_or(false);
+                if !handled && this.tabs.len() > 1 {
+                    let next_ix = (this.active_tab_idx + 1) % this.tabs.len();
+                    this.activate_console_tab(next_ix, true, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevTabInFocusedPanel, win, cx| {
+                if this.cycle_catalog_tab(true, win, cx) { return; }
+                let handled = this.main_window.window_handle() == win.window_handle() && this
+                    .dock_area
+                    .update(cx, |d, cx| d.switch_tab_in_focused_panel(true, win, cx))
+                    .map(|n| n > 1)
+                    .unwrap_or(false);
+                if !handled && this.tabs.len() > 1 {
+                    let next_ix = if this.active_tab_idx == 0 {
+                        this.tabs.len() - 1
+                    } else {
+                        this.active_tab_idx - 1
+                    };
+                    this.activate_console_tab(next_ix, true, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextDockPanel, win, cx| {
+                this.dock_area.update(cx, |d, cx| d.focus_next_panel(false, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevDockPanel, win, cx| {
+                this.dock_area.update(cx, |d, cx| d.focus_next_panel(true, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelLeft, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Left, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelRight, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Right, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelUp, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Top, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusDockPanelDown, win, cx| {
+                this.dock_area
+                    .update(cx, |d, cx| d.focus_panel_in_direction(Placement::Bottom, win, cx));
+            }))
+            .on_action(cx.listener(|this, _: &RevealExplorer, win, cx| {
+                this.show_sidebar(Sidebar::Explorer, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealEditor, win, cx| {
+                this.reveal_section(WorkspaceSection::QueryEditor, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealDataGrid, win, cx| {
+                this.reveal_section(WorkspaceSection::DataGrid, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealInspector, win, cx| {
+                this.reveal_section(WorkspaceSection::Inspector, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealDdl, win, cx| {
+                this.reveal_section(WorkspaceSection::Ddl, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealCustomize, win, cx| {
+                this.reveal_section(WorkspaceSection::Customize, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealTools, win, cx| {
+                this.reveal_section(WorkspaceSection::Tools, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealPlan, win, cx| {
+                this.reveal_section(WorkspaceSection::Plan, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealSqlDiff, win, cx| {
+                this.reveal_section(WorkspaceSection::SqlDiff, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RevealHistory, win, cx| {
+                this.reveal_section(WorkspaceSection::History, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutDataGripStudio, win, cx| {
+                this.switch_layout_preset("datagrip-studio", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutVsCodeMinimal, win, cx| {
+                this.switch_layout_preset("vscode-minimal", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutSideBySide, win, cx| {
+                this.switch_layout_preset("side-by-side", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LayoutDbaSplit, win, cx| {
+                this.switch_layout_preset("dba-split", win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RunActiveQuery, win, cx| this.run_active_query(win, cx)))
+            .on_action(cx.listener(|this, _: &ExplainActiveQuery, win, cx| {
+                this.explain_active_query(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CommitStagedChanges, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.request_commit(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DiscardStagedChanges, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.discard_staged(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RefreshActiveCatalog, win, cx| {
+                if let Some(cid) = this.active_connection_id {
+                    this.connect_profile(cid, false, win, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ui_components::input::Undo, window, cx| {
+                if !this.any_text_input_focused(window, cx)
+                    && let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.undo_staged(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenKeyboardShortcuts, win, cx| {
+                if !this.has_modal_open() {
+                    this.capture_previous_focus(win, cx);
+                }
+                this.show_shortcuts_modal = true;
+                this.focus_handle.focus(win);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ExpandViewerScopes, _, cx| {
+                this.inspector_collapsed_scopes.clear();
+                this.ddl_collapsed_scopes.clear();
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.expand_all_scopes(cx));
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CollapseViewerScopes, _, cx| {
+                if let Some(tab) = this.tabs.get(this.active_tab_idx)
+                    && let Some(grid) = &tab.grid
+                {
+                    grid.update(cx, |g, cx| g.collapse_all_scopes(cx));
+                }
+                let insp_val = this.inspector_input.read(cx).value().to_string();
+                let (_, insp_scopes) = build_syntax_folded_lines(&insp_val, Some("json"), &HashSet::new());
+                this.inspector_collapsed_scopes = insp_scopes.into_iter().collect();
+                let ddl_val = this.ddl_editor.read(cx).value().to_string();
+                let ddl_hint = {
+                    let trimmed = ddl_val.trim_start();
+                    if trimmed.starts_with("// MongoDB") || trimmed.starts_with('{') {
+                        Some("json")
+                    } else if trimmed.starts_with('#') {
+                        Some("yaml")
+                    } else {
+                        Some("sql")
+                    }
+                };
+                let (_, ddl_scopes) = build_syntax_folded_lines(&ddl_val, ddl_hint, &HashSet::new());
+                this.ddl_collapsed_scopes = ddl_scopes.into_iter().collect();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, win, cx| {
+                this.show_updates_modal = true;
+                this.trigger_update_check(false, win, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ViewReleaseNotes, win, cx| {
+                this.open_release_notes_modal(win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDiagnostics, win, cx| {
+                this.sample_memory();
+                this.tools_subtab = ToolsSubTab::Diagnostics;
+                this.reveal_section(WorkspaceSection::Tools, win, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, win, cx| {
+                this.adjust_ui_zoom(0.05, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, win, cx| {
+                this.adjust_ui_zoom(-0.05, win, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetZoom, win, cx| {
+                this.prefs.ui_scale = 1.0;
+                this.ui_scale_slider.update(cx, |s, cx| s.set_value(1.0, win, cx));
+                this.apply_preferences(cx);
+                this.status_notice = "UI zoom reset to 100%.".to_string();
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
+                    if this.context_menu.is_some() {
+                        this.context_menu = None;
+                        changed = true;
+                    }
+                    if this.color_picker.is_some() {
+                        this.color_picker = None;
+                        changed = true;
+                    }
+                    if this.show_console_info_popover {
+                        this.show_console_info_popover = false;
+                        changed = true;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }),
             )
+            .font_family(cx.theme().font_family.clone())
+            .text_size(cx.theme().font_size)
+            // Bound actions run before raw key handlers. Keep the root tab
+            // order out of overlays that implement their own focus traversal.
+            .when(self.pending_close.is_some() || self.sheet.is_some() || self.connection_modal.is_some(), |root| {
+                root.on_action(cx.listener(|this, _: &ui_components::Tab, w, cx| {
+                    this.tab_in_overlay(false, w, cx);
+                })).on_action(cx.listener(|this, _: &ui_components::TabPrev, w, cx| {
+                    this.tab_in_overlay(true, w, cx);
+                }))
+            })
+            // The dialog's visible choice owns Enter and Space, even if a
+            // pointer press focused a button without completing the click.
+            .when(self.pending_close.is_some(), |root| {
+                root.capture_key_down(cx.listener(Self::handle_workspace_key_down))
+            })
+            .on_key_down(cx.listener(Self::handle_workspace_key_down))
+    }
+
+    fn workspace_overlays(&mut self, root: gpui::Stateful<gpui::Div>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let active = cx.active_window().filter(|w| self.panel_windows.iter().any(|p| p.handle == *w))
+            .unwrap_or(self.main_window.window_handle());
+        if window.window_handle() != active {
+            return root;
+        }
+        let theme = self.theme.clone();
+        root
             // 4. Overlays / Modals
             .when(self.sheet.is_some(), |root| root.child(self.render_sheet(window, cx)))
             .when(self.show_search_everywhere, |root| {

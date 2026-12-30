@@ -266,10 +266,7 @@ impl KoshWorkspace {
             && same_tab
             && !self.has_modal_open()
             && self.focus_handle.is_focused(window)
-            && self
-                .dock_area
-                .read(cx)
-                .is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
+            && self.visible_section(WorkspaceSection::QueryEditor, cx)
         {
             self.reveal_installed_pack(Page::Drivers, engine.id(), window, cx);
         } else {
@@ -359,10 +356,7 @@ impl KoshWorkspace {
         }
         if !self.catalog_visible()
             || !self.focus_handle.is_focused(window)
-            || !self
-                .dock_area
-                .read(cx)
-                .is_panel_active_and_open(WorkspaceSection::QueryEditor.panel_id_name(), cx)
+            || !self.visible_section(WorkspaceSection::QueryEditor, cx)
         {
             return false;
         }

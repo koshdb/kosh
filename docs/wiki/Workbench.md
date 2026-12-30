@@ -6,6 +6,12 @@
 
 The Table workspace opens tables in the results dock. Use the left bar to switch between Explorer, Projects and Extensions. Select the active icon again to collapse its sidebar. Drag the divider to resize the sidebar. SQL, History, Inspector, DDL, SQL Diff, Plan, Tools and Settings stay docked. Hover the six dots at the upper left of a panel to see its name. Click the grip or press **Shift+F10** to select a panel, maximize it or minimize it to the shelf. Drag the grip toward an edge to split the workspace or to the middle of a panel to group them. To keep the traditional tab bars, select **Compact tabs** or **Full Header** in **Settings → Panel controls**.
 
+**Pop out into new window** moves the live panel to a separate, resizable window. Use the grip menu or **Mod+Alt+O**. Drag the window to another display. Queries, staged edits and connections stay in the same workspace. Opening that panel again brings its window forward.
+
+Use **Dock back**, **Mod+Alt+O**, **Mod+W** or the window close control to return to the original group. If the group no longer exists, Kosh returns the panel to the same edge. For a different destination, open the arrow beside **Dock back** or use **Move panel** in a docked panel’s menu. Choose left, right, bottom or center. Keep at least one panel in the center.
+
+Quick Open lists separate windows and their **Dock … back** commands. A layout preset closes separate windows and applies the new layout. If you quit with a panel still detached, use **Restore** after restarting. Kosh saves its location without reopening windows on a missing display.
+
 Minimizing the last panel on an edge gives its space back to the work area. **Mod+3** brings Explorer back. **Mod+B** toggles the sidebar. **Mod+Shift+B** toggles the right dock, where new Table layouts keep Inspector and DDL. Saved layouts keep their existing panel positions.
 
 When the shelf is set to **Auto**, minimized panels and tabs appear under **Restore** in the left bar. If the left bar is off, a shelf appears when you minimize something. You can also use **Quick Open** and search for “Restore” followed by a panel or tab name. Selecting a different panel while maximized brings back the split when needed.

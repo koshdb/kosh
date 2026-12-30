@@ -627,7 +627,7 @@ impl KoshWorkspace {
     pub(super) fn schedule_background_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let updater = self.updater.clone();
         let manager = self.manager.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(2))
                 .await;
@@ -711,7 +711,7 @@ impl KoshWorkspace {
         if !silent {
             self.status_notice = "Checking GitHub Releases for updates...".to_string();
         }
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let upd = updater.clone();
             let res = run_on_tokio(manager.runtime(), async move {
                 upd.check_for_updates(include_beta).await
@@ -789,7 +789,7 @@ impl KoshWorkspace {
 
         // Redraw on progress events, coalescing updates while the window is busy.
         let (mut progress, mut changes) = futures::channel::mpsc::channel::<()>(1);
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             use futures::StreamExt as _;
             while changes.next().await.is_some() {
                 if this.update_in(cx, |_, _, cx| cx.notify()).is_err() {
@@ -798,7 +798,7 @@ impl KoshWorkspace {
             }
         }).detach();
 
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let upd = updater.clone();
             let rel = info.clone();
             let res = run_on_tokio(manager.runtime(), async move {
@@ -926,7 +926,7 @@ impl KoshWorkspace {
         self.status_notice = format!("Downloading extension from {src}...");
         cx.notify();
 
-        cx.spawn_in(window, async move |this, cx| {
+        self.spawn_workspace_task(window, cx, async move |this, cx| {
             let host = ext_host.clone();
             let res = run_on_tokio(manager.runtime(), async move {
                 crate::extension_archive::install(&src, &host).await
