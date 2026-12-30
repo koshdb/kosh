@@ -544,6 +544,18 @@ async fn verify_panel_windows(
         for item in pair { ws.dock_section(item, None, main, cx); }
         assert!(ws.panel_windows.is_empty());
         assert_eq!(ws.dock_area.read(cx).all_panel_tab_ids(cx), order);
+        // Moving a neighboring tab while this one floats changes its slot.
+        let first = order.iter().find(|(_, _, i, _)| *i == 2).expect("three tabs in one group").0;
+        let names = |ws: &KoshWorkspace, cx: &gpui::App| ws.dock_area.read(cx)
+            .all_panel_tab_ids(cx).into_iter()
+            .filter(|(id, _, _, _)| *id == first)
+            .map(|(_, _, _, name)| Section::from_panel_id_name(&name).unwrap()).collect::<Vec<_>>();
+        let before = names(ws, cx);
+        ws.pop_panel(before[1], main, cx);
+        assert!(ws.floating(before[1]));
+        ws.dock_section(before[0], Some(DockPlacement::Bottom), main, cx);
+        ws.dock_section(before[1], None, main, cx);
+        assert_eq!(names(ws, cx), before[1..]);
         assert_eq!(ws.manager.driver_pids(), workers);
         assert_eq!(ws.manager.active_connection_count(), 3);
         ws.reveal_section(section, main, cx);

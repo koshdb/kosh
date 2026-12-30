@@ -6,13 +6,12 @@ use ui_components::{
     menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
 };
 
-#[derive(Clone, Copy)]
 pub(super) struct PanelWindow {
     pub(super) section: WorkspaceSection,
     pub(super) handle: AnyWindowHandle,
     pub(super) home: DockPlacement,
     group: gpui::EntityId,
-    index: usize,
+    before: Vec<WorkspaceSection>,
 }
 
 struct PanelHost {
@@ -175,12 +174,49 @@ impl KoshWorkspace {
         }
     }
 
-    pub(super) fn activate_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() && self.show_search_everywhere {
-            self.search_window = window.window_handle();
-            self.search_input.focus_handle(cx).focus(window);
-            cx.notify();
+    pub(super) fn activate_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_modal_open() {
+            self.modal_focus = None;
+            return;
         }
+        if !window.is_window_active() {
+            self.modal_focus = window.focused(cx);
+            return;
+        }
+        self.focus_overlay(window, cx);
+    }
+
+    fn focus_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = if self.show_search_everywhere {
+            self.search_window = window.window_handle();
+            self.search_input.focus_handle(cx)
+        } else {
+            // Restore the same field only if it still belongs to the visible
+            // dialog. Never pass a keystroke through to SQL behind the dialog.
+            let handles = if let Some(form) = &self.connection_modal {
+                form.visible_focus_handles(cx)
+            } else if let Some(form) = &self.table_designer_modal {
+                vec![
+                    form.table_name_input.focus_handle(cx),
+                    form.new_col_name_input.focus_handle(cx),
+                    form.new_col_type_input.focus_handle(cx),
+                ]
+            } else if let Some(form) = &self.save_query_modal {
+                vec![
+                    form.name_input.focus_handle(cx),
+                    form.folder_input.focus_handle(cx),
+                ]
+            } else {
+                vec![self.focus_handle.clone()]
+            };
+            self.modal_focus
+                .take()
+                .filter(|f| handles.contains(f))
+                .or_else(|| window.focused(cx).filter(|f| handles.contains(f)))
+                .unwrap_or_else(|| handles[0].clone())
+        };
+        focus.focus(window);
+        cx.notify();
     }
 
     pub(super) fn close_panel_windows(&mut self, cx: &mut App) {
@@ -189,11 +225,8 @@ impl KoshWorkspace {
         }
     }
 
-    fn panel_window(&self, section: WorkspaceSection) -> Option<PanelWindow> {
-        self.panel_windows
-            .iter()
-            .find(|w| w.section == section)
-            .copied()
+    fn panel_window(&self, section: WorkspaceSection) -> Option<&PanelWindow> {
+        self.panel_windows.iter().find(|w| w.section == section)
     }
 
     pub(super) fn floating(&self, section: WorkspaceSection) -> bool {
@@ -274,27 +307,23 @@ impl KoshWorkspace {
             return;
         };
         let name = section.panel_id_name();
-        let Some((group, _, index, _)) = self
-            .dock_area
-            .read(cx)
-            .all_panel_tab_ids(cx)
-            .into_iter()
-            .find(|(_, _, _, n)| n == name)
-        else {
+        let tabs = self.dock_area.read(cx).all_panel_tab_ids(cx);
+        let Some(&(group, _, index, _)) = tabs.iter().find(|(_, _, _, n)| *n == name) else {
             return;
         };
-        // Indices in the live group omit its detached siblings. Normalize to
-        // the full order so two pop-outs can return in either order.
-        let mut vacancies: Vec<_> = self
-            .panel_windows
+        // Track sibling identities. Positions go stale when another tab is
+        // moved, minimized, or detached while this window is open.
+        let mut before: Vec<_> = tabs
             .iter()
-            .filter(|p| p.group == group)
-            .map(|p| p.index)
+            .filter(|(id, _, i, _)| *id == group && *i < index)
+            .filter_map(|(_, _, _, n)| WorkspaceSection::from_panel_id_name(n))
             .collect();
-        vacancies.sort_unstable();
-        let index = vacancies
-            .into_iter()
-            .fold(index, |i, gap| i + usize::from(gap <= i));
+        before.extend(
+            self.panel_windows
+                .iter()
+                .filter(|p| p.group == group && !p.before.contains(&section))
+                .map(|p| p.section),
+        );
         let workspace = cx.weak_entity();
         let host = cx.new(|_| PanelHost {
             workspace,
@@ -324,7 +353,7 @@ impl KoshWorkspace {
                 cx.observe_window_activation(popup, |host, popup, cx| {
                     let _ = host
                         .workspace
-                        .update(cx, |ws, cx| ws.activate_search(popup, cx));
+                        .update(cx, |ws, cx| ws.activate_overlay(popup, cx));
                 })
                 .detach();
             });
@@ -348,7 +377,7 @@ impl KoshWorkspace {
             handle,
             home,
             group,
-            index,
+            before,
         });
         host.update(cx, |view, cx| {
             view.mounted = true;
@@ -413,8 +442,12 @@ impl KoshWorkspace {
             return;
         }
         let name = section.panel_id_name();
-        let previous = self.panel_window(section);
-        let destination = if let Some(p) = previous {
+        let previous = self
+            .panel_windows
+            .iter()
+            .position(|p| p.section == section)
+            .map(|index| self.panel_windows.remove(index));
+        let destination = if let Some(p) = &previous {
             edge.unwrap_or(p.home)
         } else {
             let Some(dest) = edge else { return };
@@ -432,22 +465,23 @@ impl KoshWorkspace {
             dest
         };
         let panel = self.dock_panels[name].clone();
-        self.panel_windows.retain(|p| p.section != section);
-        let origin = previous.filter(|p| p.home == destination).map(|p| {
-            let earlier = self
-                .panel_windows
-                .iter()
-                .filter(|q| q.group == p.group && q.index < p.index)
-                .count();
-            (p.group, p.index.saturating_sub(earlier))
-        });
-        if let Some(p) = previous.filter(|p| p.home != destination) {
-            for sibling in &mut self.panel_windows {
-                if sibling.group == p.group && sibling.index > p.index {
-                    sibling.index -= 1;
-                }
-            }
-        }
+        let origin = previous
+            .as_ref()
+            .filter(|p| p.home == destination)
+            .map(|p| {
+                let index = self
+                    .dock_area
+                    .read(cx)
+                    .all_panel_tab_ids(cx)
+                    .iter()
+                    .filter(|(id, _, _, n)| {
+                        *id == p.group && p.before.iter().any(|s| s.panel_id_name() == n)
+                    })
+                    .map(|(_, _, i, _)| i + 1)
+                    .max()
+                    .unwrap_or(0);
+                (p.group, index)
+            });
         self.dock_area.update(cx, |area, cx| {
             area.dock_panel_at(panel, destination, origin, window, cx);
             area.focus_panel_by_name(name, window, cx);
@@ -455,9 +489,8 @@ impl KoshWorkspace {
         if let Some(p) = previous {
             let _ = p.handle.update(cx, |_, window, _| window.remove_window());
         }
-        if self.show_search_everywhere && previous.is_some_and(|p| self.search_window == p.handle) {
-            self.search_window = main;
-            self.search_input.focus_handle(cx).focus(window);
+        if self.has_modal_open() {
+            self.focus_overlay(window, cx);
         } else {
             self.focus_section_window(section, window, cx);
         }

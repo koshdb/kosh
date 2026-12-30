@@ -500,6 +500,17 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        // The native handle lives until the scheduled DestroyWindow. Queued
+        // activation and paint events must no longer call the removed view.
+        // Keep on_close for platform tab cleanup.
+        {
+            let mut state = self.0.state.borrow_mut();
+            state.callbacks = Callbacks {
+                close: state.callbacks.close.take(),
+                ..Default::default()
+            };
+            state.restore_from_minimized = None;
+        }
         // clone this `Rc` to prevent early release of the pointer
         let this = self.0.clone();
         self.0

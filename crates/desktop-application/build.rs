@@ -57,6 +57,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KOSH_DRIVER_DIR");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("drivers.json");
     let target = env::var("TARGET").unwrap();
+    // GPUI draws the first frame synchronously while creating another
+    // native window. Reserve room for the nested layout on the UI thread.
+    // MSVC commits these pages on demand, including in debug builds.
+    if target.ends_with("-windows-msvc") {
+        println!("cargo:rustc-link-arg-bin=kosh=/STACK:8388608");
+        println!("cargo:rustc-link-arg-examples=/STACK:8388608");
+    }
     println!("cargo:rustc-env=KOSH_TARGET={target}");
     if let Some(dir) = env::var_os("KOSH_DRIVER_DIR") {
         println!("cargo:rerun-if-changed=src/package_integrity.rs");

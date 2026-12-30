@@ -220,6 +220,7 @@ pub struct KoshWorkspace {
     sheet: Option<Sheet>,
     pub(crate) show_search_everywhere: bool,
     search_window: gpui::AnyWindowHandle,
+    modal_focus: Option<FocusHandle>,
     pub(crate) search_mode: SearchMode,
     pub(crate) search_input: Entity<InputState>,
     pub(crate) search_scroll: ScrollHandle,
@@ -547,7 +548,7 @@ impl KoshWorkspace {
         });
 
         let mut subs = Vec::new();
-        subs.push(cx.observe_window_activation(window, Self::activate_search));
+        subs.push(cx.observe_window_activation(window, Self::activate_overlay));
         let make_filter_input =
             |placeholder: &'static str, subs: &mut Vec<Subscription>, window: &mut Window, cx: &mut Context<Self>| {
                 let inp = cx.new(|cx| {
@@ -1023,6 +1024,7 @@ impl KoshWorkspace {
             sheet: None,
             show_search_everywhere: false,
             search_window: window.window_handle(),
+            modal_focus: None,
             search_mode: SearchMode::Everything,
             search_input,
             search_scroll: ScrollHandle::new(),

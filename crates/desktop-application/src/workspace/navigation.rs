@@ -28,6 +28,12 @@ impl KoshWorkspace {
     // All three presentations share the tab, editor, staged edits and grid.
     // Do not rebuild the result or touch the connection on a layout change.
     pub(super) fn show_worksheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Selecting the grid may replace the visible editor in its group.
+        // Resolve both the selection and editor host in one main-window update.
+        if window.window_handle() != self.main_window.window_handle() {
+            self.on_main(cx, |ws, main, cx| ws.show_worksheet(main, cx));
+            return;
+        }
         if self.tabs.is_empty() {
             self.new_console_tab(window, cx);
         }
@@ -44,10 +50,15 @@ impl KoshWorkspace {
                 grid.update(cx, |g, cx| g.set_browser_layout(true, cx));
             }
         }
-        self.reveal_section(WorkspaceSection::DataGrid, window, cx);
+        self.reveal_section_preserving_focus(WorkspaceSection::DataGrid, window, cx);
         if let Some(input) = input {
             let host = if self.editor_panel_visible(cx) { WorkspaceSection::QueryEditor } else { WorkspaceSection::DataGrid };
             self.focus_in_section(host, input, window, cx);
+            if !self.floating(host) {
+                window.activate_window();
+            }
+        } else {
+            self.focus_section_window(WorkspaceSection::DataGrid, window, cx);
         }
         self.schedule_console_save(window, cx);
         cx.notify();
@@ -401,11 +412,13 @@ impl KoshWorkspace {
         window: &mut Window, cx: &mut Context<Self>,
     ) {
         if window.window_handle() != self.main_window.window_handle() {
-            self.on_main(cx, move |ws, main, cx| ws.toggle_tool_window(edge, section, main, cx));
-            return;
-        }
-        if self.floating(section) && self.dock_area.read(cx).panel_count_at(edge, cx) == 0 {
-            self.focus_section_window(section, window, cx);
+            self.on_main(cx, move |ws, main, cx| {
+                ws.toggle_tool_window(edge, section, main, cx);
+                let dock = ws.dock_area.read(cx);
+                if dock.panel_count_at(edge, cx) > 0 && dock.is_dock_open(edge, cx) {
+                    main.activate_window();
+                }
+            });
             return;
         }
         let dock = self.dock_area.read(cx);
