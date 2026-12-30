@@ -430,11 +430,25 @@ mod tests {
             wait(&mut backend, |p| {
                 !p.buffering && (p.duration - 3.).abs() < 0.1
             })?;
-            backend.play(true);
-            wait(&mut backend, |p| p.seconds > 0.25)?;
-            backend.play(false);
+            // Seek before the audio sink has buffered any samples. While
+            // pausing a running stream, time-pos includes device latency.
+            ensure!(backend.flag(c"pause"), "Playback started without a request");
             backend.seek(1.5);
             wait(&mut backend, |p| (p.seconds - 1.5).abs() < 0.1)?;
+            backend.play(true);
+            wait(&mut backend, |p| p.seconds > 1.75)?;
+            backend.play(false);
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !backend.flag(c"pause") {
+                ensure!(std::time::Instant::now() < deadline, "Pause timed out");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let paused = backend.read()?.seconds;
+            std::thread::sleep(Duration::from_millis(180));
+            ensure!(
+                (backend.read()?.seconds - paused).abs() < 0.1,
+                "Playback did not pause"
+            );
             backend.play(true);
             wait(&mut backend, |p| p.ended)?;
             if kind.starts_with("video/") {
