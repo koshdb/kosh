@@ -54,7 +54,7 @@ Opening a folder fetches names and metadata. Opening an object requests bytes on
 | --- | --- |
 | Text | Select and search the first 256 KiB of UTF-8 text. |
 | Image | PNG, JPEG, GIF, WebP, BMP, ICO and TIFF. The preview shows one frame. Images must fit within 12 MiB, 12 megapixels, 8,192 pixels per side and the decoder's allocation limit. |
-| PDF | Open a PDF up to 12 MiB. Use **Page Up** and **Page Down** to turn pages or **Home** and **End** to jump to the first or last page. |
+| PDF | Open a PDF up to 12 MiB. A separate process renders each page with a 12-second timeout and a 256 MiB allocation budget. Complex pages can exceed these limits. Use **Page Up** and **Page Down** to turn pages or **Home** and **End** to jump to the first or last page. |
 | Audio and video | Press **Space** to play or pause, **M** to mute, **←** or **→** to seek ten seconds and **Home** to restart. |
 
 Press **+** or **−** to zoom an image or PDF, **0** to fit and **1** for original size. Use arrow keys to pan.

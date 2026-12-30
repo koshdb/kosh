@@ -166,8 +166,43 @@ def exercise(app, config, env, bucket):
         press("Down")
         press("Return")
         expect(("silence.wav",))
-        for key in ("m", "space", "space", "Home", "Escape"):
-            press(key)
+
+        # Only the preview is sampled. The status bar contains live counters.
+        # Keep the decoder, clock and controls in the test, even without
+        # speakers. A headless host needs a clocked virtual audio sink.
+        def region(left, top, right, bottom):
+            raw = (Path(env["XDG_RUNTIME_DIR"]) / "Xvfb_screen0").read_bytes()
+            data = memoryview(raw)[-4 * FRAME_WIDTH * FRAME_HEIGHT:]
+            # Ignore X11's unused byte and slight text antialiasing variation.
+            return bytes(value > 155 for y in range(top, bottom)
+                         for value in data[4 * (y * FRAME_WIDTH + left):4 * (y * FRAME_WIDTH + right):4])
+
+        def clock():
+            return region(535, 235, 690, 345)
+
+        def controls():
+            return region(250, 540, 515, 570)
+
+        def slider():
+            return region(250, 500, 965, 540)
+
+        time.sleep(0.8)
+        start, unmuted = clock(), controls()
+        press("m")
+        wait_for(lambda: controls() != unmuted, "visible mute change")
+        muted = controls()
+        press("space")
+        wait_for(lambda: clock() != start and controls() != muted, "playing audio clock")
+        playing = controls()
+        press("space")
+        wait_for(lambda: controls() != playing, "paused controls")
+        time.sleep(0.4)
+        paused, progress = clock(), slider()
+        time.sleep(1.1)
+        assert clock() == paused and slider() == progress, "Playback continued while paused"
+        press("Home")
+        wait_for(lambda: clock() == start and slider() != progress, "return to start")
+        press("Escape")
         expect()
     press("BackSpace")
     expect(root)

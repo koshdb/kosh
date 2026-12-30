@@ -117,7 +117,7 @@ impl Chart {
     fn reveal(&mut self, row: usize, size: Pt) {
         let link = self.index.rows[row];
         let shown = self.map.cards.iter().find(|c| c.id == link.source);
-        let edge_visible = link.target.is_none() || self.map.edges.iter().any(|e| e.row == row);
+        let edge_visible = link.target.is_none() || self.map.shows_endpoints(row);
         if let Some(card) = shown
             && edge_visible
         {

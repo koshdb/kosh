@@ -291,7 +291,7 @@ impl Backend {
             seconds: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             ended: self.flag(c"eof-reached"),
-            buffering: !self.loaded || self.flag(c"paused-for-cache"),
+            buffering: !self.loaded || self.flag(c"paused-for-cache") || self.flag(c"seeking"),
         })
     }
 

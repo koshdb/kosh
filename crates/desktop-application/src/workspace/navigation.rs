@@ -309,7 +309,7 @@ impl KoshWorkspace {
                 buttons = buttons.child(div().w(rems(1.6)).my_0p5().h(px(1.)).bg(theme.border));
             }
             buttons = buttons.child(
-                h_flex().id(("activity", i)).w_full().h(rems(2.45)).flex_none()
+                Button::new(("activity", i)).ghost().w_full().h(rems(2.45)).flex_none()
                     .justify_center().relative().cursor_pointer()
                     .text_color(if selected { theme.text_primary } else { theme.text_secondary })
                     .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
@@ -317,7 +317,7 @@ impl KoshWorkspace {
                         div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(theme.accent)
                     ))
                     .child(Icon::new(icon).size(rems(1.25)))
-                    .tooltip(move |w, cx| ui_components::tooltip::Tooltip::new(hint.clone()).build(w, cx))
+                    .tooltip(hint)
                     .on_click(cx.listener(move |ws, _, window, cx| {
                         if selected { ws.hide_sidebar(window, cx) }
                         else { ws.show_sidebar(side, window, cx) }

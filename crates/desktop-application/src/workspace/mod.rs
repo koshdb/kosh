@@ -1091,7 +1091,7 @@ impl KoshWorkspace {
             let width = f32::from(window.viewport_size().width);
             let sidebar = DockItem::tabs(vec![ex.clone()], &weak, window, cx);
             area.set_left_dock(
-                sidebar, Some(px((width * 0.20).clamp(196., 288.))),
+                DockItem::v_split(vec![sidebar], &weak, window, cx), Some(px((width * 0.20).clamp(196., 288.))),
                 width >= 640., window, cx,
             );
             match preset {
@@ -1118,7 +1118,7 @@ impl KoshWorkspace {
                         &weak, window, cx,
                     );
                     area.set_right_dock(
-                        properties, Some(px((width * 0.25).clamp(208., 336.))), false, window, cx,
+                        DockItem::v_split(vec![properties], &weak, window, cx), Some(px((width * 0.25).clamp(208., 336.))), false, window, cx,
                     );
                 }
                 "vscode-minimal" => {
@@ -1181,7 +1181,7 @@ impl KoshWorkspace {
                         cx,
                     );
                     area.set_right_dock(
-                        properties, Some(px((width * 0.24).clamp(220., 340.))),
+                        DockItem::v_split(vec![properties], &weak, window, cx), Some(px((width * 0.24).clamp(220., 340.))),
                         width >= 1120., window, cx,
                     );
                 }
@@ -1263,7 +1263,7 @@ impl KoshWorkspace {
                         cx,
                     );
                     area.set_right_dock(
-                        properties, Some(px((width * 0.24).clamp(220., 340.))),
+                        DockItem::v_split(vec![properties], &weak, window, cx), Some(px((width * 0.24).clamp(220., 340.))),
                         width >= 1120., window, cx,
                     );
                 }
@@ -2304,6 +2304,11 @@ impl Render for KoshWorkspace {
                 })).on_action(cx.listener(|this, _: &ui_components::TabPrev, w, cx| {
                     this.tab_in_overlay(true, w, cx);
                 }))
+            })
+            // The dialog's visible choice owns Enter and Space, even if a
+            // pointer press focused a button without completing the click.
+            .when(self.pending_close.is_some(), |root| {
+                root.capture_key_down(cx.listener(Self::handle_workspace_key_down))
             })
             .on_key_down(cx.listener(Self::handle_workspace_key_down))
             // 1. Clean Window TitleBar (native menus live in macOS top screen menu bar; non-macOS gets AppMenuBar)

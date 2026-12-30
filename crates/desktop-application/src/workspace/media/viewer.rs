@@ -18,6 +18,16 @@ struct Position {
     buffering: bool,
 }
 
+impl Position {
+    fn reached(&self, target: f64) -> bool {
+        // A paused audio sink can report its buffered position up to
+        // one audio period behind the requested presentation time.
+        !self.buffering
+            && ((self.seconds - target).abs() < 0.25
+                || (self.ended && target >= self.duration - 0.1))
+    }
+}
+
 fn clock(seconds: f64) -> String {
     let s = seconds as u64;
     if s >= 3600 {
@@ -38,6 +48,7 @@ pub(in crate::workspace) struct Viewer {
     position: Position,
     slider: Entity<SliderState>,
     seek_after: Option<Instant>,
+    paused_seek: Option<f64>,
     ticking: bool,
     settle_until: Instant,
     waiting_since: Option<Instant>,
@@ -77,6 +88,7 @@ impl Viewer {
             },
             slider,
             seek_after: None,
+            paused_seek: None,
             ticking: false,
             settle_until: Instant::now(),
             waiting_since: None,
@@ -137,6 +149,8 @@ impl Viewer {
             if now >= deadline {
                 backend.seek(self.position.seconds);
                 self.seek_after = None;
+                self.paused_seek = (!self.playing).then_some(self.position.seconds);
+                self.waiting_since = None;
                 self.settle_until = now + Duration::from_millis(600);
             }
             return Some(false);
@@ -144,7 +158,19 @@ impl Viewer {
         #[cfg(not(target_os = "macos"))]
         let old_frame = backend.image.clone();
         match backend.read() {
-            Ok(position) => {
+            Ok(mut position) => {
+                // A paused decoder can still be fetching a range. Keep the
+                // scrubber on the requested time until the new frame arrives.
+                if let Some(target) = self.paused_seek {
+                    if !self.playing && !position.reached(target) {
+                        position.seconds = target;
+                        position.buffering = true;
+                        position.ended = false;
+                    } else {
+                        self.paused_seek = None;
+                        self.settle_until = now + Duration::from_millis(600);
+                    }
+                }
                 self.position = position;
                 if self.position.ended {
                     self.playing = false;
@@ -343,6 +369,24 @@ impl Render for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_seek_waits_for_the_new_frame() {
+        let mut position = Position {
+            duration: 10.,
+            seconds: 2.,
+            ..Default::default()
+        };
+        assert!(!position.reached(7.));
+        position.seconds = 7.;
+        position.buffering = true;
+        assert!(!position.reached(7.));
+        position.buffering = false;
+        assert!(position.reached(7.));
+        position.ended = true;
+        assert!(position.reached(10.));
+        assert!(!position.reached(0.));
+    }
 
     #[test]
     fn time_display() {

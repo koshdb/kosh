@@ -74,19 +74,7 @@ impl ServiceSession {
             "Invalid Kubernetes continuation. Refresh the first page."
         );
         if browse {
-            state
-                .cursors
-                .retain(|c| c.resource != resource || c.offset <= offset);
-            if more {
-                if state.cursors.len() >= 64 {
-                    state.cursors.pop_front();
-                }
-                state.cursors.push_back(Cursor {
-                    resource,
-                    offset: offset + rows.len(),
-                    token: next,
-                });
-            }
+            remember(&mut state.cursors, resource, offset, rows.len(), next);
         }
         let fields: Vec<_> = columns
             .iter()
@@ -109,5 +97,53 @@ impl ServiceSession {
             }),
             more,
         ))
+    }
+}
+
+// Keep the grid's 64 Back steps plus the current and next page. The
+// allowlist limits the number of independent resource histories to five.
+fn remember(
+    cursors: &mut VecDeque<Cursor>,
+    resource: &'static str,
+    offset: usize,
+    rows: usize,
+    next: String,
+) {
+    cursors.retain(|c| c.resource != resource || c.offset <= offset);
+    if next.is_empty() {
+        return;
+    }
+    let mut matching = cursors
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.resource == resource);
+    if let Some((first, _)) = matching.next()
+        && matching.count() >= 65
+    {
+        cursors.remove(first);
+    }
+    cursors.push_back(Cursor {
+        resource,
+        offset: offset + rows,
+        token: next,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paging_and_restarting_one_collection_preserves_another() {
+        let mut cursors = VecDeque::new();
+        remember(&mut cursors, "pods", 0, 25, "a".into());
+        for i in 0..100 {
+            remember(&mut cursors, "jobs", i * 25, 25, i.to_string());
+        }
+        assert_eq!(cursors.len(), 67);
+        assert_eq!(cursors[1].offset, 35 * 25);
+        remember(&mut cursors, "jobs", 0, 0, String::new());
+        assert_eq!(cursors.len(), 1);
+        assert_eq!(cursors[0].token, "a");
     }
 }

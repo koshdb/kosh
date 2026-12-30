@@ -357,22 +357,15 @@ impl Dock {
             DockPlacement::Bottom => area_bounds.bottom() - mouse_position.y,
             DockPlacement::Center => unreachable!(),
         };
-        match self.placement {
-            DockPlacement::Left => {
-                let max_size = area_bounds.size.width - PANEL_MIN_SIZE - right_dock_size;
-                self.size = size.clamp(PANEL_MIN_SIZE, max_size);
-            }
-            DockPlacement::Right => {
-                let max_size = area_bounds.size.width - PANEL_MIN_SIZE - left_dock_size;
-                self.size = size.clamp(PANEL_MIN_SIZE, max_size);
-            }
-            DockPlacement::Bottom => {
-                let max_size = area_bounds.size.height - PANEL_MIN_SIZE;
-                self.size = size.clamp(PANEL_MIN_SIZE, max_size);
-            }
+        let available = match self.placement {
+            DockPlacement::Left => area_bounds.size.width - right_dock_size,
+            DockPlacement::Right => area_bounds.size.width - left_dock_size,
+            DockPlacement::Bottom => area_bounds.size.height,
             DockPlacement::Center => unreachable!(),
-        }
-
+        };
+        // The window may have shrunk since the opposite dock was sized.
+        let max_size = (available - PANEL_MIN_SIZE).max(PANEL_MIN_SIZE);
+        self.size = size.clamp(PANEL_MIN_SIZE, max_size);
         cx.notify();
     }
 

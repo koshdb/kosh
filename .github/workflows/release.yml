@@ -96,6 +96,7 @@ jobs:
           cargo test --locked -p extension-runtime --test marketplace
           host="$(rustc -vV | awk '/^host:/ {print $2}')"
           cargo test --release --locked -p desktop-application --target "$host" packaged_marketplace -- --ignored
+          cargo test --release --locked -p desktop-application --target "$host" --test pdf_preview
       - name: Build Universal .app, .dmg, .pkg, and per-arch tarballs
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -155,6 +156,7 @@ jobs:
       KOSH_DRIVER_DIR: ${{ github.workspace }}/dist/drivers
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: x64
@@ -180,6 +182,7 @@ jobs:
         run: |
           cargo test --locked -p extension-runtime --test marketplace
           cargo test --release --locked -p desktop-application --target ${{ matrix.target }} packaged_marketplace -- --ignored
+          cargo test --release --locked -p desktop-application --target ${{ matrix.target }} --test pdf_preview
       - name: Verify native WAV and H.264 playback
         shell: pwsh
         run: |
@@ -400,6 +403,7 @@ jobs:
         run: |
           cargo test --locked -p extension-runtime --test marketplace
           cargo test --release --locked -p desktop-application packaged_marketplace -- --ignored
+          cargo test --release --locked -p desktop-application --test pdf_preview
       - name: Check HTTPS delivery and concurrent driver installation
         run: python3 scripts/test_driver_delivery.py
       - run: cargo build --release --locked -p desktop-application

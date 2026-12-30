@@ -109,6 +109,7 @@ impl KoshWorkspace {
             let selected = request.discard_selected == discard;
             actions = actions.child(
                 Button::new(id)
+                    .tab_stop(false)
                     .label(title)
                     .outline()
                     .when(selected && discard, |b| b.danger())

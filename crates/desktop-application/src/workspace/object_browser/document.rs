@@ -1,9 +1,9 @@
-//! A single raster at a time. Keep the source bytes for local page turns, never
-//! the parser's cache of decoded streams, fonts or embedded images.
+//! One bounded raster at a time. The original bytes stay in the desktop
+//! for page turns, and only the short-lived worker parses the PDF.
 use super::*;
-use hayro::{
-    PixmapSettings, RenderCache, RenderSettings, hayro_interpret::InterpreterSettings,
-    hayro_syntax::Pdf, vello_cpu::color::palette::css::WHITE,
+use std::{
+    io::{Read, Write},
+    process::{Command, Stdio},
 };
 
 pub(super) struct Document {
@@ -12,41 +12,59 @@ pub(super) struct Document {
     pub count: usize,
 }
 
-fn scale(width: f32, height: f32) -> Result<f32> {
-    let factor = (2048.0 / width.max(height)).min(2.0);
+const MAX_SIDE: u32 = 2049;
+
+fn read_page(mut input: impl Read, index: usize) -> Result<(image::RgbaImage, usize)> {
+    let mut number = || -> Result<u32> {
+        let mut bytes = [0; 4];
+        input.read_exact(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    };
+    let (width, height, count) = (number()?, number()?, number()? as usize);
     ensure!(
-        [width, height]
-            .iter()
-            .all(|n| n.is_finite() && (1.0..=2049.0).contains(&(n * factor))),
-        "Unsupported PDF page dimensions"
+        index < count && (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height),
+        "Invalid page or dimensions"
     );
-    Ok(factor)
+    let mut pixels = image::RgbaImage::new(width, height);
+    input.read_exact(&mut pixels)?;
+    Ok((pixels, count))
 }
 
 pub(super) fn render(source: Arc<Vec<u8>>, index: usize) -> Result<Raster> {
-    let pdf = Pdf::new(source.clone())
-        .context("Cannot open this PDF. Check for password protection or damage.")?;
-    let pages = pdf.pages();
-    let count = pages.len();
-    ensure!(index < count, "Page unavailable in this PDF");
-    let page = &pages[index];
-    let (w, h) = page.render_dimensions();
-    let factor = scale(w, h)?;
-    let bitmap = hayro::render(
-        page,
-        &RenderCache::new(),
-        &InterpreterSettings::default(),
-        &RenderSettings::default(),
-        &PixmapSettings {
-            x_scale: factor,
-            y_scale: factor,
-            bg_color: WHITE,
-        },
+    ensure!(
+        source.len() as u64 <= MAX_PREVIEW,
+        "PDF exceeds the 12 MiB preview limit"
     );
-    let width = u32::from(bitmap.width());
-    let height = u32::from(bitmap.height());
-    let pixels = image::RgbaImage::from_raw(width, height, bitmap.data_as_u8_slice().to_vec())
-        .context("Could not read PDF page pixels")?;
+    let page = u32::try_from(index)?;
+    let mut cmd = Command::new(std::env::current_exe()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut worker = cmd
+        .arg("--pdf-preview")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Could not start the PDF preview process")?;
+    let result = (|| {
+        let mut stdin = worker.stdin.take().context("Missing input pipe")?;
+        stdin.write_all(&page.to_le_bytes())?;
+        stdin.write_all(&source)?;
+        drop(stdin);
+        read_page(worker.stdout.take().context("Missing output pipe")?, index)
+    })();
+    if result.is_err() {
+        let _ = worker.kill();
+    }
+    ensure!(
+        worker.wait()?.success(),
+        "Cannot preview this page. It may be damaged, password protected or too complex."
+    );
+    let (pixels, count) = result?;
+    let (width, height) = pixels.dimensions();
     Ok(Raster {
         image: render_image(pixels),
         width,
@@ -64,32 +82,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn invalid_and_extreme_page_dimensions() {
-        for width in [0., -10., f32::NAN, f32::INFINITY, f32::MAX] {
-            assert!(scale(width, 300.).is_err());
+    fn reject_out_of_bounds_and_partial_worker_output() {
+        for header in [[0, 1, 1], [MAX_SIDE + 1, 1, 1], [1, 1, 0], [2, 2, 1]] {
+            let bytes: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+            assert!(read_page(bytes.as_slice(), 0).is_err());
         }
-        assert!(scale(10_000., 10_000.).unwrap() * 10_000. <= 2048.);
-        assert!(render(Arc::new(b"invalid".to_vec()), 0).is_err());
-    }
-
-    #[test]
-    fn opens_both_pages_without_a_second_download() {
-        let source = Arc::new(
-            b"%PDF-1.4\n\
-            1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-            2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
-            3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 30 20] >> endobj\n\
-            4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 20 30] >> endobj\n\
-            trailer << /Size 5 /Root 1 0 R >>\n%%EOF"
-                .to_vec(),
-        );
-        let first = render(source.clone(), 0).unwrap();
-        assert_eq!((first.width, first.height), (60, 40));
-        let doc = first.document.unwrap();
-        assert_eq!((doc.index, doc.count), (0, 2));
-        assert!(Arc::ptr_eq(&doc.source, &source));
-        let second = render(doc.source, 1).unwrap();
-        assert_eq!((second.width, second.height), (40, 60));
-        assert!(render(source, 2).is_err());
     }
 }

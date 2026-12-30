@@ -321,6 +321,14 @@ impl Layout {
         }
     }
 
+    pub fn shows_endpoints(&self, row: usize) -> bool {
+        self.edges.iter().any(|edge| {
+            edge.row == row
+                && edge.source_column.is_none_or(|col| self.cards[edge.from].fields.contains(&col))
+                && edge.target_column.is_none_or(|col| self.cards[edge.to].fields.contains(&col))
+        })
+    }
+
     pub fn route(&self, edge: &Edge) -> [Pt; 4] {
         let source = &self.cards[edge.from];
         let dest = &self.cards[edge.to];

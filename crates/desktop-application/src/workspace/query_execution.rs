@@ -1663,6 +1663,10 @@ impl KoshWorkspace {
             new_tab.table_context = Some((conn_id, schema.clone(), tname.clone()));
             new_tab.view.browser = self.prefs.open_tables_in_browser;
             new_tab.view.pages = engine == EngineKind::S3 || engine.is_service();
+            if new_tab.view.pages {
+                // Continuation tokens and page numbers belong to this listing.
+                new_tab.view.size = Some(page_size);
+            }
             new_tab.database_name = if engine == EngineKind::SqlServer {
                 session.active_database()
             } else {
