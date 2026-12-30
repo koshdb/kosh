@@ -88,6 +88,8 @@ For remote connections choose **Require** or **Verify Full**. Both require a tru
 
 Kosh stores complete connection URIs, remote file URLs, passwords and recognized secret options in `credentials.vault`. Connection names, hosts, database names, usernames and local paths can appear in `connections.json`. Protect the configuration directory and back up `connections.json`, `credentials.vault` and `vault.key` together. Anyone who can read the vault and key can recover credentials. If Kosh reports an unreadable profile store, check permissions or restore the matching files before restarting. A failed save leaves the edit form open and the existing session connected.
 
+### Install a driver offline
+
 The standard build accepts only a release asset whose length and SHA-256 digest match the target-specific index embedded at build time. It checks the file before opening a new profile session. The website catalog does not authorize executable code. To install offline, copy the matching file from the [driver catalog](https://kosh.cc.cd/drivers/) to the target machine. Use **Mod+7**, open the driver and press **F** to choose the file. The release index is named `kosh-drivers-<version>-<target>.json`. Each desktop version pins its own driver builds. Updating Kosh can therefore require another download.
 
 | Driver package | Engines |

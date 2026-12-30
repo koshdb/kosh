@@ -8,6 +8,7 @@ Welcome to the official **Kosh** documentation!
 
 - [Install Kosh](Package-Registries.md)
 - [Workbench and sessions](Workbench.md)
+- [Kosh 0.6.5 release checks](Release-0.6.5.md)
 - [Kosh 0.6.4 release checks](Release-0.6.4.md)
 
 - [Architecture & Memory Model](Architecture.md)

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: cd.cc.kosh.Kosh
-PackageVersion: 0.6.4
+PackageVersion: 0.6.5
 InstallerLocale: en-US
 InstallerType: wix
 Scope: machine
@@ -19,12 +19,12 @@ FileExtensions:
   - duckdb
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.6.4/Kosh-0.6.4-x86_64.msi
-    InstallerSha256: E83D813525F060D4EBD05A7E59EDE0FE174561E871E0EE9BD2560FEA0E3C7148
-    ProductCode: '{ED8637F2-7500-4676-85D6-81547266D8A2}'
+    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.6.5/Kosh-0.6.5-x86_64.msi
+    InstallerSha256: 0BF317BEE4F9C8DEB259096B3BB2D0BEBA16F732E24A28BC3B3B44DC240CF67C
+    ProductCode: '{C6BD482A-CF18-49FE-A13A-11CC765E2C8F}'
   - Architecture: arm64
-    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.6.4/Kosh-0.6.4-aarch64.msi
-    InstallerSha256: 094D1F09E98A9531C391A1DB43A3549AEFB988C0E84BAAAA93FFE08217C554AA
-    ProductCode: '{F8FE0C63-96BB-42B6-B62C-E59046E2BD90}'
+    InstallerUrl: https://github.com/koshdb/kosh/releases/download/v0.6.5/Kosh-0.6.5-aarch64.msi
+    InstallerSha256: B269F7A38F3A207995AD578540E0539F9BD160DCD7D3665863CC22B7E6DD3B7A
+    ProductCode: '{A5327062-61EF-4442-AE6C-E7AC887177C5}'
 ManifestType: installer
 ManifestVersion: 1.10.0
