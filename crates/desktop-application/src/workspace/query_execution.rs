@@ -1707,7 +1707,7 @@ impl KoshWorkspace {
             });
         }
 
-        let cached = cached.filter(|page| page.origin.matches(&session));
+        let cached = cached.filter(|page| page.page_size == page_size && page.origin.matches(&session));
         let is_fresh_cache = cached
             .as_ref()
             .is_some_and(|c| c.cached_at.elapsed() < Duration::from_secs(3));
@@ -1844,7 +1844,7 @@ impl KoshWorkspace {
             view.sort = None;
         }
         view.remember(&trimmed);
-        let cache = trimmed.is_empty() && view.sort.is_none() && view.offset == 0 && view.size.is_none();
+        let cache = trimmed.is_empty() && view.sort.is_none() && view.offset == 0;
         self.tabs[tab_ix].result_generation =
             self.tabs[tab_ix].result_generation.wrapping_add(1);
         let expected_gen = self.tabs[tab_ix].result_generation;
@@ -1983,6 +1983,8 @@ impl KoshWorkspace {
                         let count = res.grid.row_count;
                         let ms = res.execution_time_ms;
                         if update_cache {
+                            // A larger replacement can exceed the cache budget.
+                            this.table_cache.remove(&cache_key);
                             let entry_bytes = res.grid.approx_mem_bytes();
                             const MAX_CACHE_BYTES: usize = 3 * 1024 * 1024;
                             if entry_bytes <= 1_500_000 {
@@ -2013,6 +2015,7 @@ impl KoshWorkspace {
                                 this.table_cache.insert(
                                     cache_key.clone(),
                                     CachedTablePage {
+                                        page_size,
                                         origin: ResultOrigin::new(conn_id, &session, true),
                                         bytes: entry_bytes,
                                         result: res.clone(),

@@ -129,6 +129,7 @@ pub(super) struct Backend {
     handle: Handle,
     renderer: Handle,
     loaded: bool,
+    waiting_for_seek: bool,
     pub(super) image: Option<Arc<RenderImage>>,
 }
 
@@ -144,6 +145,7 @@ impl Backend {
             handle,
             renderer: ptr::null_mut(),
             loaded: false,
+            waiting_for_seek: false,
             image: None,
         };
         let video = mime.starts_with("video/");
@@ -234,9 +236,9 @@ impl Backend {
     pub(super) fn mute(&self, on: bool) {
         self.command(c"set", c"mute", if on { c"yes" } else { c"no" });
     }
-    pub(super) fn seek(&self, seconds: f64) {
+    pub(super) fn seek(&mut self, seconds: f64) {
         if let Ok(value) = CString::new(seconds.to_string()) {
-            self.command(c"seek", &value, c"absolute+exact");
+            self.waiting_for_seek = self.command(c"seek", &value, c"absolute+exact");
         }
     }
 
@@ -281,6 +283,9 @@ impl Backend {
                 0 => break,
                 1 | 7 => bail!("Cannot decode this file with the installed codecs."),
                 8 => self.loaded = true,
+                // MPV_EVENT_PLAYBACK_RESTART is sent even while paused.
+                // The chosen frame can be far from the requested timestamp.
+                21 => self.waiting_for_seek = false,
                 _ => (),
             }
         }
@@ -291,7 +296,10 @@ impl Backend {
             seconds: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             ended: self.flag(c"eof-reached"),
-            buffering: !self.loaded || self.flag(c"paused-for-cache") || self.flag(c"seeking"),
+            buffering: self.waiting_for_seek
+                || !self.loaded
+                || self.flag(c"paused-for-cache")
+                || self.flag(c"seeking"),
         })
     }
 
@@ -434,7 +442,9 @@ mod tests {
             // pausing a running stream, time-pos includes device latency.
             ensure!(backend.flag(c"pause"), "Playback started without a request");
             backend.seek(1.5);
-            wait(&mut backend, |p| (p.seconds - 1.5).abs() < 0.1)?;
+            wait(&mut backend, |p| {
+                !p.buffering && (p.seconds - 1.5).abs() < 0.1
+            })?;
             backend.play(true);
             wait(&mut backend, |p| p.seconds > 1.75)?;
             backend.play(false);

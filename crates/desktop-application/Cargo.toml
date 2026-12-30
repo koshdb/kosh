@@ -58,6 +58,7 @@ ui-assets.workspace = true
 libc = "0.2"
 core-foundation = "0.10"
 core-video = "0.4"
+block = "0.1.6"
 objc = "0.2.7"
 raw-window-handle = "0.6.2"
 

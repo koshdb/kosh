@@ -186,7 +186,14 @@ def exercise(app, config, env, bucket):
         def slider():
             return region(250, 500, 965, 540)
 
-        time.sleep(0.8)
+        def clock_visible():
+            # The centered mm:ss display is narrower than the loading
+            # message. Ignore blank frames while the decoder is starting.
+            frame = clock()
+            columns = [i % 155 for i, lit in enumerate(frame) if lit]
+            return bool(columns) and 25 <= max(columns) - min(columns) <= 70
+
+        wait_for(clock_visible, "initial audio clock")
         start, unmuted = clock(), controls()
         press("m")
         wait_for(lambda: controls() != unmuted, "visible mute change")

@@ -195,7 +195,8 @@ jobs:
           New-Item -ItemType Directory $work | Out-Null
           $archive = Join-Path $work "player.7z"
           $url = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-$arch-20261210-git-afd386480c.7z"
-          Invoke-WebRequest $url -OutFile $archive
+          curl.exe --fail --silent --show-error --location --proto "=https" --proto-redir "=https" --retry 3 --retry-delay 10 --max-time 180 --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the media runtime" }
           if ((Get-FileHash $archive).Hash -ne $hash) { throw "Unexpected media runtime" }
           7z e $archive "-o$work" -r "*mpv-2.dll" -y
           if ($LASTEXITCODE -ne 0) { throw "Cannot extract media runtime" }

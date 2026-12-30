@@ -312,7 +312,6 @@ impl KoshWorkspace {
                 Button::new(("activity", i)).ghost().w_full().h(rems(2.45)).flex_none()
                     .justify_center().relative().cursor_pointer()
                     .text_color(if selected { theme.text_primary } else { theme.text_secondary })
-                    .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
                     .when(selected, |item| item.bg(theme.accent.opacity(0.09)).child(
                         div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(theme.accent)
                     ))

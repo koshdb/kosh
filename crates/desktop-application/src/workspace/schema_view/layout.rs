@@ -321,12 +321,29 @@ impl Layout {
         }
     }
 
-    pub fn shows_endpoints(&self, row: usize) -> bool {
-        self.edges.iter().any(|edge| {
-            edge.row == row
-                && edge.source_column.is_none_or(|col| self.cards[edge.from].fields.contains(&col))
-                && edge.target_column.is_none_or(|col| self.cards[edge.to].fields.contains(&col))
-        })
+    // Prioritize the selected endpoints without rebuilding the diagram.
+    // A self-reference may need both columns on the same card.
+    pub fn reveal_endpoints(&mut self, row: usize) -> bool {
+        let Some(edge) = self.edges.iter().find(|e| e.row == row) else {
+            return false;
+        };
+        for (slot, column) in [
+            (edge.from, edge.source_column),
+            (edge.to, edge.target_column),
+        ] {
+            let Some(column) = column else { continue };
+            let fields = &mut self.cards[slot].fields;
+            if !fields.contains(&column)
+                && let Some(old) = fields.iter_mut().rev().find(|field| {
+                    !(slot == edge.from && Some(**field) == edge.source_column
+                        || slot == edge.to && Some(**field) == edge.target_column)
+                })
+            {
+                *old = column;
+                fields.sort_unstable();
+            }
+        }
+        true
     }
 
     pub fn route(&self, edge: &Edge) -> [Pt; 4] {
@@ -409,5 +426,34 @@ impl Camera {
             (anchor.y - viewport.y * 0.5) * shift,
         );
         self.scale = next;
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_relationship_reveals_both_columns_in_place() {
+        let mut map = Layout {
+            cards: vec![Card {
+                id: 0,
+                origin: Pt { x: 127., y: 37. },
+                fields: (0..8).collect(),
+                hidden: 2,
+            }],
+            edges: vec![Edge {
+                row: 12,
+                from: 0,
+                to: 0,
+                source_column: Some(9),
+                target_column: Some(8),
+            }],
+            clipped: false,
+        };
+        assert!(map.reveal_endpoints(12));
+        assert_eq!(map.cards[0].fields, [0, 1, 2, 3, 4, 5, 8, 9]);
+        assert_eq!(map.cards[0].origin.x, 127.);
+        assert!(!map.reveal_endpoints(99));
     }
 }

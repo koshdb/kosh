@@ -215,6 +215,7 @@ pub(crate) struct CellInspectorState {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CachedTablePage {
+    pub(crate) page_size: usize,
     pub(crate) origin: ResultOrigin,
     pub(crate) result: QueryResult,
     pub(crate) fks: Vec<ForeignKeyInfo>,

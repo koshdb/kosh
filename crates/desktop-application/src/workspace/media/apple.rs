@@ -16,7 +16,14 @@ use objc::{
     runtime::{BOOL, NO, Object, YES},
     sel, sel_impl,
 };
-use std::{ffi::CString, ptr};
+use std::{
+    ffi::CString,
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -53,6 +60,7 @@ pub(super) struct Backend {
     item: StrongPtr,
     output: Option<StrongPtr>,
     surface: Option<CVPixelBuffer>,
+    seeking: Arc<AtomicBool>,
 }
 
 impl Backend {
@@ -106,6 +114,7 @@ impl Backend {
                 item,
                 output,
                 surface: None,
+                seeking: Arc::default(),
             })
         }
     }
@@ -125,12 +134,18 @@ impl Backend {
             let _: () = msg_send![*self.player,setMuted:value];
         }
     }
-    pub(super) fn seek(&self, seconds: f64) {
+    pub(super) fn seek(&mut self, seconds: f64) {
+        // Late completions for an interrupted seek cannot clear the new one.
+        self.seeking = Arc::new(AtomicBool::new(true));
+        let pending = self.seeking.clone();
+        let done = block::ConcreteBlock::new(move |_: BOOL| {
+            pending.store(false, Ordering::Release);
+        })
+        .copy();
         let zero = CMTime::at(0.);
         let time = CMTime::at(seconds);
         unsafe {
-            let _: () =
-                msg_send![*self.player,seekToTime:time toleranceBefore:zero toleranceAfter:zero];
+            let _: () = msg_send![*self.player,seekToTime:time toleranceBefore:zero toleranceAfter:zero completionHandler:done];
         }
     }
 
@@ -171,7 +186,7 @@ impl Backend {
                 seconds,
                 duration,
                 ended: duration > 0. && seconds >= duration - 0.001 && state == 0,
-                buffering: status == 0 || state == 1,
+                buffering: status == 0 || state == 1 || self.seeking.load(Ordering::Acquire),
             })
         }
     }
