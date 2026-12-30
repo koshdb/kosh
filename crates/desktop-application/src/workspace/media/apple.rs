@@ -145,7 +145,7 @@ impl Backend {
         let zero = CMTime::at(0.);
         let time = CMTime::at(seconds);
         unsafe {
-            let _: () = msg_send![*self.player,seekToTime:time toleranceBefore:zero toleranceAfter:zero completionHandler:done];
+            let _: () = msg_send![*self.player,seekToTime:time toleranceBefore:zero toleranceAfter:zero completionHandler:&*done];
         }
     }
 
