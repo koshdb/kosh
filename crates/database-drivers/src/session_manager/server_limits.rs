@@ -463,6 +463,9 @@ mod tests {
             EngineKind::SqlServer,
             EngineKind::ClickHouse,
             EngineKind::S3,
+            EngineKind::RabbitMq,
+            EngineKind::Jenkins,
+            EngineKind::Kubernetes,
             EngineKind::External("custom".into()),
         ] {
             let mut p = ConnectionProfile::new("test", engine);

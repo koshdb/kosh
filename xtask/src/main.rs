@@ -23,6 +23,9 @@ const FAMILIES: &[(&str, &str)] = &[
     ("clickhouse", "driver-clickhouse"),
     ("sqlserver", "driver-mssql"),
     ("s3", "driver-s3"),
+    ("rabbitmq", "driver-rabbitmq"),
+    ("jenkins", "driver-jenkins"),
+    ("kubernetes", "driver-kubernetes"),
 ];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const USAGE: &str =
@@ -244,7 +247,7 @@ mod tests {
 
     #[test]
     fn families_and_platforms() {
-        assert_eq!(options("build").unwrap().families.len(), 9);
+        assert_eq!(options("build").unwrap().families.len(), 12);
         let subset = options("verify --only mysql redis --target x86_64-pc-windows-msvc").unwrap();
         assert!(subset.action == Action::Verify);
         assert!(options("smoke").unwrap().action == Action::Smoke);

@@ -1,5 +1,7 @@
 //! Read-only folder browsing. Only explicit navigation or opening a file reads S3.
 use super::*;
+mod document;
+mod viewer;
 use anyhow::{Context as _, Result, ensure};
 use database_domain::{QueryResult, Value};
 use database_drivers::DatabaseSession;
@@ -9,7 +11,7 @@ use std::io::Cursor;
 use ui_components::{Disableable as _, input::Input};
 
 const CHUNK: usize = 256 * 1024;
-const MAX_IMAGE: u64 = 12 * 1024 * 1024;
+const MAX_PREVIEW: u64 = 12 * 1024 * 1024;
 const PAGE_SIZE: usize = 200;
 
 #[derive(Clone)]
@@ -111,16 +113,23 @@ pub(super) async fn read_chunk(
     }
 }
 
+struct Raster {
+    image: Arc<RenderImage>,
+    width: u32,
+    height: u32,
+    document: Option<document::Document>,
+}
+
 enum Opened {
     Text(String, bool),
-    Image(Arc<RenderImage>, u32, u32),
+    Image(Raster),
     Player(media::Player),
 }
 
 enum Preview {
     Text(Entity<InputState>, bool),
-    Image(Arc<RenderImage>, u32, u32),
-    Player(media::Player),
+    Image(Raster),
+    Player(Entity<media::Viewer>),
 }
 
 fn image_key(key: &str) -> bool {
@@ -161,20 +170,25 @@ fn decode_image(bytes: Vec<u8>) -> Result<Opened> {
         "Preview supports images up to 12 megapixels"
     );
     let img = image::DynamicImage::from_decoder(decoder)?;
-    let mut pixels = if width.max(height) > 2048 {
+    let pixels = if width.max(height) > 2048 {
         img.thumbnail(2048, 2048)
     } else {
         img
     }
     .into_rgba8();
+    Ok(Opened::Image(Raster {
+        image: render_image(pixels),
+        width,
+        height,
+        document: None,
+    }))
+}
+
+fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Ok(Opened::Image(
-        Arc::new(RenderImage::new([image::Frame::new(pixels)])),
-        width,
-        height,
-    ))
+    Arc::new(RenderImage::new([image::Frame::new(pixels)]))
 }
 
 fn decode_text(bytes: &[u8], truncated: bool) -> Result<String> {
@@ -202,20 +216,28 @@ async fn open(
             .await
             .map(Opened::Player);
     }
+    let mut pdf = entry
+        .key
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"));
     ensure!(
-        !image || size <= MAX_IMAGE,
-        "Image exceeds the 12 MiB preview limit"
+        !(image || pdf) || size <= MAX_PREVIEW,
+        "Images and PDFs can be previewed up to 12 MiB"
     );
-    let limit = if image { size } else { size.min(CHUNK as u64) };
-    ensure!(
-        limit <= CHUNK as u64 || entry.etag.is_some(),
-        "This endpoint did not supply an ETag for a multi-part preview"
-    );
+    let mut limit = if image || pdf {
+        size
+    } else {
+        size.min(CHUNK as u64)
+    };
     let mut data = Vec::with_capacity(limit as usize);
     while (data.len() as u64) < limit {
         // Finish any in-flight request so the worker's response stays in sync.
         // Once the view closes we must not schedule the next range.
         ensure!(request.strong_count() > 0, "Preview closed");
+        ensure!(
+            limit <= CHUNK as u64 || entry.etag.is_some(),
+            "This endpoint did not supply an ETag for a multi-part preview"
+        );
         let len = (limit as usize - data.len()).min(CHUNK);
         let chunk = read_chunk(
             &*session,
@@ -229,10 +251,19 @@ async fn open(
             chunk.len() == len,
             "Object size changed. Refresh the folder."
         );
+        if data.is_empty() && chunk.starts_with(b"%PDF-") {
+            ensure!(size <= MAX_PREVIEW, "PDF exceeds the 12 MiB preview limit");
+            pdf = true;
+            limit = size;
+        }
         data.extend_from_slice(&chunk);
     }
     ensure!(request.strong_count() > 0, "Preview closed");
-    if image {
+    if pdf {
+        tokio::task::spawn_blocking(move || document::render(Arc::new(data), 0))
+            .await?
+            .map(Opened::Image)
+    } else if image {
         tokio::task::spawn_blocking(move || decode_image(data)).await?
     } else {
         Ok(Opened::Text(
@@ -266,6 +297,8 @@ pub(super) struct Browser {
     listing: Listing,
     selected: usize,
     preview: Option<Preview>,
+    zoom: Option<u16>,
+    pan: ScrollHandle,
     request: Arc<()>,
     busy: bool,
     error: Option<String>,
@@ -284,6 +317,8 @@ impl Browser {
             listing: Listing::default(),
             selected: 0,
             preview: None,
+            zoom: None,
+            pan: ScrollHandle::new(),
             request: Arc::new(()),
             busy: false,
             error: None,
@@ -292,9 +327,13 @@ impl Browser {
     }
 
     fn clear_preview(&mut self, cx: &mut App) {
-        if let Some(Preview::Image(image, _, _)) = self.preview.take() {
-            cx.drop_image(image, None);
+        match self.preview.take() {
+            Some(Preview::Image(raster)) => cx.defer(move |cx| cx.drop_image(raster.image, None)),
+            Some(Preview::Player(viewer)) => viewer.update(cx, |v, cx| v.stop(cx)),
+            _ => {}
         }
+        self.zoom = None;
+        self.pan = ScrollHandle::new();
         self.request = Arc::new(());
         self.busy = false;
         self.error = None;
@@ -317,6 +356,23 @@ impl KoshWorkspace {
     pub(super) fn is_file_focus(&self, focus: &FocusHandle, cx: &App) -> bool {
         *focus == self.file_focus
             || matches!(self.files.as_ref().and_then(|b|b.preview.as_ref()),Some(Preview::Text(doc,_)) if doc.focus_handle(cx)==*focus)
+    }
+
+    pub(super) fn sync_media_visibility(&mut self, cx: &mut Context<Self>) {
+        if self
+            .files
+            .as_ref()
+            .is_some_and(|b| matches!(b.preview, Some(Preview::Player(_))))
+            && !self
+                .dock_area
+                .read(cx)
+                .is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx)
+        {
+            if let Some(b) = &mut self.files {
+                b.clear_preview(cx);
+            }
+            self.refresh_files(cx);
+        }
     }
 
     pub(super) fn clear_files(&mut self, cx: &mut App) {
@@ -526,7 +582,12 @@ impl KoshWorkspace {
                     return;
                 };
                 b.busy = false;
-                if !this.file_focus.is_focused(window) {
+                if !this.file_focus.is_focused(window)
+                    || !this
+                        .dock_area
+                        .read(cx)
+                        .is_panel_active_and_open(WorkspaceSection::Files.panel_id_name(), cx)
+                {
                     this.refresh_files(cx);
                     return;
                 }
@@ -541,24 +602,10 @@ impl KoshWorkspace {
                         doc.focus_handle(cx).focus(window);
                         b.preview = Some(Preview::Text(doc, truncated));
                     }
-                    Ok(Opened::Image(img, w, h)) => b.preview = Some(Preview::Image(img, w, h)),
-                    Ok(Opened::Player(mut player)) => {
-                        if let Some(finished) = player.completion() {
-                            cx.spawn_in(window, async move |this, cx| {
-                                let _ = finished.await;
-                                let _ =
-                                    this.update_in(cx, |this, _, cx| {
-                                        if this.files.as_ref().is_some_and(|b| {
-                                            req.ptr_eq(&Arc::downgrade(&b.request))
-                                        }) {
-                                            this.refresh_files(cx);
-                                        }
-                                    });
-                            })
-                            .detach();
-                        }
-                        cx.open_url(player.url());
-                        b.preview = Some(Preview::Player(player));
+                    Ok(Opened::Image(raster)) => b.preview = Some(Preview::Image(raster)),
+                    Ok(Opened::Player(player)) => {
+                        b.preview =
+                            Some(Preview::Player(cx.new(|cx| media::Viewer::new(player, cx))));
                     }
                     Err(err) => b.error = Some(err.to_string()),
                 }
@@ -625,6 +672,9 @@ impl KoshWorkspace {
         if key == "escape" && (b.preview.is_some() || b.busy || b.error.is_some()) {
             self.close_preview(window, cx);
             return true;
+        }
+        if b.preview.is_some() && !text && !mods.platform && !mods.control && !mods.alt {
+            return self.viewer_key(key, window, cx);
         }
         if b.preview.is_some() || text {
             return false;
@@ -743,35 +793,8 @@ impl KoshWorkspace {
                             .min_h_0()
                             .child(Input::new(doc).disabled(true).h_full()),
                     ),
-                Preview::Image(img, width, height) => pane
-                    .child(header.child(format!("{width} × {height}")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .p_2()
-                            .child(gpui::img(img.clone()).size_full()),
-                    ),
-                Preview::Player(player) => pane.child(header).child(
-                    v_flex()
-                        .flex_1()
-                        .gap_3()
-                        .items_center()
-                        .justify_center()
-                        .child(if player.is_active() {
-                            "Streaming to your browser"
-                        } else {
-                            "Playback session ended"
-                        })
-                        .child(div().text_xs().text_color(theme.text_muted).child(
-                            "Browser codec support varies. Playback expires after 10 idle minutes.",
-                        ))
-                        .child(
-                            Button::new("stop-stream")
-                                .label("Stop and return")
-                                .on_click(cx.listener(|this, _, w, cx| this.close_preview(w, cx))),
-                        ),
-                ),
+                Preview::Image(raster) => pane.child(header).child(self.raster_view(b, raster, cx)),
+                Preview::Player(player) => pane.child(header).child(player.clone()),
             }
             .into_any_element();
         }
@@ -910,7 +933,7 @@ impl KoshWorkspace {
                     Button::new("s3-open")
                         .compact()
                         .ghost()
-                        .label(if media { "Play in browser" } else { "Open" })
+                        .label(if media { "Play" } else { "Open" })
                         .tooltip("Open selected item • Enter")
                         .disabled(b.busy)
                         .on_click(cx.listener(|this, _, w, cx| this.open_file(w, cx))),
@@ -1099,6 +1122,13 @@ mod tests {
         image::DynamicImage::new_rgba8(3, 2)
             .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
             .unwrap();
-        assert!(matches!(decode_image(bytes), Ok(Opened::Image(_, 3, 2))));
+        assert!(matches!(
+            decode_image(bytes),
+            Ok(Opened::Image(Raster {
+                width: 3,
+                height: 2,
+                ..
+            }))
+        ));
     }
 }

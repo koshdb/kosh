@@ -714,7 +714,9 @@ impl KoshWorkspace {
     }
 
     pub(super) fn tab_in_overlay(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some() {
+        if self.pending_close.is_some() {
+            self.close_prompt_key("tab", window, cx);
+        } else if self.sheet.is_some() {
             self.sheet_key(if reverse { "backtab" } else { "tab" }, window, cx);
         } else if self.connection_modal.is_some() {
             self.cycle_modal_focus(reverse, window, cx);
@@ -807,6 +809,7 @@ impl KoshWorkspace {
         self.crash_report_modal = None;
         self.connection_modal = None;
         self.save_query_modal = None;
+        self.pending_close = None;
         self.table_designer_modal = None;
         self.commit_diff_modal = None;
         self.destructive_sql_modal = None;
@@ -991,6 +994,12 @@ impl KoshWorkspace {
         let mods = ev.keystroke.modifiers;
         let cmd_or_ctrl = primary_mod_held(mods);
 
+        if self.pending_close.is_some() {
+            self.close_prompt_key(key, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
         // Live shortcut recorder when user clicked a shortcut binding button
         if let Some(target_id) = self.recording_shortcut_id.clone() {
             if key == "escape" {
@@ -1010,6 +1019,12 @@ impl KoshWorkspace {
         }
 
         if self.sheet.is_some() {
+            // Keep text and IME input flowing through GPUI's focused editor.
+            if self.active_chart().is_some_and(|(chart, _)| chart.search_focused(window, cx))
+                && !matches!(key, "tab" | "up" | "down" | "escape")
+            {
+                return;
+            }
             self.sheet_key(if key == "tab" && mods.shift { "backtab" } else { key }, window, cx);
             cx.stop_propagation();
             return;
@@ -1124,7 +1139,7 @@ impl KoshWorkspace {
                             }
                             _ => {}
                         }
-                    } else if m.engine != EngineKind::S3 && m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
+                    } else if m.engine != EngineKind::S3 && !m.engine.is_service() && m.ro_focus.is_focused(window) && matches!(key, "space" | " " | "enter") {
                         m.read_only = !m.read_only;
                         handled_conn = true;
                     } else if m.offline_focus.is_focused(window) && matches!(key, "enter" | "space" | " ") {
@@ -1399,35 +1414,16 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
-        if shortcut_matches(cx, "toggle_left_dock", &ev.keystroke) {
-            if self.dock_area.read(cx).has_dock(DockPlacement::Left) {
-                self.dock_area
-                    .update(cx, |d, cx| d.toggle_dock(DockPlacement::Left, window, cx));
-            } else {
-                self.reveal_section(WorkspaceSection::Explorer, window, cx);
+        for (binding, edge, section) in [
+            ("toggle_left_dock", DockPlacement::Left, WorkspaceSection::Explorer),
+            ("toggle_bottom_dock", DockPlacement::Bottom, WorkspaceSection::DataGrid),
+            ("toggle_right_dock", DockPlacement::Right, WorkspaceSection::Inspector),
+        ] {
+            if shortcut_matches(cx, binding, &ev.keystroke) {
+                self.toggle_tool_window(edge, section, window, cx);
+                cx.stop_propagation();
+                return;
             }
-            cx.stop_propagation();
-            return;
-        }
-        if shortcut_matches(cx, "toggle_bottom_dock", &ev.keystroke) {
-            if self.dock_area.read(cx).has_dock(DockPlacement::Bottom) {
-                self.dock_area
-                    .update(cx, |d, cx| d.toggle_dock(DockPlacement::Bottom, window, cx));
-            } else {
-                self.reveal_section(WorkspaceSection::DataGrid, window, cx);
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if shortcut_matches(cx, "toggle_right_dock", &ev.keystroke) {
-            if self.dock_area.read(cx).has_dock(DockPlacement::Right) {
-                self.dock_area
-                    .update(cx, |d, cx| d.toggle_dock(DockPlacement::Right, window, cx));
-            } else {
-                self.reveal_section(WorkspaceSection::Inspector, window, cx);
-            }
-            cx.stop_propagation();
-            return;
         }
         if shortcut_matches(cx, "focus_sql_editor", &ev.keystroke) {
             self.reveal_section(WorkspaceSection::QueryEditor, window, cx);
@@ -1477,11 +1473,8 @@ impl KoshWorkspace {
             return;
         }
         if shortcut_matches(cx, "close_active_tab", &ev.keystroke) {
-            if self.tabs.len() > 1 {
-                self.tabs.remove(self.active_tab_idx);
-                let next = self.active_tab_idx.min(self.tabs.len() - 1);
-                self.activate_console_tab(next, true, window, cx);
-                self.schedule_console_save(window, cx);
+            if !self.close_catalog_tab(window, cx) {
+                self.request_close_documents(self.active_tab_idx, false, window, cx);
             }
             cx.stop_propagation();
             return;

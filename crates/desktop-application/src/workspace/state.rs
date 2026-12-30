@@ -160,7 +160,7 @@ impl QueryTab {
         tab.table_context = saved.table_context;
         tab.active_table_where = saved.active_table_where;
         tab.view = saved.view;
-        if tab.engine == EngineKind::S3 {
+        if tab.engine == EngineKind::S3 || tab.engine.is_service() {
             tab.view.reset_paging();
             tab.view.sort = None;
         }

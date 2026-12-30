@@ -9,7 +9,8 @@ from pathlib import Path
 from uuid import UUID
 from zipfile import ZipFile
 
-DRIVERS = {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis", "mysql", "sqlserver", "s3"}
+SERVICES = {"rabbitmq", "jenkins", "kubernetes"}
+DRIVERS = SERVICES | {"clickhouse", "duckdb", "libsql", "mongodb", "postgresql", "redis", "mysql", "sqlserver", "s3"}
 ARCHES = (("x86_64", "x64", "amd64"), ("aarch64", "arm64", "arm64"))
 PLATFORMS = ("apple-darwin", "pc-windows-msvc", "unknown-linux-gnu")
 
@@ -19,10 +20,18 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def families_for(version: str) -> set[str]:
+    # Preserve the original indexes for rollback verification.
+    if version == "0.6.3":
+        return (DRIVERS - SERVICES - {"mysql"}) | {"sqlite"}
+    if version == "0.6.4":
+        return DRIVERS - SERVICES
+    return DRIVERS
+
+
 def verify(version: str, assets: Path, metadata: Path) -> None:
     expected = set()
-    # Preserve verification of 0.6.3 when validating a rollback.
-    families = DRIVERS - {"mysql"} | {"sqlite"} if version == "0.6.3" else DRIVERS
+    families = families_for(version)
 
     def require(name: str) -> Path:
         path = assets / name
@@ -75,7 +84,7 @@ def verify(version: str, assets: Path, metadata: Path) -> None:
     extras = {item.name for item in assets.iterdir()} - expected
     if extras:
         raise ValueError(f"Unexpected release assets: {sorted(extras)}")
-    print(f"Checked {len(expected)} assets, including {len(ARCHES)*len(PLATFORMS)*len(DRIVERS)} native drivers")
+    print(f"Checked {len(expected)} assets, including {len(ARCHES)*len(PLATFORMS)*len(families)} native drivers")
 
 
 if __name__ == "__main__":

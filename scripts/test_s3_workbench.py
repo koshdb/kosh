@@ -2,6 +2,7 @@
 
 import argparse
 import http.server
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,40 @@ import threading
 import time
 import urllib.parse
 import uuid
+import wave
+
+
+def two_pages():
+    # Distinct solid colors let the test inspect the actual rendered pages.
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 128] /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 128 128] /Contents 6 0 R >>",
+    ]
+    for color in ("1 0 1", "0 1 0"):
+        data = f"{color} rg 0 0 128 128 re f\n"
+        objects.append(f"<< /Length {len(data)} >>\nstream\n{data}endstream")
+    document = "%PDF-1.4\n"
+    table = f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n"
+    for index, obj in enumerate(objects, 1):
+        table += f"{len(document):010} 00000 n \n"
+        document += f"{index} 0 obj\n{obj}\nendobj\n"
+    trailer = f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{len(document)}\n%%EOF\n"
+    return (document + table + trailer).encode("ascii")
+
+
+def silence():
+    data = io.BytesIO()
+    with wave.open(data, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(bytes(16000 * 2 * 6))
+    return data.getvalue()
+
+
+FRAME_WIDTH, FRAME_HEIGHT = 980, 600
 
 
 class Bucket(http.server.BaseHTTPRequestHandler):
@@ -103,7 +138,37 @@ def exercise(app, config, env, bucket):
     for key in ("ctrl+5", "Down", "Return"):
         press(key)
     expect(("chart.png",))
+    for key in ("1", "minus", "0", "Escape", "Down", "Return"):
+        press(key)
+    expect(("report.PDF",))
+
+    def pixels(color):
+        frame = Path(env["XDG_RUNTIME_DIR"]) / "Xvfb_screen0"
+        # Xvfb stores its depth-24 framebuffer after the XWD metadata as
+        # 32-bit pixels. Keep channel tests aligned and ignore the alpha byte.
+        raw = memoryview(frame.read_bytes())[-4 * FRAME_WIDTH * FRAME_HEIGHT:]
+        return sum((pixel & 0xFFFFFF) == color for pixel in raw.cast("I"))
+
+    first, second = 0xFF00FF, 0x00FF00
+    wait_for(lambda: pixels(first) > 8_000, "first PDF page")
+    original = pixels(first)
+    press("1")
+    press("minus")
+    wait_for(lambda: abs(pixels(first) - original) > 1_000, "zoomed PDF page")
+    press("0")
+    press("Next")
+    wait_for(lambda: pixels(first) < 4_000 and pixels(second) > 8_000, "second PDF page")
+    press("Prior")
+    wait_for(lambda: pixels(first) > 8_000, "previous PDF page")
     press("Escape")
+    expect()  # changing pages and zooming must not re-read the object
+    if "silence.wav" in bucket.objects:
+        press("Down")
+        press("Return")
+        expect(("silence.wav",))
+        for key in ("m", "space", "space", "Home", "Escape"):
+            press(key)
+        expect()
     press("BackSpace")
     expect(root)
     press("Next")
@@ -113,7 +178,8 @@ def exercise(app, config, env, bucket):
     press("ctrl+Return")
     assert not (config / "history.json").exists() or not json.loads((config / "history.json").read_bytes())
     expect()
-    print("S3 folders, UTF-8 selection, image range and paging shared one connection")
+    media = ", media playback" if "silence.wav" in bucket.objects else ""
+    print(f"S3 folders, UTF-8 selection, image zoom, PDF preview{media} and paging shared one connection")
 
 
 def run(args, bucket, home):
@@ -135,8 +201,8 @@ def run(args, bucket, home):
                XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
                XDG_RUNTIME_DIR=str(home / "run"), DBUS_SESSION_BUS_ADDRESS="unix:path=/dev/null")
     env.pop("WAYLAND_DISPLAY", None)
-    with subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", "980x600x24",
-                           "-nolisten", "tcp"], stdout=subprocess.PIPE, text=True) as display:
+    with subprocess.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{FRAME_WIDTH}x{FRAME_HEIGHT}x24",
+                           "-fbdir", str(home / "run"), "-nolisten", "tcp"], stdout=subprocess.PIPE, text=True) as display:
         try:
             env["DISPLAY"] = f":{int(display.stdout.readline())}"
             with subprocess.Popen([args.desktop.resolve()], env=env) as app:
@@ -153,11 +219,15 @@ def main():
     parser.add_argument("desktop", type=Path)
     parser.add_argument("driver", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--media", action="store_true", help="Also test the installed libmpv decoder")
     args = parser.parse_args()
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bucket) as bucket:
         bucket.requests = []
         bucket.objects = {"notes.txt": "Summary for 東京".encode(),
-                          "chart.png": Path("packaging/assets/kosh-256.png").read_bytes()}
+                          "chart.png": Path("packaging/assets/kosh-256.png").read_bytes(),
+                          "report.PDF": two_pages()}
+        if args.media:
+            bucket.objects["silence.wav"] = silence()
         threading.Thread(target=bucket.serve_forever, daemon=True).start()
         try:
             with tempfile.TemporaryDirectory(prefix="kosh-bucket-") as home:

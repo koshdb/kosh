@@ -1,5 +1,8 @@
-//! A single-object player. The browser handles codecs and native controls, while
-//! Kosh keeps the credentials, object key and driver session inside the app.
+//! Private single-object playback. The decoder receives only a per-preview
+//! loopback URL, never credentials, an S3 endpoint or a user-controlled URL.
+mod viewer;
+pub(super) use viewer::Viewer;
+
 use super::object_browser::read_chunk;
 use anyhow::{Context, Result, ensure};
 use database_domain::EngineKind;
@@ -40,6 +43,7 @@ pub(super) fn mime(key: &str) -> Option<&'static str> {
 }
 
 pub(super) struct Player {
+    kind: &'static str,
     url: String,
     server: tokio::task::AbortHandle,
     finished: Option<JoinHandle<()>>,
@@ -162,6 +166,7 @@ async fn listen(kind: &'static str, size: u64, reads: mpsc::Sender<Read>) -> Res
         }
     });
     Ok(Player {
+        kind,
         url,
         server: server.abort_handle(),
         finished: Some(server),

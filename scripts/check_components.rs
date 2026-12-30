@@ -62,6 +62,20 @@ const COMPONENTS: &[Mapping] = &[
         &[("plugins/kosh-tools", "packaging/plugins/kosh-tools")],
     ),
     (
+        "driver-jenkins",
+        &[(
+            "src/service_driver/resources/jenkins.rs",
+            "crates/database-drivers/src/service_driver/resources/jenkins.rs",
+        )],
+    ),
+    (
+        "driver-kubernetes",
+        &[(
+            "src/service_driver/resources/kubernetes.rs",
+            "crates/database-drivers/src/service_driver/resources/kubernetes.rs",
+        )],
+    ),
+    (
         "driver-libsql",
         &[
             (
@@ -106,6 +120,13 @@ const COMPONENTS: &[Mapping] = &[
         &[(
             "extension.toml",
             "packaging/extensions/query-recipes/extension.toml",
+        )],
+    ),
+    (
+        "driver-rabbitmq",
+        &[(
+            "src/service_driver/resources/rabbitmq.rs",
+            "crates/database-drivers/src/service_driver/resources/rabbitmq.rs",
         )],
     ),
     (

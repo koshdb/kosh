@@ -5,14 +5,15 @@ import json
 import subprocess
 from pathlib import Path
 
+from verify_release import families_for
+
 
 def verify_drivers(drivers, version):
     # The two wire-compatible pairs share an asset, not a connection.
-    expected = {"sqlite", "mysql", "mariadb", "postgresql", "redis", "valkey",
-                "clickhouse", "duckdb", "libsql", "mongodb", "sqlserver", "s3"}
+    included = {"mysql", "mariadb"} if version == "0.6.3" else {"sqlite"}
+    expected = families_for(version) | included | {"mariadb", "valkey"}
     if len(drivers) != len(expected) or {d["id"] for d in drivers} != expected:
         raise ValueError("Packaged executable is missing driver registrations")
-    included = {"mysql", "mariadb"} if version == "0.6.3" else {"sqlite"}
     for driver in drivers:
         builtin = driver["id"] in included
         downloadable = not builtin

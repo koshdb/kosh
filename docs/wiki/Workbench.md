@@ -6,9 +6,13 @@
 
 The Table workspace opens tables in the results dock. Use the left bar to switch between Explorer, Projects and Extensions. Select the active icon again to collapse its sidebar. Drag the divider to resize the sidebar. SQL, History, Inspector, DDL, SQL Diff, Plan, Tools and Settings stay docked. Hover the six dots at the upper left of a panel to see its name. Click the grip or press **Shift+F10** to select a panel, maximize it or minimize it to the shelf. Drag the grip toward an edge to split the workspace or to the middle of a panel to group them. To keep the traditional tab bars, select **Compact tabs** or **Full Header** in **Settings → Panel controls**.
 
+In the 0.6.5 preview, minimizing the last panel on an edge gives its space back to the work area. **Mod+3** brings Explorer back. **Mod+B** toggles the sidebar. **Mod+Shift+B** toggles the right dock, where new Table layouts keep Inspector and DDL. Saved layouts keep their existing panel positions.
+
 When the shelf is set to **Auto**, minimized panels and tabs appear under **Restore** in the left bar. If the left bar is off, a shelf appears when you minimize something. You can also use **Quick Open** and search for “Restore” followed by a panel or tab name. Selecting a different panel while maximized brings back the split when needed.
 
 With **Corner grip**, a single document has no tab row. Open another document to see the tab strip. Use **Ctrl+Tab** and **Ctrl+Shift+Tab** in the editor or grid to cycle through visible documents. In a split view the editor and table share one strip.
+
+In the preview, use the **×** on a document or **Mod+W** to close it. The last document stays open. Closing a tab with a draft or staged grid changes asks before discarding them. Press **Esc** to keep editing. Closing a tab does not undo database writes.
 
 Select the table name next to **WHERE**, the **SQL** icon in the left bar, or **… → Open SQL editor** for the editor and full grid toolbar. Choose **Table** in the editor to switch back. **… → Refresh current page** reruns the applied filter at the same offset. Switching views shares the same result and session. To keep the editor and grid visible together, choose a split layout in Settings. **Open Tables in Table View** controls new table tabs. **Show Activity Bar** is independent of the panel shelf. Existing dock layouts and per-tab choices are restored on launch.
 
@@ -121,7 +125,11 @@ In Marketplace, D opens drivers, E opens extensions, T opens themes and R opens 
 
 GitHub imports accept a single theme or snippet pack from a repository’s main or master branch. The importer allows up to 1,024 entries and 16 MiB, both compressed and expanded. It rejects links, scripts and native driver declarations. For code, inspect the files first and install a local folder only if you trust its contents. Use the Extensions panel to disable or remove an installed package before replacing it. Removal deletes the installed copy, so keep your source folder separately. Kosh keeps the last 256 script log messages in memory, up to 1,024 bytes each.
 
-The schema view shows the source and referenced tables side by side, with the linking columns highlighted. Select a row with the mouse or arrow keys. Click a table card to inspect its DDL, or press Enter for the source and R for the reference. Tables without foreign keys have a single card. The list shows up to 8,192 entries, using the catalog snapshot from when the view opened. Close and reopen after refreshing the schema. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition. Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
+### Schema diagram
+
+Press **Mod+Alt+D** to explore the cached schema. In the 0.6.5 preview, search for a table to center its relationships. Drag the background to move, use **+** and **−** to zoom and **0** to fit. Large schemas show up to 24 cards at a time. Use **L** for the relationship list. Select a link and press **Enter** for the source DDL or **R** for the target. A table without foreign keys still has a card. The list shows up to 8,192 entries. Refresh the schema and reopen the diagram to pick up structural changes. Kosh synthesizes DDL from cached metadata when the driver did not supply the original definition.
+
+Press C or click **Copy DOT** for a Graphviz graph of the cached schema, including tables without foreign keys. Export includes identifiers and types, and omits rows, comments and stored DDL. The graph is limited to 500 tables and approximately 1 MiB. It resolves references within the same database and skips unresolved targets.
 
 The registry shows package versions and publisher-declared permissions. Select a listing and press Enter to open its exact source revision in your browser. Browsing the list works offline and installs nothing. Permissions describe intended access and do not restrict a native program. See [component maintenance and registration](Components.md).
 

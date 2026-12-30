@@ -234,6 +234,14 @@ impl Dock {
         cx.notify();
     }
 
+    pub(super) fn is_visible(&self, cx: &App) -> bool {
+        self.open && match &self.panel {
+            DockItem::Tabs { view, .. } => !view.read(cx).panels.is_empty(),
+            DockItem::Split { view, .. } => !view.read(cx).panels.is_empty(),
+            _ => true,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -268,6 +276,7 @@ impl Dock {
             item.set_collapsed(!open, window, cx);
             let _ = dock.dock_area.update(cx, |_, cx| {
                 cx.emit(super::DockEvent::LayoutChanged);
+                cx.notify();
             });
         });
         cx.notify();
@@ -372,6 +381,7 @@ impl Dock {
             self.resizing = false;
             let _ = self.dock_area.update(cx, |_, cx| {
                 cx.emit(super::DockEvent::LayoutChanged);
+                cx.notify();
             });
         }
     }

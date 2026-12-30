@@ -31,6 +31,20 @@
       ]
     },
     {
+      "id": "koshdb/jenkins",
+      "kind": "driver",
+      "name": "Jenkins",
+      "version": "0.6.5",
+      "repository": "https://github.com/koshdb/driver-jenkins",
+      "revision": "38bc4fa8d79ab251a513a6122a504768a7ec8436",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
+      ]
+    },
+    {
       "id": "koshdb/kosh-tools",
       "kind": "plugin",
       "name": "Kosh Tools",
@@ -41,6 +55,20 @@
       "permissions": [
         "native-code",
         "local-files"
+      ]
+    },
+    {
+      "id": "koshdb/kubernetes",
+      "kind": "driver",
+      "name": "Kubernetes",
+      "version": "0.6.5",
+      "repository": "https://github.com/koshdb/driver-kubernetes",
+      "revision": "2d8efb91c7ba93feb2ba60d22afa352af4c264cb",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
       ]
     },
     {
@@ -112,6 +140,20 @@
       "revision": "c7e2096682057b2a3f55c2bcd5ba82363a5fefb6",
       "ownerId": 366121442,
       "permissions": []
+    },
+    {
+      "id": "koshdb/rabbitmq",
+      "kind": "driver",
+      "name": "RabbitMQ",
+      "version": "0.6.5",
+      "repository": "https://github.com/koshdb/driver-rabbitmq",
+      "revision": "b9b875b0620f152fa6dcb7665ab43dcfa3411698",
+      "ownerId": 366121442,
+      "permissions": [
+        "native-code",
+        "database",
+        "network"
+      ]
     },
     {
       "id": "koshdb/redis",

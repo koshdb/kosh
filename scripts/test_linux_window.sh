@@ -42,7 +42,7 @@ exercise_keyboard() {
     local output="$1" previous="" name key pixels rc
     local frames=(layout workspace activities activity-next activity-mcp activity-back drivers extensions themes registry closed sessions profile select-edit edit limit saved)
     if [[ ${2:-} == restored ]]; then
-        frames=(table panel-menu dismissed reopened minimized restored combined table-only sql quick-open draft worksheet projects packages files)
+        frames=(table explorer explorer-menu explorer-hidden explorer-shown sidebar-hidden sidebar-shown grid panel-menu dismissed reopened minimized restored combined table-only sql quick-open draft worksheet close-draft keep-editing reopen-draft discard-edits projects packages files)
     fi
     mkdir -p "$output"
     xdotool windowfocus --sync "$window"
@@ -53,8 +53,11 @@ exercise_keyboard() {
         case "$name" in
             layout|table) key="" ;;
             workspace|closed|dismissed) key=Escape ;;
-            panel-menu|reopened) key=shift+F10 ;;
-            minimized)
+            explorer|explorer-shown) key=ctrl+3 ;;
+            grid) key=ctrl+2 ;;
+            sidebar-hidden|sidebar-shown) key=ctrl+b ;;
+            explorer-menu|panel-menu|reopened) key=shift+F10 ;;
+            minimized|explorer-hidden)
                 xdotool key --clearmodifiers --delay 150 Up
                 key=Return
                 ;;
@@ -68,6 +71,18 @@ exercise_keyboard() {
             quick-open) key=ctrl+p ;;
             draft)
                 xdotool type --clearmodifiers --delay 12 'Restore Draft'
+                key=Return
+                ;;
+            close-draft)
+                xdotool key --clearmodifiers --delay 180 ctrl+1
+                xdotool type --clearmodifiers --delay 24 'unsaved'
+                key=ctrl+w
+                ;;
+            keep-editing) key=Escape ;;
+            reopen-draft) key=ctrl+w ;;
+            discard-edits)
+                # Tab must stay in the confirmation dialog, away from the app menu.
+                xdotool key --clearmodifiers --delay 180 Tab
                 key=Return
                 ;;
             activities) key=ctrl+9 ;;
@@ -117,6 +132,60 @@ exercise_keyboard() {
             fi
         fi
         previous="$output/$name.png"
+        if [[ $name == keep-editing || $name == discard-edits ]]; then
+            python3 - "$XDG_CONFIG_HOME/kosh/console_tabs.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+keep = sys.argv[2] == "keep-editing"
+for _ in range(40):
+    state = json.loads(Path(sys.argv[1]).read_bytes())
+    tabs = state["tabs"]
+    if (len(tabs) == 2 + keep
+            and [t["title"] for t in tabs[:2]] == ["Orders", "Query"]
+            and (not keep or (state["active_idx"] == 2 and "unsaved" in tabs[2]["sql"]))):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Draft or neighboring tabs incorrect after {sys.argv[2]}")
+PY
+        fi
+        if [[ $name == explorer-hidden || $name == explorer-shown || $name == sidebar-* ]]; then
+            # Removing the last dock tab and hiding a whole sidebar must both
+            # reclaim its space. A blank but still open Explorer failed this test.
+            python3 - "$XDG_CONFIG_HOME/kosh/workspace_layout.json" "$name" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+layout = Path(sys.argv[1])
+key = sys.argv[2]
+removed = key == "explorer-hidden"
+visible = key.endswith("-shown")
+expected = [["KoshExplorerPanel", "left"]] if removed else []
+for _ in range(40):
+    state = json.loads(layout.read_bytes()) if layout.exists() else {}
+    left = state.get("dock_area", {}).get("left_dock", {})
+    if (state.get("minimized_panels") == expected and left.get("open") == visible
+            and ("KoshExplorerPanel" in json.dumps(left)) != removed and left["size"] > 0):
+        break
+    time.sleep(0.1)
+else:
+    raise SystemExit(f"Explorer did not settle after {key}")
+PY
+            if [[ $name == sidebar-hidden ]]; then
+                # The header and shelf change. Compare only the center of the
+                # document, including its position, across both hidden states.
+                for frame in explorer-hidden sidebar-hidden; do
+                    convert "$output/$frame.png" -crop 500x230+110+125 +repage "$HOME/$frame.png"
+                done
+                rc=0
+                pixels="$(compare -fuzz 5% -metric AE "$HOME/explorer-hidden.png" "$HOME/sidebar-hidden.png" null: 2>&1)" || rc=$?
+                if (( rc > 1 )) || ! awk -v n="$pixels" 'BEGIN { exit !(n+0 < 500) }'; then
+                    echo "Sidebar still reserves space after minimize ($pixels pixels differ)" >&2
+                    exit 1
+                fi
+            fi
+        fi
         if [[ $name == minimized || $name == restored ]]; then
             # Check the saved placement as well as the rendered frame.
             python3 - "$XDG_CONFIG_HOME/kosh/workspace_layout.json" "$name" <<'PY'
