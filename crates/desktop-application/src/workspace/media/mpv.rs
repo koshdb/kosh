@@ -173,6 +173,10 @@ impl Backend {
             (c"demuxer-max-back-bytes", c"1MiB"),
             (c"vd-lavc-threads", c"2"),
             (c"audio-display", c"no"),
+            // Headless test runners have no sound device. Decode and clock
+            // the real audio stream without sending sound to a speaker.
+            #[cfg(test)]
+            (c"ao", c"null"),
             (c"sid", c"no"),
             (c"vo", c"libmpv"),
             (c"vid", if video { c"auto" } else { c"no" }),
@@ -367,7 +371,88 @@ impl Drop for Backend {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::{Read, listen};
     use super::*;
+    use std::time::Duration;
+    use tokio::{sync::mpsc, time::timeout};
+
+    // Three seconds of mono 16-bit PCM, with no external audio assets.
+    fn silence() -> Vec<u8> {
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(96036_u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]);
+        wav.extend(16000_u32.to_le_bytes());
+        wav.extend(32000_u32.to_le_bytes());
+        wav.extend([2, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(96000_u32.to_le_bytes());
+        wav.resize(96044, 0);
+        wav
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a compatible libmpv 2 runtime"]
+    async fn native_preview_playback() -> Result<()> {
+        // The MOV contains 90 synthetic 160x90 grayscale frames at 30 fps.
+        let movie = include_bytes!("../../../tests/fixtures/grayscale.mov");
+        for (kind, data) in [
+            ("audio/wav", silence()),
+            ("video/quicktime", movie.to_vec()),
+        ] {
+            let (tx, mut rx) = mpsc::channel::<Read>(1);
+            let player = listen(kind, data.len() as u64, tx).await?;
+            let reader = tokio::spawn(async move {
+                while let Some(read) = rx.recv().await {
+                    let start = read.offset as usize;
+                    let _ = read.reply.send(data[start..start + read.length].to_vec());
+                }
+            });
+            let mut backend = Backend::new(&format!("{}/content", player.url()), kind)?;
+            backend.mute(true);
+            let wait = |backend: &mut Backend, check: fn(&Position) -> bool| -> Result<()> {
+                let deadline = std::time::Instant::now() + Duration::from_secs(12);
+                loop {
+                    let state = backend.read()?;
+                    if check(&state) {
+                        return Ok(());
+                    }
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "Timed out playing {kind} at {} of {} seconds",
+                        state.seconds,
+                        state.duration
+                    );
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            };
+            wait(&mut backend, |p| {
+                !p.buffering && (p.duration - 3.).abs() < 0.1
+            })?;
+            backend.play(true);
+            wait(&mut backend, |p| p.seconds > 0.25)?;
+            backend.play(false);
+            backend.seek(1.5);
+            wait(&mut backend, |p| (p.seconds - 1.5).abs() < 0.1)?;
+            backend.play(true);
+            wait(&mut backend, |p| p.ended)?;
+            if kind.starts_with("video/") {
+                ensure!(backend.image.is_some(), "Missing decoded video frame");
+            }
+            backend.seek(0.);
+            backend.play(true);
+            wait(&mut backend, |p| {
+                !p.ended && p.seconds > 0.05 && p.seconds < 1.5
+            })?;
+            drop(backend);
+            drop(player);
+            timeout(Duration::from_secs(3), reader).await??;
+            println!("{kind} decoded, sought, replayed and closed");
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_known_containers_are_enabled() {
         assert_eq!(demuxer("audio/wav").unwrap(), c"wav");

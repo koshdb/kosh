@@ -180,6 +180,31 @@ jobs:
         run: |
           cargo test --locked -p extension-runtime --test marketplace
           cargo test --release --locked -p desktop-application --target ${{ matrix.target }} packaged_marketplace -- --ignored
+      - name: Verify native WAV and H.264 playback
+        shell: pwsh
+        run: |
+          $arch = "${{ matrix.file_arch }}"
+          $hash = @{
+            x86_64 = "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5"
+            aarch64 = "2d6c2be4386b90a7f93340df0382272b16769849e1002a055a85dbc7a31786d9"
+          }[$arch]
+          $work = Join-Path $env:RUNNER_TEMP "preview-test"
+          New-Item -ItemType Directory $work | Out-Null
+          $archive = Join-Path $work "player.7z"
+          $url = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-$arch-20261210-git-afd386480c.7z"
+          Invoke-WebRequest $url -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne $hash) { throw "Unexpected media runtime" }
+          7z e $archive "-o$work" -r "*mpv-2.dll" -y
+          if ($LASTEXITCODE -ne 0) { throw "Cannot extract media runtime" }
+          $dll = @(Get-ChildItem $work -Filter "*mpv-2.dll")
+          if ($dll.Count -ne 1) { throw "Missing media runtime" }
+          $tests = cargo test --locked --release -p desktop-application --lib --target ${{ matrix.target }} --no-run --message-format=json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.profile.test }
+          if ($LASTEXITCODE -ne 0 -or @($tests).Count -ne 1) { throw "Missing test binary" }
+          $exe = Join-Path $work "playback.exe"
+          Copy-Item $tests.executable $exe
+          $report = & $exe native_preview_playback --ignored --nocapture
+          $report | Write-Output
+          if ($LASTEXITCODE -ne 0 -or !($report -match "1 passed")) { throw "Playback failed" }
       - run: cargo build --release --locked --target ${{ matrix.target }} -p desktop-application
         env:
           KOSH_VERSION: ${{ needs.meta.outputs.version }}
@@ -578,8 +603,10 @@ jobs:
 
             ### Highlights
             - SQLite is ready offline. Install other drivers from Marketplace as needed. MySQL and MariaDB share one verified package.
-            - Browse S3 folders and preview text and images. Stream audio or video with the controls in your browser.
+            - Browse S3 folders, select text, zoom images and page through PDFs. In-app playback uses AVFoundation on macOS and an optional libmpv 2 runtime on Windows and Linux.
             - Open tables directly in a grid, filter rows and page through results. Use the corner handle on a single panel to move it or open its actions.
+            - Minimize a panel to reclaim space. Explore relationships and DDL with Mod+Alt+D.
+            - Browse queues, jobs and workloads with read-only RabbitMQ, Jenkins and Kubernetes drivers.
             - Shared sessions release idle connections. Check the connection state before reconnecting.
             - Press Mod+9 to open activity menus or Mod+4 to show SQL and results together.
 
@@ -587,7 +614,7 @@ jobs:
             | Channel / Platform | Install Command / Package |
             | --- | --- |
             | **macOS (Homebrew Tap)** | `brew install --cask koshdb/tap/kosh` (`.dmg`, `.pkg`, `.tar.gz`) |
-            | **Windows (Scoop / Choco)** | `scoop install kosh` · `choco install kosh` (`.msi`, `.msix`, `-setup.exe`, `.zip`) |
+            | **Windows (Scoop / Choco)** | `scoop bucket add koshdb https://github.com/koshdb/scoop-bucket` then `scoop install koshdb/kosh` · `choco install kosh` (`.msi`, `.msix`, `-setup.exe`, `.zip`) |
             | **Linux** | `.flatpak`, `.AppImage`, `.deb`, `.rpm`, `.tar.gz` |
 
             Documentation & Guides: [`docs/wiki/Home.md`](https://github.com/koshdb/kosh/blob/main/docs/wiki/Home.md) · Security Policy: [`SECURITY.md`](https://github.com/koshdb/kosh/blob/main/SECURITY.md)
