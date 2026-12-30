@@ -4,7 +4,7 @@
 
 ## Upgrading
 
-The installer includes SQLite. Open Marketplace with **Cmd/Ctrl+7** to install a matching driver for another engine. Existing connections keep their settings. For offline installation, download the package for the exact desktop version, operating system and CPU architecture. [Read the driver guide](Database-Drivers.md).
+The installer includes SQLite. Open Marketplace with **Cmd/Ctrl+7** to install a matching driver for another engine. Existing connections keep their settings. For [offline installation](Workbench.md#install-a-driver-offline), copy the matching [driver](https://kosh.cc.cd/drivers/) to the target machine. Match the Kosh version, operating system and CPU architecture. Open the driver in Marketplace and press **F** to select the file. [Driver guide](Database-Drivers.md).
 
 ## Sessions
 
