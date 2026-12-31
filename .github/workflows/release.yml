@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build (e.g. v0.6.5)"
+        description: "Release tag to build (e.g. v0.6.6)"
         required: true
-        default: "v0.6.5"
+        default: "v0.6.6"
       intel_rehearsal:
         description: "Run macOS verification on Intel when Apple silicon hosts are unavailable (rehearsals only)"
         type: boolean
@@ -140,6 +140,7 @@ jobs:
           set --
           if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
           python3 scripts/test_desktop_session.py "target/$target/release/examples/session-check" "$@"
+          python3 scripts/test_desktop_session.py "target/$target/release/examples/session-check" --panels
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-macos-universal
@@ -357,6 +358,7 @@ jobs:
           set --
           if [[ "$ENFORCE_MEMORY" = true ]]; then set -- --require-budget; fi
           python scripts/test_desktop_session.py "target/$target/release/examples/session-check.exe" "$@"
+          python scripts/test_desktop_session.py "target/$target/release/examples/session-check.exe" --panels
       - uses: actions/upload-artifact@v7
         with:
           name: kosh-windows-${{ matrix.file_arch }}
@@ -607,6 +609,9 @@ jobs:
             Native GPU-accelerated multi-database IDE built with Rust & GPUI.
 
             ### Highlights
+            - Press Mod+Alt+O to pop a panel into its own window. Close it to dock it again with the same session and pending edits.
+            - Scroll narrow panels horizontally. Hold Alt or Option while selecting control labels to copy their text without activating them.
+            - Move lines with Alt+Up or Alt+Down. Edit SQL and scripts with paired brackets, indentation and undoable line commands.
             - SQLite is ready offline. Install other drivers from Marketplace as needed. MySQL and MariaDB share one verified package.
             - Browse S3 folders, select text, zoom images and page through PDFs. In-app playback uses AVFoundation on macOS and an optional libmpv 2 runtime on Windows and Linux.
             - Open tables directly in a grid, filter rows and page through results. Use the corner handle on a single panel to move it or open its actions.

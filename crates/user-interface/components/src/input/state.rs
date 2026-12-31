@@ -265,6 +265,7 @@ pub struct InputState {
     pub(super) text: Rope,
     pub(super) text_wrapper: TextWrapper,
     pub(super) history: History<Change>,
+    pub(super) pairs: super::editing::Pairs,
     pub(super) blink_cursor: Entity<BlinkCursor>,
     pub(super) loading: bool,
     /// Range in UTF-8 length for the selected text.
@@ -359,6 +360,7 @@ impl InputState {
             text_wrapper: TextWrapper::new(text_style.font(), window.rem_size(), None),
             blink_cursor,
             history,
+            pairs: Default::default(),
             selected_range: Selection::default(),
             search_panel: None,
             searchable: false,
@@ -600,6 +602,7 @@ impl InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.history.clear();
         self.history.ignore = true;
         let was_disabled = self.disabled;
         self.disabled = false;
@@ -987,46 +990,10 @@ impl InputState {
             .unwrap_or(0)
     }
 
-    /// Get indent string of next line.
-    ///
-    /// To get current and next line indent, to return more depth one.
-    pub(super) fn indent_of_next_line(&mut self) -> String {
-        if self.mode.is_single_line() {
-            return "".into();
-        }
-
-        let mut current_indent = String::new();
-        let mut next_indent = String::new();
-        let current_line_start_pos = self.start_of_line();
-        let next_line_start_pos = self.end_of_line();
-        for c in self.text.slice(current_line_start_pos..).chars() {
-            if !c.is_whitespace() {
-                break;
-            }
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            current_indent.push(c);
-        }
-
-        for c in self.text.slice(next_line_start_pos..).chars() {
-            if !c.is_whitespace() {
-                break;
-            }
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            next_indent.push(c);
-        }
-
-        if next_indent.len() > current_indent.len() {
-            next_indent
-        } else {
-            current_indent
-        }
-    }
-
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delete_pair(window, cx) {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor()), cx)
         }
@@ -1151,15 +1118,7 @@ impl InputState {
         if self.mode.is_multi_line() {
             // Cmd/Ctrl+Enter triggers execution/submit without mutating editor text with a newline.
             if !action.secondary {
-                let indent = if self.mode.is_code_editor() {
-                    self.indent_of_next_line()
-                } else {
-                    "".to_string()
-                };
-
-                // Add newline and indent
-                let new_line_text = format!("\n{}", indent);
-                self.replace_text_in_range_silent(None, &new_line_text, window, cx);
+                self.insert_newline(window, cx);
                 self.pause_blink_cursor(cx);
             }
         } else {
@@ -1488,6 +1447,7 @@ impl InputState {
             return;
         }
 
+        self.history.discard_redo();
         let old_text = text.slice(range.clone()).to_string();
         let new_range = range.start..range.start + new_text.len();
 
@@ -1824,7 +1784,11 @@ impl InputState {
         });
     }
 
-    pub(super) fn on_key_down(&mut self, _: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pair_key(event, window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
         self.pause_blink_cursor(cx);
     }
 
@@ -2070,6 +2034,7 @@ impl EntityInputHandler for InputState {
             }
         }
 
+        self.pairs.update(&range, new_text.len());
         self.push_history(&old_text, &range, new_text);
         self.history.end_grouping();
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
@@ -2150,6 +2115,7 @@ impl EntityInputHandler for InputState {
         }
         self.mode.update_auto_grow(&self.text_wrapper);
         self.history.start_grouping();
+        self.pairs.update(&range, new_text.len());
         self.push_history(&old_text, &range, new_text);
         cx.notify();
     }

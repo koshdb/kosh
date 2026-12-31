@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod editing;
+
 fn fixture(isolated: bool) -> (tempfile::TempDir, Arc<ExtensionHost>) {
     let home = tempfile::tempdir().expect("temporary session directory");
     let root = home.path();
@@ -173,6 +175,7 @@ pub fn measure_session() {
             for success in [false, true] {
                 if panels && success {
                     verify_panel_windows(&this, cx).await;
+                    editing::verify(cx).await;
                 }
                 this.update_in(cx, |ws, window, cx| {
                     assert_eq!(ws.history[0].rows, 2);

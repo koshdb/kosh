@@ -161,6 +161,7 @@ fn launch(
         let upd = updater.clone();
 
         cx.open_window(opts, |window, cx| {
+            window.enable_label_selection();
             #[cfg(target_os = "linux")]
             {
                 window.set_window_title("Kosh");

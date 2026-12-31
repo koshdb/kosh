@@ -230,6 +230,7 @@ impl KoshWorkspace {
         let editor = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
                 .code_editor(lang)
+                .soft_wrap(false)
                 .line_number(prefs.show_line_numbers)
                 .searchable(true)
                 .tab_size(TabSize {
@@ -2454,6 +2455,7 @@ impl KoshWorkspace {
             ed_ent.update(cx, |ed, cx| {
                 let mut next = InputState::new(window, cx)
                     .code_editor(if ext == "json" { "json" } else { "text" })
+                    .soft_wrap(false)
                     .line_number(self.prefs.show_line_numbers)
                     .searchable(true)
                     .default_value(text.clone());
@@ -2512,83 +2514,31 @@ impl KoshWorkspace {
         cx.notify();
     }
 
-    pub(super) fn toggle_comment_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.query_target_available(window, cx) {
-            return;
-        }
-        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
-        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
-            return;
-        };
-        let Some(editor) = tab.editor.clone() else {
-            return;
-        };
-        let prefix = if tab.engine == EngineKind::MongoDb {
-            "// "
+    pub(super) fn edit_active_lines(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use ui_components::input::LineEdit;
+        let tools = [
+            (&self.ddl_editor, "--"),
+            (&self.inspector_input, "//"),
+            (&self.script_console_input, "//"),
+            (&self.tool_input, "//"),
+        ];
+        let (editor, prefix) = if let Some((editor, prefix)) = tools.into_iter()
+            .find(|(ed, _)| ed.focus_handle(cx).is_focused(window))
+        {
+            (editor.clone(), prefix)
         } else {
-            "-- "
+            let Some(tab) = self.tabs.get(self.active_tab_idx) else { return };
+            let Some(editor) = tab.editor.as_ref().filter(|ed| ed.focus_handle(cx).is_focused(window)) else { return };
+            (editor.clone(), if tab.engine == EngineKind::MongoDb { "//" } else { "--" })
         };
-        editor.update(cx, |ed, cx| {
-            let raw = ed.value().to_string();
-            let pos = ed.cursor_position();
-            let sel = ed.selected_text_range_bytes();
-            let mut lines: Vec<String> = raw.split('\n').map(str::to_string).collect();
-            if lines.is_empty() {
-                return;
-            }
-            let start_line = if sel.start < sel.end {
-                raw[..sel.start.min(raw.len())].matches('\n').count()
-            } else {
-                (pos.line as usize).min(lines.len() - 1)
-            };
-            let end_line = if sel.start < sel.end {
-                raw[..sel.end.min(raw.len())].matches('\n').count()
-            } else {
-                start_line
-            };
-            let all_commented = (start_line..=end_line.min(lines.len() - 1))
-                .all(|i| lines[i].trim_start().starts_with(prefix.trim()));
-            for i in start_line..=end_line.min(lines.len() - 1) {
-                let line = &lines[i];
-                if all_commented {
-                    let trimmed = line.trim_start();
-                    let lead = line.len() - trimmed.len();
-                    let after = trimmed
-                        .strip_prefix(prefix)
-                        .or_else(|| trimmed.strip_prefix(prefix.trim()))
-                        .unwrap_or(trimmed);
-                    lines[i] = format!("{}{}", &line[..lead], after);
-                } else {
-                    lines[i] = format!("{prefix}{line}");
-                }
-            }
-            ed.set_value(lines.join("\n"), window, cx);
-            ed.set_cursor_position(pos, window, cx);
-        });
-        cx.notify();
-    }
-
-    pub(super) fn duplicate_line_active_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.query_target_available(window, cx) {
-            return;
-        }
-        self.ensure_tab_hydrated(self.active_tab_idx, window, cx);
-        let Some(editor) = self.tabs.get(self.active_tab_idx).and_then(|t| t.editor.clone()) else {
-            return;
+        let command = match action {
+            "duplicate_line" => LineEdit::Duplicate,
+            "toggle_comment" => LineEdit::ToggleComment(prefix),
+            "move_line_up" => LineEdit::MoveUp,
+            "move_line_down" => LineEdit::MoveDown,
+            _ => return,
         };
-        editor.update(cx, |ed, cx| {
-            let raw = ed.value().to_string();
-            let mut pos = ed.cursor_position();
-            let mut lines: Vec<String> = raw.split('\n').map(str::to_string).collect();
-            let ix = (pos.line as usize).min(lines.len().saturating_sub(1));
-            if let Some(copy_line) = lines.get(ix).cloned() {
-                lines.insert(ix + 1, copy_line);
-                pos.line = (ix + 1) as u32;
-                ed.set_value(lines.join("\n"), window, cx);
-                ed.set_cursor_position(pos, window, cx);
-            }
-        });
-        cx.notify();
+        editor.update(cx, |ed, cx| ed.edit_lines(command, window, cx));
     }
 
     pub(super) fn refresh_active_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

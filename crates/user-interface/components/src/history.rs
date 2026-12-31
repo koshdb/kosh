@@ -91,6 +91,16 @@ where
         self.version
     }
 
+    /// Keep structural editor commands separate from adjacent typing.
+    pub(crate) fn break_group(&mut self) {
+        self.end_grouping();
+        self.version += 1;
+    }
+
+    pub(crate) fn discard_redo(&mut self) {
+        self.redos.clear();
+    }
+
     /// Get the current version number.
     pub fn version(&self) -> usize {
         self.version

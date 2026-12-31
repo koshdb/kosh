@@ -63,6 +63,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.6.6" date="2026-12-31">
+      <description>
+        <p>Pop a panel into a separate window and dock it again without losing edits. Scroll narrow panels horizontally, select interface text and edit scripts with matching brackets and indentation.</p>
+      </description>
+    </release>
     <release version="0.6.5" date="2026-12-30">
       <description>
         <p>Reclaim workspace when hiding a panel, inspect foreign keys in the schema diagram and preview PDFs in Files. Browse RabbitMQ, Jenkins and Kubernetes with optional read-only drivers.</p>

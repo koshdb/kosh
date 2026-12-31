@@ -383,6 +383,7 @@ impl KoshWorkspace {
         let inspector_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .code_editor("json")
+                .soft_wrap(false)
                 .line_number(true)
                 .searchable(true)
                 .default_value("// Select a cell in the Data Grid to inspect, edit, or view FK links.")
@@ -390,6 +391,7 @@ impl KoshWorkspace {
         let ddl_editor = cx.new(|cx| {
             InputState::new(window, cx)
                 .code_editor("sql")
+                .soft_wrap(false)
                 .line_number(true)
                 .searchable(true)
                 .default_value("-- Select any Table, View, or Routine in Explorer to inspect its DDL.")
@@ -397,6 +399,7 @@ impl KoshWorkspace {
         let script_console_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .code_editor("text")
+                .soft_wrap(false)
                 .line_number(true)
                 .searchable(true)
                 .default_value(
@@ -414,6 +417,7 @@ impl KoshWorkspace {
         let tool_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .code_editor("json")
+                .soft_wrap(false)
                 .line_number(true)
                 .searchable(true)
                 .default_value("{\"kosh\":\"fast\",\"rust\":true,\"extensions\":[\"rhai\",\"sdk\"]}")
