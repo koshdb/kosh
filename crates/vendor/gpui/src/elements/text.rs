@@ -49,7 +49,7 @@ impl Element for &'static str {
         _window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self)
+        text_layout.prepaint(bounds, self, _window)
     }
 
     fn paint(
@@ -115,7 +115,7 @@ impl Element for SharedString {
         _window: &mut Window,
         _cx: &mut App,
     ) {
-        text_layout.prepaint(bounds, self.as_ref())
+        text_layout.prepaint(bounds, self.as_ref(), _window)
     }
 
     fn paint(
@@ -282,7 +282,7 @@ impl Element for StyledText {
         _window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text, _window)
     }
 
     fn paint(
@@ -312,6 +312,7 @@ impl IntoElement for StyledText {
 pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
 
 struct TextLayoutInner {
+    align: crate::TextAlign,
     len: usize,
     lines: SmallVec<[WrappedLine; 1]>,
     line_height: Pixels,
@@ -402,6 +403,7 @@ impl TextLayout {
                     .log_err()
                 else {
                     element_state.0.borrow_mut().replace(TextLayoutInner {
+                        align: text_style.text_align,
                         lines: Default::default(),
                         len: 0,
                         line_height,
@@ -420,6 +422,7 @@ impl TextLayout {
                 }
 
                 element_state.0.borrow_mut().replace(TextLayoutInner {
+                    align: text_style.text_align,
                     lines,
                     len,
                     line_height,
@@ -433,13 +436,16 @@ impl TextLayout {
         })
     }
 
-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
+    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &mut Window) {
         let mut element_state = self.0.borrow_mut();
         let element_state = element_state
             .as_mut()
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
+        if !text.is_empty() {
+            window.register_label(bounds, self);
+        }
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -456,6 +462,8 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let text_style = window.text_style();
+        let selection = window.label_range(self);
+        let mut offset = 0;
         for line in &element_state.lines {
             line.paint_background(
                 line_origin,
@@ -466,6 +474,10 @@ impl TextLayout {
                 cx,
             )
             .log_err();
+            if let Some(range) = &selection {
+                line.paint_selection(bounds, line_origin, line_height, text_style.text_align, offset, range, window);
+                offset += line.len() + 1;
+            }
             line.paint(
                 line_origin,
                 line_height,
@@ -572,6 +584,34 @@ impl TextLayout {
         }
 
         None
+    }
+
+    pub(crate) fn label_index(&self, position: Point<Pixels>) -> usize {
+        let state = self.0.borrow();
+        let state = state.as_ref().unwrap();
+        let bounds = state.bounds.unwrap();
+        let mut point = position - bounds.origin;
+        if point.y < Pixels::ZERO {
+            return 0;
+        }
+        let mut offset = 0;
+        for line in &state.lines {
+            let height = line.size(state.line_height).height;
+            if point.y < height {
+                let row = (point.y / state.line_height) as usize;
+                let (_, _, shift) = line.selection_row(row, bounds.size.width, state.align);
+                point.x -= shift;
+                return offset + line.closest_index_for_position(point, state.line_height).unwrap_or_else(|ix| ix);
+            }
+            point.y -= height;
+            offset += line.len() + 1;
+        }
+        offset.saturating_sub(1)
+    }
+
+    pub(crate) fn label_matches(&self, text: &str) -> bool {
+        self.0.borrow().as_ref().unwrap().lines.iter()
+            .map(|line| line.text.as_ref()).eq(text.split('\n'))
     }
 
     /// The bounds of this layout.

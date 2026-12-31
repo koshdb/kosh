@@ -1,8 +1,8 @@
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, Styled, WeakEntity, Window, div,
+    ScrollHandle, StatefulInteractiveElement as _, rems, MouseButton, ParentElement as _, Render, SharedString, Styled, WeakEntity, Window, div,
 };
-use ui_components::{IconName, button::Button, menu::{PopupMenu, PopupMenuItem}};
+use ui_components::{scroll::ScrollableElement as _, IconName, button::Button, menu::{PopupMenu, PopupMenuItem}};
 use ui_components::dock::{Panel, PanelControl, PanelEvent};
 
 use crate::workspace::KoshWorkspace;
@@ -23,6 +23,17 @@ pub enum WorkspaceSection {
 }
 
 impl WorkspaceSection {
+    // Use the window's text scale. Wide panels still take exactly their available width.
+    fn readable_width(self) -> f32 {
+        match self {
+            Self::Explorer => 14.,
+            Self::History | Self::Inspector => 17.,
+            Self::QueryEditor | Self::Plan | Self::SqlDiff | Self::Ddl => 23.,
+            Self::DataGrid | Self::Files => 26.,
+            Self::Tools | Self::Customize => 32.,
+        }
+    }
+
     pub const fn panel_id_name(self) -> &'static str {
         match self {
             Self::Explorer => "KoshExplorerPanel",
@@ -109,6 +120,7 @@ pub struct WorkspaceDockPanel {
     section: WorkspaceSection,
     workspace: WeakEntity<KoshWorkspace>,
     focus_handle: FocusHandle,
+    horizontal: ScrollHandle,
 }
 
 impl WorkspaceDockPanel {
@@ -121,6 +133,7 @@ impl WorkspaceDockPanel {
             section,
             workspace,
             focus_handle: cx.focus_handle(),
+            horizontal: ScrollHandle::new(),
         }
     }
 }
@@ -224,6 +237,13 @@ impl Render for WorkspaceDockPanel {
                 target.focus(window);
             });
         }
+        let mut viewport = div()
+            .id("panel-viewport")
+            .size_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.horizontal);
+        // Leave vertical wheel events to the grid, tree or editor inside.
+        viewport.style().restrict_scroll_to_axis = Some(true);
         div()
             .size_full()
             .track_focus(&panel_focus)
@@ -234,7 +254,13 @@ impl Render for WorkspaceDockPanel {
                     panel_focus.focus(window);
                 }
             })
-            .child(content)
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .child(viewport.child(
+                div().size_full().min_w(rems(section.readable_width())).flex_none().child(content),
+            ))
+            .horizontal_scrollbar(&self.horizontal)
             .into_any_element()
     }
 }

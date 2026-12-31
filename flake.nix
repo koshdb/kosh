@@ -25,7 +25,7 @@
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "kosh";
-          version = "0.6.5";
+          version = "0.6.6";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           cargoBuildFlags = [ "-p" "desktop-application" "--features" "bundled" ];

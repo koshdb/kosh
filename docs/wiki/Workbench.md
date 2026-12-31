@@ -112,6 +112,12 @@ Source builds without an index can still use the included SQLite driver. Use `ca
 
 ## Keyboard and mouse
 
+Press **Mod+Shift+Y** to select interface text, then **Tab** or **Shift+Tab** to cycle through visible labels. You can also drag over a label to select its text. On buttons, tabs and grid values, hold **Alt** (**Option** on macOS) while dragging to select text without activating the control. With the same modifier, click once for the whole label or twice for a word. Use **Shift+Left/Right** to adjust the selection, **Mod+A** for the full label, **Mod+C** to copy and **Esc** to clear. Kosh copies plain text, preserving spaces and explicit line breaks. Password fields stay protected.
+
+When a panel is too narrow for its contents, scroll sideways with a trackpad or use the horizontal scrollbar along the bottom. Code editors have their own horizontal scrollbars for long lines.
+
+In SQL, DDL, JSON and script editors, **Alt+Up/Down** moves the current line or selected lines. **Mod+D** duplicates the line or the selected text and **Mod+/** toggles line comments. Change the bindings in **Settings → Shortcuts**. Use **Mod+Z** to undo a command. Typing an opening bracket can add its matching closer. Enter between brackets indents a new line. Select text and type a bracket or quote to wrap it. Pasting and running a query do not insert bracket pairs.
+
 The default shortcuts Mod+4 through Mod+9 now open workbench views. To restore numbered tab selection, clear or reassign those bindings in Settings. Mod means Command on macOS and Control on Linux and Windows.
 
 In **Settings → Fonts**, filter by family, then choose **Preview** to see a SQL sample without changing preferences. Apply a family to the interface or choose a monospaced family for the editor. Only selected and previewed fonts are registered for the session.

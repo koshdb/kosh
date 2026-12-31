@@ -156,6 +156,24 @@ pub const SHORTCUT_DESCRIPTORS: &[ShortcutDescriptor] = &[
         default_binding: "Mod+d",
     },
     ShortcutDescriptor {
+        id: "select_label",
+        label: "Select Interface Text",
+        category: ShortcutCategory::Navigation,
+        default_binding: "Mod+Shift+y",
+    },
+    ShortcutDescriptor {
+        id: "move_line_up",
+        label: "Move Lines Up",
+        category: ShortcutCategory::Editor,
+        default_binding: "Alt+Up",
+    },
+    ShortcutDescriptor {
+        id: "move_line_down",
+        label: "Move Lines Down",
+        category: ShortcutCategory::Editor,
+        default_binding: "Alt+Down",
+    },
+    ShortcutDescriptor {
         id: "refresh_catalog",
         label: "Refresh Schema / Active Query",
         category: ShortcutCategory::Editor,

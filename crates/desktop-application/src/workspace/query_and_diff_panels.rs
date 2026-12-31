@@ -1342,6 +1342,8 @@ impl KoshWorkspace {
                     ("Execute entire script", shortcut_label(cx, "run_all_query")),
                     ("Toggle line comment", shortcut_label(cx, "toggle_comment")),
                     ("Duplicate line / selection", shortcut_label(cx, "duplicate_line")),
+                    ("Move lines up", shortcut_label(cx, "move_line_up")),
+                    ("Move lines down", shortcut_label(cx, "move_line_down")),
                     ("Format SQL / JSON", shortcut_label(cx, "format_sql")),
                     ("Explain query plan", shortcut_label(cx, "explain_query")),
                     ("Save active query", shortcut_label(cx, "save_query")),

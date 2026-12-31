@@ -1949,7 +1949,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "database-domain"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "compact_str",
@@ -1963,7 +1963,7 @@ dependencies = [
 
 [[package]]
 name = "database-drivers"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2071,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-application"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "block",
@@ -2254,7 +2254,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "driver-plugin-sdk"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2513,7 +2513,7 @@ dependencies = [
 
 [[package]]
 name = "extension-runtime"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "database-domain",
@@ -3205,6 +3205,7 @@ dependencies = [
  "strum 0.27.2",
  "taffy",
  "thiserror 2.0.21",
+ "unicode-segmentation",
  "usvg",
  "uuid",
  "waker-fn",
@@ -8926,7 +8927,7 @@ dependencies = [
 
 [[package]]
 name = "ui-assets"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "gpui",
@@ -8935,7 +8936,7 @@ dependencies = [
 
 [[package]]
 name = "ui-components"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -10342,7 +10343,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "digest-io",

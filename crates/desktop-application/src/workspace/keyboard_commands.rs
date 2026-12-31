@@ -1062,6 +1062,11 @@ impl KoshWorkspace {
             return;
         }
 
+        if shortcut_matches(cx, "select_label", &ev.keystroke) && window.select_next_label(false) {
+            cx.stop_propagation();
+            return;
+        }
+
         if self.sheet.is_some() {
             // Keep text and IME input flowing through GPUI's focused editor.
             if self.active_chart().is_some_and(|(chart, _)| chart.search_focused(window, cx))
@@ -1351,7 +1356,8 @@ impl KoshWorkspace {
             return;
         }
 
-        let opt_arrow_panel = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt;
+        let opt_arrow_panel = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt
+            && !self.any_text_input_focused(window, cx);
         if shortcut_matches(cx, "focus_panel_left", &ev.keystroke) {
             self.focus_main_dock(window, cx, |d, w, cx| d.focus_panel_in_direction(Placement::Left, w, cx));
             cx.stop_propagation();
@@ -1434,13 +1440,11 @@ impl KoshWorkspace {
             cx.stop_propagation();
             return;
         }
-        if shortcut_matches(cx, "toggle_comment", &ev.keystroke) && !self.has_modal_open() {
-            self.toggle_comment_active_editor(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if shortcut_matches(cx, "duplicate_line", &ev.keystroke) && !self.has_modal_open() {
-            self.duplicate_line_active_editor(window, cx);
+        if !self.has_modal_open()
+            && let Some(action) = ["toggle_comment", "duplicate_line", "move_line_up", "move_line_down"]
+                .into_iter().find(|action| shortcut_matches(cx, action, &ev.keystroke))
+        {
+            self.edit_active_lines(action, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1524,7 +1528,8 @@ impl KoshWorkspace {
         }
         // Standard Ctrl+Tab, Mod+Alt+Left/Right, & Option+Left/Right tab switching in focused panel
         let ctrl_tab = mods.control && !mods.platform && !mods.alt && key == "tab";
-        let opt_tab = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt && (key == "left" || key == "right");
+        let opt_tab = !cmd_or_ctrl && !mods.shift && !mods.control && mods.alt && (key == "left" || key == "right")
+            && !self.any_text_input_focused(window, cx);
         if ctrl_tab
             || opt_tab
             || shortcut_matches(cx, "next_tab", &ev.keystroke)

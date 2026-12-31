@@ -348,6 +348,7 @@ impl KoshWorkspace {
             ..Default::default()
         };
         let result = cx.open_window(options, |popup, cx| {
+            popup.enable_label_selection();
             #[cfg(target_os = "linux")]
             popup.set_app_id("cd.cc.kosh.Kosh");
             host.update(cx, |_, cx| {
