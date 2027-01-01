@@ -1955,7 +1955,7 @@ dependencies = [
  "compact_str",
  "serde",
  "serde_json",
- "smallvec",
+ "smallvec 2.0.0",
  "sqlparser",
  "url",
  "uuid",
@@ -2507,7 +2507,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "multiversion",
  "rayon-core",
- "smallvec",
+ "smallvec 1.16.8",
  "zune-inflate",
 ]
 
@@ -3042,7 +3042,7 @@ dependencies = [
  "peniko",
  "png 0.18.1",
  "skrifa 0.49.0",
- "smallvec",
+ "smallvec 1.16.8",
  "vello_common",
 ]
 
@@ -3199,7 +3199,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slotmap",
- "smallvec",
+ "smallvec 1.16.8",
  "smol",
  "stacksafe",
  "strum 0.27.2",
@@ -3544,7 +3544,7 @@ dependencies = [
  "moxcms",
  "rustc-hash 2.1.4",
  "siphasher",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3584,7 +3584,7 @@ dependencies = [
  "memchr",
  "miniz_oxide 0.8.9",
  "rustc-hash 2.1.4",
- "smallvec",
+ "smallvec 1.16.8",
  "zlib-rs",
  "zune-jpeg",
 ]
@@ -3682,7 +3682,7 @@ dependencies = [
  "parking_lot",
  "rand 0.10.4",
  "resolv-conf",
- "smallvec",
+ "smallvec 1.16.8",
  "system-configuration 0.8.0",
  "thiserror 2.0.21",
  "tokio",
@@ -3814,7 +3814,7 @@ dependencies = [
  "httparse",
  "itoa",
  "pin-project-lite",
- "smallvec",
+ "smallvec 1.16.8",
  "tokio",
  "want",
 ]
@@ -3921,7 +3921,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec",
+ "smallvec 1.16.8",
  "zerovec",
 ]
 
@@ -3980,7 +3980,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec",
+ "smallvec 1.16.8",
  "utf8_iter",
 ]
 
@@ -4404,7 +4404,7 @@ checksum = "c62026ae44756f8a599ba21140f350303d4f08dcdcc71b5ad9c9bb8128c13c62"
 dependencies = [
  "arrayvec",
  "euclid",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -4416,7 +4416,7 @@ dependencies = [
  "arrayvec",
  "euclid",
  "polycool",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -5029,7 +5029,7 @@ dependencies = [
  "equivalent",
  "parking_lot",
  "portable-atomic",
- "smallvec",
+ "smallvec 1.16.8",
  "tagptr",
  "uuid",
 ]
@@ -5441,7 +5441,7 @@ dependencies = [
  "num-traits",
  "rand 0.8.8",
  "serde",
- "smallvec",
+ "smallvec 1.16.8",
  "zeroize",
 ]
 
@@ -5777,7 +5777,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
- "smallvec",
+ "smallvec 1.16.8",
  "windows-link 0.2.1",
 ]
 
@@ -5841,7 +5841,7 @@ dependencies = [
  "color",
  "kurbo 0.13.2",
  "linebender_resource_handle",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -6156,7 +6156,7 @@ dependencies = [
  "either",
  "ipnet",
  "num-traits",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -6214,7 +6214,7 @@ checksum = "eeaf08a13de400bc215877b5bdc088f241b12eb42f0a548d3390dc1c56bb7071"
 dependencies = [
  "proc-macro2",
  "quote",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -6597,7 +6597,7 @@ dependencies = [
  "foldhash 0.2.0",
  "font-types",
  "once_cell",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -6611,7 +6611,7 @@ dependencies = [
  "foldhash 0.2.0",
  "font-types",
  "once_cell",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -6836,7 +6836,7 @@ dependencies = [
  "once_cell",
  "rhai_codegen",
  "serde",
- "smallvec",
+ "smallvec 1.16.8",
  "smartstring",
  "thin-vec",
  "web-time",
@@ -6904,7 +6904,7 @@ dependencies = [
  "hashlink 0.12.2",
  "libsqlite3-sys",
  "serde_json",
- "smallvec",
+ "smallvec 1.16.8",
  "sqlite-wasm-rs",
  "uuid",
 ]
@@ -6957,7 +6957,7 @@ dependencies = [
  "regex",
  "rust-i18n-macro",
  "rust-i18n-support",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -7169,7 +7169,7 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "libm",
- "smallvec",
+ "smallvec 1.16.8",
  "ttf-parser 0.21.1",
  "unicode-bidi-mirroring 0.2.0",
  "unicode-ccc 0.2.0",
@@ -7187,7 +7187,7 @@ dependencies = [
  "bytemuck",
  "core_maths",
  "log",
- "smallvec",
+ "smallvec 1.16.8",
  "ttf-parser 0.25.1",
  "unicode-bidi-mirroring 0.4.0",
  "unicode-ccc 0.4.0",
@@ -7663,7 +7663,7 @@ dependencies = [
  "bytemuck",
  "once_cell",
  "read-fonts 0.46.0",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -7676,7 +7676,7 @@ dependencies = [
  "bytemuck",
  "once_cell",
  "read-fonts 0.47.0",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -7697,12 +7697,18 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "smartstring"
@@ -8787,7 +8793,7 @@ dependencies = [
  "once_cell",
  "regex-automata",
  "sharded-slab",
- "smallvec",
+ "smallvec 1.16.8",
  "thread_local",
  "tracing",
  "tracing-core",
@@ -8960,7 +8966,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
- "smallvec",
+ "smallvec 2.0.0",
  "smol",
  "tracing",
  "tree-sitter",
@@ -9256,7 +9262,7 @@ dependencies = [
  "log",
  "peniko",
  "png 0.18.1",
- "smallvec",
+ "smallvec 1.16.8",
  "thiserror 2.0.21",
 ]
 
@@ -9438,7 +9444,7 @@ dependencies = [
  "downcast-rs",
  "rustix 1.1.6",
  "scoped-tls",
- "smallvec",
+ "smallvec 1.16.8",
  "wayland-sys",
 ]
 
