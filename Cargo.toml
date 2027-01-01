@@ -47,7 +47,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 serde_repr = "0.1"
 sha2 = "0.11"
-smallvec = "1"
+smallvec = "2"
 smol = "2"
 sqlparser = "0.64"
 sum-tree = { version = "0.2.0", package = "zed-sum-tree" }
